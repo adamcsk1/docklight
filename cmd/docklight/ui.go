@@ -49,6 +49,8 @@ type PageData struct {
 	Job                              *management.Job
 	HideOutput                       bool
 	NoScript                         bool
+	Loading                          bool
+	FullURL                          string
 	Master                           bool
 	Maintenance                      *maintenanceRun
 	MaintenanceError                 string
@@ -200,11 +202,12 @@ func (app *App) browserErrors(next http.Handler) http.Handler {
 
 func (app *App) routes() http.Handler {
 	mux := http.NewServeMux()
-	for _, asset := range []string{"app.css", "app.js", "logo.ico"} {
+	for _, asset := range []string{"app.css", "app.js", "pwa.js", "logo.ico", "icon-192.png", "icon-512.png", "offline.html"} {
 		mux.HandleFunc("GET "+app.withBase("/static/"+asset), func(w http.ResponseWriter, r *http.Request) {
 			http.ServeFileFS(w, r, webFS, "static/"+asset)
 		})
 	}
+	app.pwaRoutes(mux)
 	mux.HandleFunc("GET "+app.withBase("/healthz"), func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		_, _ = io.WriteString(w, "ok")
@@ -239,7 +242,7 @@ func (app *App) routes() http.Handler {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Frame-Options", "DENY")
-		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; worker-src 'self'; manifest-src 'self'; connect-src 'self'; style-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
 		r.Body = http.MaxBytesReader(w, r.Body, 8192)
 		mux.ServeHTTP(w, r)
 	}))
@@ -313,6 +316,10 @@ func (app *App) dashboard(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unknown view", 400)
 		return
 	}
+	if id := r.URL.Query().Get("job"); view != "maintenance" && id != "" && !validID(id) {
+		http.Error(w, "invalid job ID", http.StatusBadRequest)
+		return
+	}
 	if view == "maintenance" {
 		if master := app.masterHost(); master == nil || master.ID != h.ID {
 			http.Redirect(w, r, app.withBase("/")+"?host="+url.QueryEscape(h.ID), http.StatusSeeOther)
@@ -329,12 +336,19 @@ func (app *App) dashboard(w http.ResponseWriter, r *http.Request) {
 		d.Hosts = append(d.Hosts, hostView{host.ID, host.Name})
 	}
 	app.populateMaintenance(r, &d)
+	// Browser navigation gets a shell without waiting for remote agents. Plain HTTP
+	// clients and the explicit no-JavaScript link retain server-rendered pages.
+	// Service-worker navigation can reach the server with Sec-Fetch-Dest: empty.
+	document := r.Header.Get("Sec-Fetch-Dest") == "document" || strings.Contains(r.Header.Get("Accept"), "text/html")
+	if document && r.Header.Get("X-Docklight-Page") != "1" && r.Header.Get("X-Docklight-Full") != "1" && r.URL.Query().Get("full") != "1" {
+		query := r.URL.Query()
+		query.Set("full", "1")
+		d.Loading, d.FullURL = true, r.URL.Path+"?"+query.Encode()
+		app.render(w, r, "manage.html", d)
+		return
+	}
 	if view != "maintenance" {
 		if id := r.URL.Query().Get("job"); id != "" {
-			if !validID(id) {
-				http.Error(w, "invalid job ID", 400)
-				return
-			}
 			var job management.Job
 			if err = h.request(r, "GET", "/v1/jobs/"+url.PathEscape(id), nil, &job); err != nil {
 				d.Error = err.Error()
@@ -524,5 +538,14 @@ func (app *App) action(w http.ResponseWriter, r *http.Request) {
 	if a.Kind != "container" {
 		destination += "&view=cleanup"
 	}
-	http.Redirect(w, r, destination+"&job="+url.QueryEscape(j.ID), http.StatusSeeOther)
+	app.redirectDashboard(w, r, destination+"&job="+url.QueryEscape(j.ID))
+}
+
+func (app *App) redirectDashboard(w http.ResponseWriter, r *http.Request, destination string) {
+	if r.Header.Get("X-Docklight-Page") == "1" {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]string{"location": destination})
+		return
+	}
+	http.Redirect(w, r, destination, http.StatusSeeOther)
 }

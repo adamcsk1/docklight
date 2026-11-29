@@ -1,5 +1,9 @@
 {{template "layout_start" .}}
 
+{{if .Loading}}
+<section class="panel" data-loading-panel aria-busy="true"><p role="status">Connecting to agent…</p><button class="button" type="button" data-retry>Retry connection</button></section>
+<noscript><p>JavaScript is disabled. <a href="{{.FullURL}}">Load the server-rendered dashboard</a>.</p></noscript>
+{{else}}
 {{if .Blocked}}
 <section class="alert alert-danger" role="alert"><h2>Master conflict — management blocked</h2><p>{{.MaintenanceError}}</p><p>Resolve the registration conflict, then reconnect. Existing job status remains available.</p></section>
 {{end}}
@@ -29,10 +33,11 @@
 
 {{template "inventory" .}}
 {{if eq .View "maintenance"}}{{template "maintenance" .}}{{end}}
+{{end}}
 {{template "layout_end" .}}
 
 {{define "inventory"}}
-<div data-inventory data-inventory-url="{{.Base}}/inventory?host={{.HostID}}&amp;view={{.View}}" data-agent-commit="{{.AgentCommit}}" data-ui-commit="{{.UICommit}}">
+<div data-inventory data-inventory-url="{{.Base}}/inventory?host={{.HostID}}&amp;view={{.View}}" data-agent-commit="{{.AgentCommit}}" data-ui-commit="{{.UICommit}}" data-containers="{{len .Inventory.Containers}}" data-resources="{{len .Inventory.Resources}}">
 {{if ne .View "maintenance"}}<p class="form-hint" data-image-update-summary>{{.UpdatesSummary}}</p>{{end}}
 <section class="resource-section" id="containers" aria-labelledby="containers-title" {{if .View}}hidden{{end}}>
   <div class="section-head"><h2 id="containers-title">Containers</h2><span class="badge">{{len .Inventory.Containers}} total</span></div>

@@ -18,7 +18,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-//go:embed templates/*.html static/app.css static/app.js static/logo.ico
+//go:embed templates/*.html static/app.css static/app.js static/pwa.js static/sw.js static/offline.html static/logo.ico static/icon-192.png static/icon-512.png
 var webFS embed.FS
 
 type App struct {

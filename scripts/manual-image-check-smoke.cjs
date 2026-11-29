@@ -6,7 +6,7 @@ const assert = require("node:assert/strict");
   const browser = await chromium.launch({ headless: true, channel: process.env.PLAYWRIGHT_BROWSER_CHANNEL || undefined });
   try {
     for (const [width, javaScriptEnabled] of [[1440, false], [390, true]]) {
-      const context = await browser.newContext({ viewport: { width, height: 900 }, javaScriptEnabled });
+      const context = await browser.newContext({ viewport: { width, height: 900 }, javaScriptEnabled, extraHTTPHeaders: javaScriptEnabled ? {} : { "X-Docklight-Full": "1" } });
       const page = await context.newPage();
       const errors = [];
       page.on("pageerror", error => errors.push(error.message));
@@ -22,8 +22,9 @@ const assert = require("node:assert/strict");
         page.waitForResponse(response => response.url() === `${base}/image-updates/check` && response.request().method() === "POST"),
         button.click(),
       ]);
-      assert.equal(response.status(), 303, "check must use alternate action, without update confirmation");
+      assert.equal(response.status(), javaScriptEnabled ? 200 : 303, "check must use alternate action, without update confirmation");
       await page.waitForURL(`${base}/?host=nas&view=maintenance`);
+      await page.waitForFunction(() => !document.querySelector("#main").hasAttribute("data-navigating") && !document.querySelector(".cleanup-actions").hasAttribute("aria-busy"));
       assert.equal(await confirmation.isChecked(), false, "image check must not confirm upgrades");
       if (javaScriptEnabled) {
         const selected = page.locator('input[type="checkbox"][name="selected"]').first();

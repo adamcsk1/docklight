@@ -4,6 +4,10 @@
   <title>{{if .Title}}{{.Title}} · {{end}}Docklight</title>
   <link rel="icon" href="{{.Base}}/static/logo.ico" type="image/x-icon">
   <link rel="stylesheet" href="{{.Base}}/static/app.css">
+  <link rel="manifest" href="{{.Base}}/manifest.webmanifest">
+  <link rel="apple-touch-icon" href="{{.Base}}/static/icon-192.png">
+  <meta name="theme-color" content="#08090b">
+  {{if not .NoScript}}<script src="{{.Base}}/static/pwa.js" defer></script>{{end}}
   {{if and .HostID (not .NoScript)}}<script src="{{.Base}}/static/app.js" defer></script>{{end}}
 {{end}}
 
@@ -28,9 +32,9 @@
       <button class="button button-ghost" type="submit">Logout</button>
     </form>
   </header>
-  <main class="page" id="main">
+  <main class="page" id="main" data-dashboard {{if .Loading}}data-loading{{end}}>
     <section class="page-head">
-      <div><p class="eyebrow">docker host management</p><h1>{{.Title}}</h1><p class="metric-line">{{len .Inventory.Containers}} containers · {{len .Inventory.Resources}} resources</p></div>
+      <div><p class="eyebrow">docker host management</p><h1 tabindex="-1">{{.Title}}</h1><p class="metric-line">{{if .Loading}}Loading host inventory…{{else}}{{len .Inventory.Containers}} containers · {{len .Inventory.Resources}} resources{{end}}</p></div>
       <form class="host-form" method="get" action="{{.Base}}/">
         <label for="host">Docker host</label>
         {{if .View}}<input type="hidden" name="view" value="{{.View}}">{{end}}

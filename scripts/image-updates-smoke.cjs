@@ -10,7 +10,7 @@ const path = require("node:path");
   try {
     for (const javaScriptEnabled of [false, true]) {
       for (const width of [1440, 900, 390, 320]) {
-        const context = await browser.newContext({ viewport: { width, height: 900 }, javaScriptEnabled });
+        const context = await browser.newContext({ viewport: { width, height: 900 }, javaScriptEnabled, extraHTTPHeaders: javaScriptEnabled ? {} : { "X-Docklight-Full": "1" } });
         const page = await context.newPage();
         const errors = [];
         page.on("pageerror", error => errors.push(error.message));
@@ -98,6 +98,7 @@ const path = require("node:path");
           assert.equal(await detail.evaluate(node => node.open), true, "refresh collapsed image details");
         }
         await page.goto(`${base}/?host=nas&view=cleanup`);
+        await page.locator("[data-inventory]").waitFor();
         assert.equal(await page.locator("#images .badge-update-available").count(), 1);
         assert.deepEqual(errors, []);
         await context.close();

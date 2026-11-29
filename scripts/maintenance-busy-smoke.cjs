@@ -6,7 +6,7 @@ const assert = require("node:assert/strict");
   const browser = await chromium.launch({ headless: true, channel: process.env.PLAYWRIGHT_BROWSER_CHANNEL || undefined });
   try {
     for (const javaScriptEnabled of [false, true]) {
-      const context = await browser.newContext({ javaScriptEnabled });
+      const context = await browser.newContext({ javaScriptEnabled, extraHTTPHeaders: javaScriptEnabled ? {} : { "X-Docklight-Full": "1" } });
       const page = await context.newPage();
       const errors = [];
       page.on("pageerror", error => errors.push(error.message));

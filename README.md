@@ -13,6 +13,7 @@ Small, single-admin Docker manager for a home lab. One password-protected web UI
 - Optionally check deployed image tags from the master coordinator, show update badges, and notify by email and MQTT without pulling or deploying images.
 - Show progress and errors for the current operation, restoring it from the agent after a reload or UI restart, without an Activity menu or history list.
 - Use separate container, cleanup and maintenance screens, with expandable secondary actions and touch-sized mobile controls.
+- Load host data and submit actions asynchronously without full-page navigation. Install the UI as a PWA over HTTPS, with a disconnected-state fallback rather than offline management.
 
 Standalone containers support start, stop and delete only. Docklight does not edit Compose files, create stacks, provide a terminal, or monitor CPU/memory.
 
@@ -28,6 +29,12 @@ ghcr.io/adamcsk1/docklight-agent
 Both images target `linux/amd64`, `linux/arm64` and `linux/arm/v7`. Raspberry Pi Zero 2 W, Pi 4 and Pi 5 are supported architectures; **64-bit Raspberry Pi OS is recommended**. The original Pi Zero/Zero W (ARMv6) is not supported. A Zero 2 W has only 512 MB RAM: prefer running just the agent there, with the UI on another machine. Architecture builds and emulated smoke tests do not replace testing on physical hardware.
 
 See [deployment instructions](docs/docker.md) for a complete example, TLS, remote hosts, updates and storage. See [development](docs/development.md) for tests and publishing.
+
+## Install as an app
+
+Open the UI over HTTPS and use your browser's **Install app** or **Add to Home Screen** option. Localhost also supports service workers for development; plain HTTP on a LAN address does not. Installation availability depends on the browser.
+
+The PWA caches only public static assets and a generic offline page, never authenticated pages or host data. Management requires a live connection; offline actions are not queued or replayed. Updated cached assets activate after existing app tabs/windows close, without forcing a reload during an operation.
 
 ## Security
 

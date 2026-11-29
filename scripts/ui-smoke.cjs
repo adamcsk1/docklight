@@ -10,7 +10,7 @@ const path = require("node:path");
   const browser = await chromium.launch({ headless: true, channel: process.env.PLAYWRIGHT_BROWSER_CHANNEL || undefined });
   try {
     for (const [width, height] of [[1440, 1000], [900, 1000], [390, 844], [320, 700]]) {
-      const context = await browser.newContext({ viewport: { width, height }, javaScriptEnabled: false });
+      const context = await browser.newContext({ viewport: { width, height }, javaScriptEnabled: false, extraHTTPHeaders: { "X-Docklight-Full": "1" } });
       const page = await context.newPage();
       const screenshots = process.env.DOCKLIGHT_UI_SCREENSHOT_DIR;
       const label = new URL(base).pathname.replaceAll("/", "") || "root";
@@ -234,6 +234,7 @@ const path = require("node:path");
       await page.getByLabel("Admin password").fill("pw");
       await page.getByRole("button", { name: "Login", exact: true }).click();
       await page.waitForURL(`${base}/`);
+      await page.locator("[data-inventory]").waitFor();
       assert.equal(await page.locator("details.stack-group[open]").count(), 0, "new accordion state must be collapsed");
       const web = page.locator('details.stack-group[data-project="web"]');
       const agent = page.locator('details.stack-group[data-project="docklight"]');
@@ -301,12 +302,19 @@ const path = require("node:path");
       await page.getByRole("button", { name: "Login", exact: true }).click();
       await page.waitForURL(`${base}/`);
       await page.waitForLoadState("load");
-      // Hold the native navigation after feedback paints, then release the real form submission.
+      await page.locator("[data-inventory]").waitFor();
+      // Hold AJAX before network I/O, then release the real request.
       const holdSubmission = () => page.evaluate(() => {
-        window.nativeSubmit = HTMLFormElement.prototype.submit;
+        window.nativeFetch ||= window.fetch;
         window.pendingSubmissions = 0;
         window.pendingForm = null;
-        HTMLFormElement.prototype.submit = function () { window.pendingForm = this; window.pendingSubmissions++; };
+        window.fetch = async (...args) => {
+          if (args[1]?.headers?.["X-Docklight-Page"] === "1") {
+            window.pendingSubmissions++;
+            await new Promise(resolve => { window.pendingForm = resolve; });
+          }
+          return window.nativeFetch(...args);
+        };
       });
       for (const autoSelect of [true, false]) {
         const target = `${base}/?host=pi`;
@@ -323,11 +331,11 @@ const path = require("node:path");
           enabledActions: document.querySelectorAll('.container-actions button:not([disabled])').length,
         }));
         assert(feedback.status.includes("Connecting to Raspberry Pi"), "slow host connection has no immediate feedback");
-        assert.equal(feedback.hostDisabled, true, "host selection not locked while connecting");
+        assert.equal(feedback.hostDisabled, false, "host selection must allow replacing a slow request");
         assert.equal(feedback.enabledActions, 0, "old-host actions remained enabled while connecting");
-        await Promise.all([page.waitForEvent("load"), page.evaluate(() => window.nativeSubmit.call(window.pendingForm))]);
+        await page.evaluate(() => { window.fetch = window.nativeFetch; window.pendingForm(); });
         await page.waitForURL(target);
-        await page.waitForLoadState("load");
+        await page.waitForFunction(() => !document.querySelector("#main").hasAttribute("data-navigating"));
         assert.equal(await page.getByLabel("Docker host").inputValue(), "pi", "host selection missing from GET submission");
         assert.equal(await page.getByRole("button", { name: "Reconnect", exact: true }).isEnabled(), true);
       }
@@ -346,7 +354,7 @@ const path = require("node:path");
       const requests = [];
       await page.route(`${base}/action`, async route => {
         requests.push(new URLSearchParams(route.request().postData()));
-        await route.fulfill({ status: 303, headers: { location: `${base}/?host=pi&job=presentation-job` }, body: "" });
+        await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ location: `${base}/?host=pi&job=presentation-job` }) });
       });
       await page.evaluate(() => document.querySelector('.container-actions [value="upgrade"]').click());
       await page.waitForFunction(() => !!window.pendingForm);
@@ -360,8 +368,9 @@ const path = require("node:path");
       assert.equal(feedback.busy, "true");
       assert.equal(feedback.disabled, true);
       assert.equal(await page.getByLabel("Docker host").isEnabled(), true, "submission blocked browsing another host");
-      assert.equal(await page.evaluate(() => window.pendingSubmissions), 1, "duplicate submission reached native form handler");
-      await Promise.all([page.waitForEvent("load"), page.evaluate(() => window.nativeSubmit.call(window.pendingForm))]);
+      assert.equal(await page.evaluate(() => window.pendingSubmissions), 1, "duplicate submission reached AJAX handler");
+      await page.evaluate(() => { window.fetch = window.nativeFetch; window.pendingForm(); });
+      await page.waitForURL(`${base}/?host=pi&job=presentation-job`);
       assert.equal(requests.length, 1, "duplicate submission reached server");
       const payload = requests[0];
       assert.equal(payload.get("host"), "pi");
