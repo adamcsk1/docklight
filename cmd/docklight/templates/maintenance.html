@@ -22,6 +22,5 @@
     <label class="switch-label"><input type="checkbox" name="confirmed" value="yes" required><span>I confirm updating all agents and UIs on selected hosts, with possible downtime and no automatic rollback</span></label>
     <button class="button button-danger" type="submit" {{if .Blocked}}disabled{{end}} {{with .Maintenance}}{{if eq .Status "running"}}disabled{{end}}{{end}}>{{with .Maintenance}}{{if eq .Status "attention"}}Retry / reconcile maintenance{{else}}Update all agents and UIs{{end}}{{else}}Update all agents and UIs{{end}}</button>
   </form>
-  <p><a class="button button-ghost" href="{{.Base}}/?host={{.HostID}}&amp;view=maintenance">Refresh maintenance status</a></p>
 </section>
 {{end}}{{end}}

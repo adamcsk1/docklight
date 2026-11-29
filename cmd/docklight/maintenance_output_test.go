@@ -12,6 +12,42 @@ import (
 	"docklight/internal/management"
 )
 
+func TestMaintenanceHeaderControls(t *testing.T) {
+	for _, base := range []string{"/", "/docklight"} {
+		for _, view := range []string{"", "cleanup", "maintenance"} {
+			for _, blocked := range []bool{false, true} {
+				t.Run(base+"/"+view+"/"+map[bool]string{false: "ready", true: "blocked"}[blocked], func(t *testing.T) {
+					a := newTestApp(t)
+					a.cfg.BaseURL = base
+					d := PageData{HostID: "main", Hosts: []hostView{{ID: "main", Name: "Main coordinator"}}, View: view, Master: true, Blocked: blocked}
+					w := httptest.NewRecorder()
+					a.render(w, httptest.NewRequest("GET", "/", nil), "manage.html", d)
+					body := w.Body.String()
+					if w.Code != http.StatusOK {
+						t.Fatal("cannot render header")
+					}
+					maintenance := view == "maintenance"
+					if strings.Contains(body, `class="host-controls" hidden`) != maintenance || strings.Contains(body, `<label for="host" hidden>`) != maintenance {
+						t.Fatal("host picker visibility does not match the screen")
+					}
+					if strings.Contains(body, `data-coordinator>Main coordinator</span>`) != maintenance {
+						t.Fatal("maintenance must identify the coordinator")
+					}
+					refreshes := strings.Count(body, ">Refresh maintenance status</a>")
+					if maintenance && refreshes != 1 || !maintenance && refreshes != 0 {
+						t.Fatal("maintenance must retain one refresh link even when blocked")
+					}
+					for _, marker := range []string{`class="host-form"`, `<option value="main" selected>`, `data-build-component="agent"`, `data-build-component="ui"`} {
+						if !strings.Contains(body, marker) {
+							t.Fatalf("header lost navigation context or build label: %s", marker)
+						}
+					}
+				})
+			}
+		}
+	}
+}
+
 func TestMaintenanceUsesCachedAgentBuild(t *testing.T) {
 	for _, base := range []string{"/", "/docklight"} {
 		for _, tc := range []struct {
