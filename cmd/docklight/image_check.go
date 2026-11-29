@@ -47,7 +47,7 @@ func (app *App) imageCheckStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !app.imageUpdatesAllowed() {
-		http.Error(w, "master ownership is not verified; wait for host verification before checking images", 409)
+		http.Error(w, "master ownership is not verified or conflicts exist; wait for verification before checking images", 409)
 		return
 	}
 	app.imageCheckMu.Lock()

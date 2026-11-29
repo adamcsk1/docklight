@@ -35,7 +35,7 @@ func imageUpdateApp(t *testing.T, extra ...management.Container) (*App, *atomic.
 		switch r.URL.Path {
 		case "/v1/image-updates":
 			calls.Add(1)
-			snapshot := management.ImageSnapshot{Version: management.ImageSnapshotVersion, NodeID: "node-one", Hostname: "nas-main"}
+			snapshot := management.ImageSnapshot{Version: management.ImageSnapshotVersion, NodeID: maintenance.info.State.NodeID, Hostname: "nas-main"}
 			for _, c := range containers {
 				snapshot.Containers = append(snapshot.Containers, management.ImageContainer{ID: c.ID, Name: c.Name, Image: c.Image, ImageID: c.ImageID, Project: c.Project, Service: c.Service, OS: "linux", Architecture: "amd64"})
 			}
@@ -441,13 +441,13 @@ func TestImageUpdateOwnershipVerificationFailures(t *testing.T) {
 	}
 }
 
-func TestImageUpdatesRequireFreshFullFleetOwnership(t *testing.T) {
+func TestImageUpdatesRequireFreshMasterAndPerHostOwnership(t *testing.T) {
 	a, _, _ := maintenanceApp(t)
 	if v := a.checkMasterSelected(context.Background(), false, nil, []string{"main"}); v.Error != "" {
 		t.Fatal(v.Error)
 	}
-	if a.imageUpdatesAllowed() {
-		t.Fatal("unregistered host permitted fleet-wide checks")
+	if !a.imageUpdatesAllowed() || a.imageUpdateHostAllowed("remote", "") {
+		t.Fatal("subset verification did not isolate unregistered host")
 	}
 	if v := a.checkMaster(context.Background(), false); v.Error != "" {
 		t.Fatal(v.Error)

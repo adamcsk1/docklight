@@ -181,7 +181,7 @@ func TestImageCheckSubsetAndRuntimeFailures(t *testing.T) {
 				if scenario == "offline" {
 					return management.ImageSnapshot{}, errors.New("private upstream error")
 				}
-				return management.ImageSnapshot{Version: management.ImageSnapshotVersion, NodeID: "remote", Containers: []management.ImageContainer{{ID: "remote-one", Error: "unavailable"}}}, nil
+				return management.ImageSnapshot{Version: management.ImageSnapshotVersion, NodeID: a.verification.Infos["remote"].State.NodeID, Containers: []management.ImageContainer{{ID: "remote-one", Error: "unavailable"}}}, nil
 			}
 			if w := submitImageCheck(t, a, url.Values{"host": {"nas"}, "selected": {"remote"}}); w.Code != 303 {
 				t.Fatal(w.Body.String())
@@ -192,7 +192,7 @@ func TestImageCheckSubsetAndRuntimeFailures(t *testing.T) {
 			case "cancelled":
 				cancel()
 			case "ownership-lost":
-				a.verification.OwnershipVerified = false
+				a.verification.VerifiedHosts["nas"] = false
 			case "save-failed":
 				a.imageMonitor.Save = func(imageupdates.State) error { return errors.New("private database error") }
 			}

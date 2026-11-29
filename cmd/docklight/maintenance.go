@@ -43,15 +43,15 @@ type maintenanceRun struct {
 	Steps                       []maintenanceStep
 }
 type masterView struct {
-	Selected          []string
-	Errors            map[string]string
-	Claim             management.MasterClaim
-	Infos             map[string]management.MaintenanceInfo
-	Skipped           []string
-	Error             string
-	Conflict          bool
-	OfflineOnly       bool
-	OwnershipVerified bool
+	Selected      []string
+	Errors        map[string]string
+	Claim         management.MasterClaim
+	Infos         map[string]management.MaintenanceInfo
+	Skipped       []string
+	Error         string
+	Conflict      bool
+	OfflineOnly   bool
+	VerifiedHosts map[string]bool
 }
 
 type maintenanceHostView struct {
@@ -284,7 +284,7 @@ func (app *App) checkMasterSkipping(ctx context.Context, discovery bool, skipOff
 }
 
 func (app *App) checkMasterSelected(ctx context.Context, discovery bool, skipOffline map[string]bool, selected []string) masterView {
-	v := masterView{Infos: map[string]management.MaintenanceInfo{}, Errors: map[string]string{}, Selected: selected}
+	v := masterView{Infos: map[string]management.MaintenanceInfo{}, Errors: map[string]string{}, VerifiedHosts: map[string]bool{}, Selected: selected}
 	defer func() {
 		app.verificationMu.Lock()
 		app.verification, app.verifiedAt = v, time.Now()
@@ -363,10 +363,13 @@ func (app *App) checkMasterSelected(ctx context.Context, discovery bool, skipOff
 			}
 		}
 	}
+	background := !discovery && selected == nil
 	if v.Conflict {
 		if err := app.maintenanceValue("conflict", strings.Join(problems, "; ")); err != nil {
 			problems = append(problems, "cannot persist conflict state")
 		}
+	} else if background && masterAvailable && ctx.Err() == nil {
+		problems = append(problems, app.registerReachableHosts(ctx, master, &v)...)
 	} else if len(problems) == 0 {
 		var acquired []*Host
 		var ordered []*Host
@@ -378,33 +381,36 @@ func (app *App) checkMasterSelected(ctx context.Context, discovery bool, skipOff
 		sort.Slice(ordered, func(i, j int) bool { return v.Infos[ordered[i].ID].HostID < v.Infos[ordered[j].ID].HostID })
 		for _, h := range ordered {
 			if err := h.maintenanceCommand(ctx, "register", v.Claim, ""); err != nil {
-				problems = append(problems, h.ID+": registration failed; reconnect to verify ownership")
+				v.Errors[h.ID] = "registration failed; reconnect to verify ownership"
+				problems = append(problems, h.ID+": "+v.Errors[h.ID])
 				var rejection maintenanceHTTPError
 				if errors.As(err, &rejection) && rejection.Status == 409 {
 					v.Conflict = true
 				}
 				for _, old := range acquired {
+					delete(v.VerifiedHosts, old.ID)
 					if err := old.maintenanceCommand(ctx, "unregister", v.Claim, ""); err != nil {
 						problems = append(problems, old.ID+": registration cleanup requires reconciliation")
 					}
 				}
 				break
 			}
+			v.VerifiedHosts[h.ID] = true
 			if v.Infos[h.ID].State.Owner.Coordinator == "" {
 				acquired = append(acquired, h)
 			}
 		}
-		if len(problems) == 0 && len(v.Skipped) == 0 && len(v.Infos) == len(app.cfg.Hosts) {
-			if _, err := app.db.Exec(`DELETE FROM maintenance WHERE key='conflict'`); err != nil {
-				problems = append(problems, "cannot clear durable conflict state")
-				v.Conflict = true
-			} else {
-				app.masterConflict = ""
-			}
+	}
+	if !v.Conflict && len(problems) == 0 && len(v.Skipped) == 0 && len(v.Infos) == len(app.cfg.Hosts) {
+		if _, err := app.db.Exec(`DELETE FROM maintenance WHERE key='conflict'`); err != nil {
+			problems = append(problems, "cannot clear durable conflict state")
+			v.Conflict = true
+		} else {
+			app.masterConflict = ""
 		}
-		if v.Conflict {
-			_ = app.maintenanceValue("conflict", strings.Join(problems, "; "))
-		}
+	}
+	if v.Conflict {
+		_ = app.maintenanceValue("conflict", strings.Join(problems, "; "))
 	}
 	var remembered string
 	if err := app.db.QueryRow(`SELECT value FROM maintenance WHERE key='conflict'`).Scan(&remembered); err == nil {
@@ -426,15 +432,69 @@ func (app *App) checkMasterSelected(ctx context.Context, discovery bool, skipOff
 	if ctx.Err() != nil {
 		problems = append(problems, "maintenance verification timed out")
 	}
-	v.OfflineOnly = offlineOnly && !v.Conflict && len(problems) == discoveryProblems
-	v.Error = strings.Join(problems, "; ")
-	v.OwnershipVerified = v.Error == "" && v.Claim.Coordinator == app.coordinator && v.Claim.Master != "" && len(v.Errors) == 0 && len(v.Skipped) == 0 && len(v.Infos) == len(app.cfg.Hosts)
-	for id, info := range v.Infos {
-		if !selectedHost(selected, id) && id != master.ID && (info.State.Owner.Coordinator != v.Claim.Coordinator || info.State.Owner.Master != v.Claim.Master) {
-			v.OwnershipVerified = false
+	if ctx.Err() != nil || v.Conflict {
+		v.VerifiedHosts = nil
+	} else {
+		for id, info := range v.Infos {
+			if v.Errors[id] == "" && info.State.Owner.Coordinator == v.Claim.Coordinator && info.State.Owner.Master == v.Claim.Master {
+				v.VerifiedHosts[id] = true
+			}
 		}
 	}
+	v.OfflineOnly = offlineOnly && !v.Conflict && len(problems) == discoveryProblems
+	v.Error = strings.Join(problems, "; ")
 	return v
+}
+
+func (app *App) registerReachableHosts(ctx context.Context, master *Host, v *masterView) []string {
+	register := func(h *Host) error {
+		budget := maintenanceVerificationTimeout
+		if deadline, ok := ctx.Deadline(); ok {
+			// Leave time to publish healthy permissions when a sibling registration hangs.
+			budget = min(budget, time.Until(deadline)-time.Second)
+		}
+		hostCtx, cancel := context.WithTimeout(ctx, budget)
+		defer cancel()
+		return h.maintenanceCommand(hostCtx, "register", v.Claim, "")
+	}
+	var problems []string
+	record := func(h *Host, err error) bool {
+		if err == nil {
+			v.VerifiedHosts[h.ID] = true
+			return true
+		}
+		v.Errors[h.ID] = "registration failed; reconnect to verify ownership"
+		problems = append(problems, h.ID+": "+v.Errors[h.ID])
+		var rejection maintenanceHTTPError
+		if errors.As(err, &rejection) && rejection.Status == 409 {
+			v.Conflict = true
+		}
+		return false
+	}
+	if !record(master, register(master)) {
+		return problems
+	}
+	failures := make([]error, len(app.cfg.Hosts))
+	var wg sync.WaitGroup
+	for i := range app.cfg.Hosts {
+		h := &app.cfg.Hosts[i]
+		if h.Master || v.Errors[h.ID] != "" {
+			continue
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			failures[i] = register(h)
+		}()
+	}
+	wg.Wait()
+	for i := range app.cfg.Hosts {
+		h := &app.cfg.Hosts[i]
+		if !h.Master && v.Errors[h.ID] == "" {
+			record(h, failures[i])
+		}
+	}
+	return problems
 }
 
 func (app *App) configurationDigest() string {

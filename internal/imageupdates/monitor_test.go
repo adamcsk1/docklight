@@ -359,6 +359,102 @@ func TestMonitorStopsScanWhenOwnershipLost(t *testing.T) {
 	}
 }
 
+func TestMonitorHostPermissionLossDoesNotStopOtherHosts(t *testing.T) {
+	for _, stage := range []string{"before-fetch", "after-fetch", "after-resolve"} {
+		t.Run(stage, func(t *testing.T) {
+			m, snapshot, _ := monitorFixture(t)
+			other := *snapshot
+			other.NodeID = "other-node"
+			allowed := stage != "before-fetch"
+			m.HostAllowed = func(id, node string) bool { return id != "nas" || allowed }
+			m.Sources[0].Fetch = func(context.Context) (management.ImageSnapshot, error) {
+				if stage == "after-fetch" {
+					allowed = false
+				}
+				return *snapshot, nil
+			}
+			m.Sources = append(m.Sources, Source{ID: "other", Address: "https://other.example", Fetch: func(context.Context) (management.ImageSnapshot, error) { return other, nil }})
+			m.Resolve = func(context.Context, string, string, string, string) (string, error) {
+				if stage == "after-resolve" {
+					allowed = false
+				}
+				return newSHA, nil
+			}
+			if err := m.Check(context.Background(), time.Now().UTC()); err != nil {
+				t.Fatal("host-local permission loss interrupted fleet", err)
+			}
+			if m.Host("nas", m.Sources[0].Address).Error == "" || m.Host("other", m.Sources[1].Address).Results[0].Status != "available" {
+				t.Fatal("failed host trusted or healthy host blocked")
+			}
+		})
+	}
+}
+
+func TestMonitorRechecksHostPermissionBeforeEachDeliveryChannel(t *testing.T) {
+	m, snapshot, stored := monitorFixture(t)
+	other := *snapshot
+	other.NodeID = "other-node"
+	m.Sources = append(m.Sources, Source{ID: "other", Address: "https://other.example", Fetch: func(context.Context) (management.ImageSnapshot, error) { return other, nil }})
+	now := time.Now().UTC()
+	if err := m.Check(context.Background(), now); err != nil {
+		t.Fatal(err)
+	}
+	nas, otherAllowed := true, true
+	m.HostAllowed = func(id, node string) bool { return id == "nas" && nas || id == "other" && otherAllowed }
+	// Global permission remains valid, but one host fails after events were collected.
+	m.Allowed = func() bool { nas = false; return true }
+	emails := 0
+	m.Email = func(_ context.Context, events []Event) error {
+		emails++
+		if len(events) != 1 || events[0].Host.ID != "other" {
+			t.Fatal("SMTP included a host that lost verification")
+		}
+		otherAllowed = false
+		return nil
+	}
+	m.MQTT = func(context.Context, Event) error { t.Fatal("MQTT used permission from before SMTP"); return nil }
+	if err := m.Deliver(context.Background(), now); err != nil || emails != 1 || len(stored.Sent) != 1 {
+		t.Fatal("per-channel permission checks failed", err)
+	}
+	nas, otherAllowed = true, true
+	m.Allowed = nil
+	m.Email = func(_ context.Context, events []Event) error {
+		if len(events) != 1 || events[0].Host.ID != "nas" {
+			t.Fatal("SMTP acknowledgement lost during host permission gap")
+		}
+		return nil
+	}
+	messages := 0
+	m.MQTT = func(context.Context, Event) error { messages++; return nil }
+	if err := m.Deliver(context.Background(), now); err != nil || messages != 2 {
+		t.Fatal("restored hosts did not retain independent channel retries", err)
+	}
+}
+
+func TestMonitorDeliveryEligibilityDoesNotChangeAcknowledgementIdentity(t *testing.T) {
+	m, _, stored := monitorFixture(t)
+	alias := m.Sources[0]
+	alias.ID = "alias"
+	m.Sources = append(m.Sources, alias)
+	now := time.Now().UTC()
+	emails := 0
+	m.Email = func(context.Context, []Event) error { emails++; return nil }
+	m.Check(context.Background(), now)
+	m.Deliver(context.Background(), now)
+	m.HostAllowed = func(id, node string) bool { return id == "alias" }
+	state := m.copyState()
+	active, eligible := m.events(state, now, false), m.events(state, now, true)
+	if len(active) != 1 || len(eligible) != 1 || active[0].Host.ID != "nas" || eligible[0].Host.ID != "alias" || active[0].ID != eligible[0].ID {
+		t.Fatal("temporary eligibility changed identity or hid healthy alias")
+	}
+	if err := m.Check(context.Background(), now); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Deliver(context.Background(), now); err != nil || emails != 1 || len(stored.Sent) != 1 {
+		t.Fatal("verification gap erased acknowledgement or repeated email", err)
+	}
+}
+
 func TestMonitorDeliveryChannelsAndEventsMakeIndependentProgress(t *testing.T) {
 	m, snapshot, _ := monitorFixture(t)
 	for _, name := range []string{"second", "third"} {
@@ -538,7 +634,7 @@ func TestMonitorDigestAcrossHostsRetriesAndRestarts(t *testing.T) {
 	if err := m.Check(context.Background(), now); err != nil {
 		t.Fatal(err)
 	}
-	events := m.events(m.copyState(), now)
+	events := m.events(m.copyState(), now, false)
 	// Already delivered email must not appear in a later digest, even while MQTT is pending.
 	state := m.copyState()
 	state.Sent[events[0].ID] = Delivery{HostID: events[0].Host.ID, Image: events[0].Image, Platform: events[0].Platform, Email: true}
@@ -616,7 +712,7 @@ func TestMonitorDigestPersistenceFailureKeepsWholeBatch(t *testing.T) {
 	m.Save = func(state State) error {
 		saves++
 		if fail {
-			for _, event := range m.events(state, now) {
+			for _, event := range m.events(state, now, false) {
 				if !state.Sent[event.ID].Email {
 					t.Fatal("partially acknowledged batch persisted")
 				}
