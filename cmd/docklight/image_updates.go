@@ -20,7 +20,7 @@ func (app *App) initImageUpdates() error {
 	if app.masterHost() == nil {
 		return errors.New("image update checks require one master host")
 	}
-	m := &imageupdates.Monitor{Config: app.cfg.Updates, Resolve: imageupdates.Registry{}.Resolve, ResolveManifest: imageupdates.Registry{}.ResolveManifest, Allowed: app.imageUpdatesAllowed}
+	m := &imageupdates.Monitor{Config: app.cfg.Updates, Resolve: imageupdates.Registry{}.Resolve, ResolveManifest: imageupdates.Registry{}.ResolveManifest, Allowed: app.imageUpdatesAllowed, HostAllowed: app.imageUpdateHostAllowed}
 	for _, host := range app.cfg.Hosts {
 		host := host
 		m.Sources = append(m.Sources, imageupdates.Source{ID: host.ID, Name: host.Name, Address: host.URL, Fetch: func(ctx context.Context) (management.ImageSnapshot, error) {
@@ -103,15 +103,26 @@ func (app *App) imageUpdateLoop(ctx context.Context) {
 }
 
 func (app *App) imageUpdatesAllowed() bool {
-	app.verificationMu.RLock()
-	verified, conflict, checked := app.verification.OwnershipVerified, app.verification.Conflict, app.verifiedAt
-	app.verificationMu.RUnlock()
-	if !verified || conflict || checked.IsZero() || time.Since(checked) > 2*time.Minute || time.Now().Before(checked) {
+	master := app.masterHost()
+	if master == nil || !app.imageUpdateHostAllowed(master.ID, "") {
 		return false
 	}
 	var value string
 	err := app.db.QueryRow(`SELECT value FROM maintenance WHERE key='conflict'`).Scan(&value)
 	return errors.Is(err, sql.ErrNoRows)
+}
+
+func (app *App) imageUpdateHostAllowed(id, node string) bool {
+	master := app.masterHost()
+	if master == nil {
+		return false
+	}
+	app.verificationMu.RLock()
+	defer app.verificationMu.RUnlock()
+	v, checked := app.verification, app.verifiedAt
+	return !v.Conflict && v.VerifiedHosts[master.ID] && v.VerifiedHosts[id] &&
+		!checked.IsZero() && time.Since(checked) <= 2*time.Minute && !time.Now().Before(checked) &&
+		(node == "" || v.Infos[id].State.NodeID == node)
 }
 
 func (app *App) populateImageUpdates(h *Host, d *PageData) {
@@ -122,18 +133,21 @@ func (app *App) populateImageUpdates(h *Host, d *PageData) {
 		return
 	}
 	state := app.imageMonitor.Host(h.ID, h.URL)
+	verified := app.imageUpdateHostAllowed(h.ID, state.NodeID)
 	d.UpdatesSummary = "Image updates checked " + state.Checked.UTC().Format(time.RFC3339)
 	if state.Error != "" {
 		d.UpdatesSummary = state.Error
+	} else if !verified {
+		d.UpdatesSummary = "Host ownership unavailable; image checks paused for this host"
 	} else if state.SnapshotVersion != management.ImageSnapshotVersion {
 		d.UpdatesSummary = "Image update metadata pending; upgrade agent if checks remain unavailable"
 	}
 	stale := state.Checked.IsZero() || time.Since(state.Checked) > app.cfg.Updates.Interval+5*time.Minute || time.Now().Before(state.Checked)
-	if stale && state.Error == "" && state.SnapshotVersion == management.ImageSnapshotVersion {
+	if stale && verified && state.Error == "" && state.SnapshotVersion == management.ImageSnapshotVersion {
 		d.UpdatesSummary = "Image update results stale; last check " + state.Checked.UTC().Format(time.RFC3339)
 	}
 	results := make(map[string]imageupdates.Result, len(state.Results))
-	if state.SnapshotVersion == management.ImageSnapshotVersion {
+	if verified && state.SnapshotVersion == management.ImageSnapshotVersion {
 		for _, result := range state.Results {
 			results[result.ID] = result
 		}

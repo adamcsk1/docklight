@@ -79,6 +79,7 @@ type Monitor struct {
 	Email           func(context.Context, []Event) error
 	MQTT            func(context.Context, Event) error
 	Allowed         func() bool
+	HostAllowed     func(id, node string) bool
 	mu              sync.RWMutex
 	work            sync.Mutex
 	state           State
@@ -184,6 +185,10 @@ func (m *Monitor) CheckSelected(ctx context.Context, now time.Time, selected []s
 			state.Hosts[source.ID] = HostState{Address: source.Address, Checked: now, Error: "Image update check interrupted"}
 			continue
 		}
+		if !m.hostAllowed(source.ID, "") {
+			state.Hosts[source.ID] = HostState{Address: source.Address, Checked: now, Error: "Host ownership unavailable; check connection, credentials and agent identity"}
+			continue
+		}
 		hostCtx, cancel := context.WithTimeout(ctx, 35*time.Second)
 		snapshot, err := source.Fetch(hostCtx)
 		cancel()
@@ -194,6 +199,9 @@ func (m *Monitor) CheckSelected(ctx context.Context, now time.Time, selected []s
 			continue
 		}
 		for _, container := range snapshot.Containers {
+			if !m.hostAllowed(source.ID, snapshot.NodeID) {
+				break
+			}
 			result := Result{ImageContainer: container, Checked: now}
 			result.Error = ""
 			switch {
@@ -259,10 +267,14 @@ func (m *Monitor) CheckSelected(ctx context.Context, now time.Time, selected []s
 			}
 			host.Results = append(host.Results, result)
 		}
+		if !m.hostAllowed(source.ID, snapshot.NodeID) {
+			host.Error, host.Results = "Host ownership unavailable; awaiting verification", nil
+		}
 		state.Hosts[source.ID] = host
 	}
 	// Only a comparable observed image can resolve history; absence during startup is not proof.
-	active := m.events(state, now)
+	// Delivery eligibility must not change acknowledgement identity during verification gaps.
+	active := m.events(state, now, false)
 	keys := map[string]bool{}
 	for _, event := range active {
 		keys[event.ID] = true
@@ -273,7 +285,7 @@ func (m *Monitor) CheckSelected(ctx context.Context, now time.Time, selected []s
 		}
 		host, ok := state.Hosts[delivery.HostID]
 		known := false
-		if ok && host.Error == "" && delivery.Image != "" {
+		if ok && host.Error == "" && delivery.Image != "" && m.hostAllowed(delivery.HostID, host.NodeID) {
 			for _, result := range host.Results {
 				if result.Image != delivery.Image {
 					continue
@@ -319,6 +331,10 @@ func (m *Monitor) workAllowed(ctx context.Context) error {
 	return nil
 }
 
+func (m *Monitor) hostAllowed(id, node string) bool {
+	return m.HostAllowed == nil || m.HostAllowed(id, node)
+}
+
 func resultPlatform(r Result) string {
 	platform := r.OS + "/" + r.Architecture
 	if r.Variant != "" {
@@ -333,11 +349,11 @@ func eventID(node string, r Result) string {
 	return hex.EncodeToString(hash[:])
 }
 
-func (m *Monitor) events(state State, now time.Time) []Event {
+func (m *Monitor) events(state State, now time.Time, eligibleOnly bool) []Event {
 	groups := map[string]Event{}
 	for _, source := range m.Sources {
 		host := state.Hosts[source.ID]
-		if host.SnapshotVersion != management.ImageSnapshotVersion || host.Address != source.Address || host.Error != "" || host.Checked.IsZero() || now.Sub(host.Checked) > m.Config.Interval+5*time.Minute || now.Before(host.Checked) {
+		if host.SnapshotVersion != management.ImageSnapshotVersion || host.Address != source.Address || host.Error != "" || host.Checked.IsZero() || now.Sub(host.Checked) > m.Config.Interval+5*time.Minute || now.Before(host.Checked) || eligibleOnly && !m.hostAllowed(source.ID, host.NodeID) {
 			continue
 		}
 		for _, r := range host.Results {
@@ -376,7 +392,7 @@ func (m *Monitor) Deliver(ctx context.Context, now time.Time) error {
 		return err
 	}
 	var failures []error
-	events := m.events(state, now)
+	events := m.events(state, now, true)
 	if len(events) == 0 {
 		return nil
 	}
@@ -395,6 +411,11 @@ func (m *Monitor) Deliver(ctx context.Context, now time.Time) error {
 		if err := m.workAllowed(ctx); err != nil {
 			return err
 		}
+		pending = slices.DeleteFunc(pending, func(event Event) bool {
+			return !m.hostAllowed(event.Host.ID, state.Hosts[event.Host.ID].NodeID)
+		})
+	}
+	if m.Email != nil && len(pending) != 0 {
 		channelCtx, stop := context.WithTimeout(ctx, channelBudget)
 		err := m.Email(channelCtx, pending)
 		stop()
@@ -428,6 +449,9 @@ func (m *Monitor) Deliver(ctx context.Context, now time.Time) error {
 			break
 		}
 		event := events[(start+offset)%len(events)]
+		if !m.hostAllowed(event.Host.ID, state.Hosts[event.Host.ID].NodeID) {
+			continue
+		}
 		delivery := state.Sent[event.ID]
 		if delivery.MQTT {
 			continue
