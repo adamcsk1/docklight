@@ -30,6 +30,7 @@ const assert = require("node:assert/strict");
         await actionClick;
         await actionNavigation;
         assert.equal(page.url(), `${base}/?host=pi&job=presentation-job`);
+        await page.locator("[data-inventory]").waitFor();
         assert.equal(await page.locator("[data-inventory]").count(), 1);
         assert.equal(await page.getByLabel("Docker host").inputValue(), "pi");
         assert(!(await page.locator("[data-ui-status]").textContent()).includes("No operation was submitted."));

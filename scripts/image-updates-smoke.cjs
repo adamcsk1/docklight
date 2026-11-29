@@ -17,6 +17,7 @@ const path = require("node:path");
         await page.goto(`${base}/login`);
         await page.getByLabel("Admin password").fill("pw");
         await page.getByRole("button", { name: "Login", exact: true }).click();
+        await page.locator("[data-inventory]").waitFor();
         for (const layoutWidth of width === 900 ? [673, 672, width] : [width]) {
           await page.setViewportSize({ width: layoutWidth, height: 900 });
           const headings = await page.locator(".stack-summary").evaluateAll(summaries => summaries.map(summary => {
@@ -88,6 +89,7 @@ const path = require("node:path");
         assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), `overflow at ${width}px`);
         if (javaScriptEnabled) {
           await page.goto(`${base}/?host=nas&job=update-view`);
+          await page.locator("[data-operation-url]").waitFor();
           if (!(await group.evaluate(node => node.open))) await summary.click();
           await detail.locator("summary").focus();
           await page.keyboard.press("Enter");

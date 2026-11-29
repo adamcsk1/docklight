@@ -170,7 +170,7 @@ const assert = require("node:assert/strict");
         assert.equal(await hosts.nth(0).isChecked(), true, "new run must default to all hosts");
         await page.request.post(`${base}/test-master-conflict`);
         await page.getByText("Master conflict — management blocked", { exact: true }).waitFor({ timeout: 30_000 });
-        assert.equal(await page.locator("[data-inventory]").count(), 1);
+        assert.equal(await page.locator("[data-inventory]").count(), 0, "maintenance must not load unused inventory");
         assert.equal(await page.locator('[action$="/action"]').count(), 0);
         assert.equal(await maintenanceLink.count(), 0);
         await page.getByRole("button", { name: "Logout", exact: true }).click();

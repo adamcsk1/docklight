@@ -50,7 +50,9 @@ type PageData struct {
 	HideOutput                       bool
 	NoScript                         bool
 	Loading                          bool
+	Deferred                         bool
 	FullURL                          string
+	OperationPanelURL                string
 	Master                           bool
 	Maintenance                      *maintenanceRun
 	MaintenanceError                 string
@@ -223,6 +225,7 @@ func (app *App) routes() http.Handler {
 	mux.Handle("POST "+app.withBase("/logout"), app.requireAuth(http.HandlerFunc(app.logout)))
 	mux.Handle("GET "+app.withBase("/{$}"), app.requireAuth(http.HandlerFunc(app.dashboard)))
 	mux.Handle("GET "+app.withBase("/operation"), app.requireAuth(http.HandlerFunc(app.operation)))
+	mux.Handle("GET "+app.withBase("/operation-panel"), app.requireAuth(http.HandlerFunc(app.operationPanel)))
 	mux.Handle("POST "+app.withBase("/operation/acknowledge"), app.requireAuth(http.HandlerFunc(app.acknowledgeOutput)))
 	mux.Handle("GET "+app.withBase("/inventory"), app.requireAuth(http.HandlerFunc(app.inventory)))
 	mux.Handle("POST "+app.withBase("/action"), app.requireAuth(http.HandlerFunc(app.action)))
@@ -336,6 +339,19 @@ func (app *App) dashboard(w http.ResponseWriter, r *http.Request) {
 		d.Hosts = append(d.Hosts, hostView{host.ID, host.Name})
 	}
 	app.populateMaintenance(r, &d)
+	if view == "maintenance" {
+		app.render(w, r, "manage.html", d)
+		return
+	}
+	// Older cached PWA clients still expect a complete page from X-Docklight-Page.
+	if r.Header.Get("X-Docklight-Sections") == "1" && r.Header.Get("X-Docklight-Full") != "1" {
+		d.Deferred = true
+		query := r.URL.Query()
+		query.Set("host", h.ID)
+		d.OperationPanelURL = app.withBase("/operation-panel") + "?" + query.Encode()
+		app.render(w, r, "manage.html", d)
+		return
+	}
 	// Browser navigation gets a shell without waiting for remote agents. Plain HTTP
 	// clients and the explicit no-JavaScript link retain server-rendered pages.
 	// Service-worker navigation can reach the server with Sec-Fetch-Dest: empty.
@@ -347,37 +363,64 @@ func (app *App) dashboard(w http.ResponseWriter, r *http.Request) {
 		app.render(w, r, "manage.html", d)
 		return
 	}
-	if view != "maintenance" {
-		if id := r.URL.Query().Get("job"); id != "" {
-			var job management.Job
-			if err = h.request(r, "GET", "/v1/jobs/"+url.PathEscape(id), nil, &job); err != nil {
-				d.Error = err.Error()
-			} else {
-				d.Job = &job
-			}
-		} else {
-			// Older agents return 404; their explicit job links remain usable.
-			if err := h.request(r, "GET", "/v1/jobs/current", nil, &d.Job); err != nil {
-				var rejection *agentRejection
-				if !errors.As(err, &rejection) {
-					d.Error = "Operation status unavailable; reconnect before submitting another action"
-				}
-			}
-		}
-		if d.Job != nil && r.URL.Query().Get("output") != "shown" {
-			var acknowledged bool
-			if err := app.db.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM output_acknowledgements WHERE host=? AND endpoint=? AND job=?)`, h.ID, h.URL, d.Job.ID).Scan(&acknowledged); err != nil {
-				http.Error(w, "cannot read output acknowledgement", http.StatusInternalServerError)
-				return
-			}
-			d.HideOutput = d.HideOutput || acknowledged
-		}
+	if err := app.loadOperation(r, h, &d); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
 	}
 	// Read inventory after job status so a completed job cannot describe an earlier snapshot.
 	if err = app.loadInventory(r, h, &d); err != nil {
 		d.Error = err.Error()
 	}
 	app.render(w, r, "manage.html", d)
+}
+
+func (app *App) loadOperation(r *http.Request, h *Host, d *PageData) error {
+	if id := r.URL.Query().Get("job"); id != "" {
+		var job management.Job
+		if err := h.request(r, "GET", "/v1/jobs/"+url.PathEscape(id), nil, &job); err != nil {
+			d.Error = err.Error()
+		} else {
+			d.Job = &job
+		}
+	} else {
+		// Older agents return 404; their explicit job links remain usable.
+		if err := h.request(r, "GET", "/v1/jobs/current", nil, &d.Job); err != nil {
+			var rejection *agentRejection
+			if !errors.As(err, &rejection) {
+				d.Error = "Operation status unavailable; reconnect before submitting another action"
+			}
+		}
+	}
+	if d.Job != nil && r.URL.Query().Get("output") != "shown" {
+		var acknowledged bool
+		if err := app.db.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM output_acknowledgements WHERE host=? AND endpoint=? AND job=?)`, h.ID, h.URL, d.Job.ID).Scan(&acknowledged); err != nil {
+			return errors.New("cannot read output acknowledgement")
+		}
+		d.HideOutput = d.HideOutput || acknowledged
+	}
+	return nil
+}
+
+func (app *App) operationPanel(w http.ResponseWriter, r *http.Request) {
+	hostID, view, id := r.URL.Query().Get("host"), r.URL.Query().Get("view"), r.URL.Query().Get("job")
+	h, err := app.host(hostID)
+	if err != nil || hostID == "" || (view != "" && view != "cleanup") || (id != "" && !validID(id)) {
+		http.Error(w, "explicit host and valid operation view required", http.StatusBadRequest)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	r = r.WithContext(ctx)
+	d := PageData{HostID: h.ID, View: view, HideOutput: r.URL.Query().Get("output") == "hidden"}
+	if err := app.loadOperation(r, h, &d); err != nil {
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	}
+	if d.Error != "" {
+		http.Error(w, d.Error, http.StatusBadGateway)
+		return
+	}
+	app.render(w, r, "operation_panel", d)
 }
 
 func (app *App) acknowledgeOutput(w http.ResponseWriter, r *http.Request) {

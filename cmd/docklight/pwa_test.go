@@ -37,7 +37,7 @@ func TestBrowserShellDoesNotWaitForAgents(t *testing.T) {
 			}
 			cookie := session(t, a)
 			handler := a.routes()
-			for _, mode := range []string{"shell", "worker", "ajax", "noscript"} {
+			for _, mode := range []string{"shell", "worker", "ajax", "noscript", "legacy-ajax"} {
 				destination := a.withBase("/") + "?host=local&view=cleanup"
 				if mode == "noscript" {
 					destination += "&full=1"
@@ -48,8 +48,11 @@ func TestBrowserShellDoesNotWaitForAgents(t *testing.T) {
 					r.Header.Set("Sec-Fetch-Dest", "empty")
 					r.Header.Set("Accept", "text/html,application/xhtml+xml")
 				}
-				if mode == "ajax" {
+				if mode == "ajax" || mode == "legacy-ajax" {
 					r.Header.Set("X-Docklight-Page", "1")
+				}
+				if mode == "ajax" {
+					r.Header.Set("X-Docklight-Sections", "1")
 				}
 				r.AddCookie(cookie)
 				w := httptest.NewRecorder()
@@ -60,6 +63,10 @@ func TestBrowserShellDoesNotWaitForAgents(t *testing.T) {
 				if mode == "shell" || mode == "worker" {
 					if calls.Load() != 0 || !strings.Contains(w.Body.String(), "data-loading") || !strings.Contains(w.Body.String(), "full=1") || strings.Contains(w.Body.String(), "data-inventory ") {
 						t.Fatal("shell must not read an agent; must provide a no-JavaScript link")
+					}
+				} else if mode == "ajax" {
+					if calls.Load() != 0 || !strings.Contains(w.Body.String(), "data-inventory-loading") || !strings.Contains(w.Body.String(), "data-operation-loading") || strings.Contains(w.Body.String(), "data-inventory ") {
+						t.Fatal("async navigation must return independent section placeholders without reading an agent")
 					}
 				} else if !strings.Contains(w.Body.String(), "data-inventory ") || strings.Contains(w.Body.String(), "data-loading") || calls.Load() == 0 {
 					t.Fatalf("%s did not render inventory", mode)
@@ -92,6 +99,63 @@ func TestAsyncActionsKeepValidationAndReturnDestination(t *testing.T) {
 		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil || result["location"] != "/docklight/?host=pi&job=presentation-job" || len(actions) != 1 {
 			t.Fatalf("async submission: %d %s", w.Code, w.Body.String())
 		}
+	}
+}
+
+func TestOperationPanelLoadsWithoutInventory(t *testing.T) {
+	a := newTestApp(t)
+	var inventoryRequests atomic.Int32
+	agent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/inventory" {
+			inventoryRequests.Add(1)
+			http.Error(w, "inventory unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(management.Job{ID: "job-one", Status: "running", Output: "live operation output"})
+	}))
+	defer agent.Close()
+	a.cfg.Hosts = []Host{{ID: "local", Name: "Local", URL: agent.URL, Token: strings.Repeat("t", 32), AllowHTTP: true}}
+	if err := configureHosts(a.cfg.Hosts); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.db.Exec(`INSERT INTO output_acknowledgements VALUES(?,?,?)`, "local", agent.URL, "job-one"); err != nil {
+		t.Fatal(err)
+	}
+	cookie := session(t, a)
+	for _, tc := range []struct {
+		query  string
+		auth   bool
+		status int
+	}{
+		{"?host=local", false, http.StatusFound},
+		{"", true, http.StatusBadRequest},
+		{"?host=local&view=maintenance", true, http.StatusBadRequest},
+		{"?host=local&job=../invalid", true, http.StatusBadRequest},
+		{"?host=local&view=cleanup&job=job-one", true, http.StatusOK},
+		{"?host=local&view=cleanup&job=job-one&output=shown", true, http.StatusOK},
+	} {
+		r := httptest.NewRequest("GET", "https://docklight.local/docklight/operation-panel"+tc.query, nil)
+		if tc.auth {
+			r.AddCookie(cookie)
+		}
+		w := httptest.NewRecorder()
+		a.routes().ServeHTTP(w, r)
+		if w.Code != tc.status {
+			t.Fatalf("%s: %d %s", tc.query, w.Code, w.Body.String())
+		}
+		if w.Code == http.StatusOK {
+			body := w.Body.String()
+			if !strings.Contains(body, "live operation output") || !strings.Contains(body, "data-operation-region") || strings.Contains(body, "data-inventory") {
+				t.Fatal("operation fragment missing output or includes inventory")
+			}
+			shown := strings.Contains(tc.query, "output=shown")
+			if strings.Contains(body, "data-operation-reopen hidden") != shown {
+				t.Fatal("operation fragment lost output acknowledgement preference")
+			}
+		}
+	}
+	if inventoryRequests.Load() != 0 {
+		t.Fatal("operation panel fetched inventory")
 	}
 }
 

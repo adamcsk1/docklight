@@ -14,7 +14,11 @@ import (
 func TestMaintenanceExcludesOrdinaryOperationOutput(t *testing.T) {
 	a := newTestApp(t)
 	var jobRequests atomic.Int32
+	var inventoryRequests atomic.Int32
 	agent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/inventory" {
+			inventoryRequests.Add(1)
+		}
 		if strings.HasPrefix(r.URL.Path, "/v1/jobs/") {
 			jobRequests.Add(1)
 			id := "ordinary-job"
@@ -65,6 +69,9 @@ func TestMaintenanceExcludesOrdinaryOperationOutput(t *testing.T) {
 	get("/maintenance?host=main")
 	if jobRequests.Load() != 0 {
 		t.Fatal("maintenance requested ordinary job state")
+	}
+	if inventoryRequests.Load() != 0 {
+		t.Fatal("maintenance requested unused inventory")
 	}
 	var acknowledgements int
 	if err := a.db.QueryRow(`SELECT COUNT(*) FROM output_acknowledgements WHERE host=? AND endpoint=? AND job=?`, "main", agent.URL, "acknowledged-job").Scan(&acknowledgements); err != nil || acknowledgements != 1 {

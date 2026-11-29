@@ -34,7 +34,7 @@
   </header>
   <main class="page" id="main" data-dashboard {{if .Loading}}data-loading{{end}}>
     <section class="page-head">
-      <div><p class="eyebrow">docker host management</p><h1 tabindex="-1">{{.Title}}</h1><p class="metric-line">{{if .Loading}}Loading host inventory…{{else}}{{len .Inventory.Containers}} containers · {{len .Inventory.Resources}} resources{{end}}</p></div>
+      <div><p class="eyebrow">docker host management</p><h1 tabindex="-1">{{.Title}}</h1><p class="metric-line">{{if eq .View "maintenance"}}Fleet maintenance{{else if or .Loading .Deferred}}Loading host inventory…{{else}}{{len .Inventory.Containers}} containers · {{len .Inventory.Resources}} resources{{end}}</p></div>
       <form class="host-form" method="get" action="{{.Base}}/">
         <label for="host">Docker host</label>
         {{if .View}}<input type="hidden" name="view" value="{{.View}}">{{end}}
