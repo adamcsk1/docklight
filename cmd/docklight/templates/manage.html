@@ -5,7 +5,7 @@
 <noscript><p>JavaScript is disabled. <a href="{{.FullURL}}">Load the server-rendered dashboard</a>.</p></noscript>
 {{else}}
 {{if .Blocked}}
-<section class="alert alert-danger" role="alert"><h2>Master conflict — management blocked</h2><p>{{.MaintenanceError}}</p><p>Resolve the registration conflict, then reconnect. Existing job status remains available.</p></section>
+<section class="alert alert-danger" role="alert"><h2>Master conflict — management blocked</h2><p>{{.MaintenanceError}}</p><p>Resolve the registration conflict, then refresh this page. Existing job status remains available.</p></section>
 {{end}}
 
 {{if .Deferred}}

@@ -94,7 +94,7 @@ async function navigate(destination, { replace = false, restore = false, refresh
   navigating = true;
   updateControls();
   let scroll = [window.scrollX, window.scrollY];
-  const focusHost = Boolean(document.activeElement?.closest(".host-form"));
+  const focusHost = Boolean(document.activeElement?.closest(".host-controls"));
   const states = refresh ? new Map([...document.querySelectorAll("details.stack-group")].map(group => [group.dataset.project, group.open])) : new Map();
   showStatus("Connecting to " + (document.querySelector(".host-form select")?.selectedOptions[0]?.textContent || "agent") + "…");
   document.querySelector("#main")?.setAttribute("data-navigating", "");
@@ -137,7 +137,7 @@ async function navigate(destination, { replace = false, restore = false, refresh
     navigating = false;
     const select = document.querySelector(".host-form select");
     if (select) select.value = renderedHost;
-    showRequestError("Connection failed. " + error.message + ". Retry using Reconnect.");
+    showRequestError("Connection failed. " + error.message + ". Retry using " + (document.querySelector("[data-coordinator]") ? "Refresh maintenance status." : "Reconnect."));
     document.querySelector("[data-loading-panel]")?.setAttribute("aria-busy", "false");
     // Keep the address paired with visible controls if a Back/Forward load fails.
     if (restore) window.history.replaceState(null, "", lastPageURL);

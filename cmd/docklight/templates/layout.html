@@ -36,9 +36,12 @@
     <section class="page-head">
       <div><p class="eyebrow">docker host management</p><h1 tabindex="-1">{{.Title}}</h1><p class="metric-line">{{if eq .View "maintenance"}}Fleet maintenance{{else if or .Loading .Deferred}}Loading host inventory…{{else}}{{len .Inventory.Containers}} containers · {{len .Inventory.Resources}} resources{{end}}</p></div>
       <form class="host-form" method="get" action="{{.Base}}/">
-        <label for="host">Docker host</label>
+        {{if eq .View "maintenance"}}<p class="form-hint">Coordinator: <span data-coordinator>{{range .Hosts}}{{if eq $.HostID .ID}}{{.Name}}{{end}}{{end}}</span></p>
+        <p><a class="button button-ghost" href="{{.Base}}/?host={{.HostID}}&amp;view=maintenance">Refresh maintenance status</a></p>{{end}}
+        {{/* Keep hidden host controls as navigation context for current and cached PWA clients. */}}
+        <label for="host" {{if eq .View "maintenance"}}hidden{{end}}>Docker host</label>
         {{if .View}}<input type="hidden" name="view" value="{{.View}}">{{end}}
-        <div class="host-controls">
+        <div class="host-controls" {{if eq .View "maintenance"}}hidden{{end}}>
           <select id="host" name="host">{{range .Hosts}}<option value="{{.ID}}" {{if eq $.HostID .ID}}selected{{end}}>{{.Name}}</option>{{end}}</select>
           <button class="button button-primary" type="submit">Reconnect</button>
         </div>
