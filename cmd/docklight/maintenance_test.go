@@ -689,6 +689,7 @@ func TestBrowserMaintenance(t *testing.T) {
 		t.Run(base, func(t *testing.T) {
 			a, agents, _ := maintenanceApp(t)
 			a.cfg.BaseURL = base
+			agents[0].info.Commit = "0123456789abcdef"
 			transport := a.cfg.Hosts[1].client.Transport
 			var remoteOffline atomic.Bool
 			a.cfg.Hosts[1].client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
@@ -698,12 +699,18 @@ func TestBrowserMaintenance(t *testing.T) {
 				return transport.RoundTrip(r)
 			})
 			ctx, cancel := context.WithCancel(context.Background())
+			a.maintenanceTick(ctx)
 			done := make(chan struct{})
 			go func() { defer close(done); a.maintenanceLoop(ctx) }()
 			defer func() { cancel(); <-done }()
 			handler := a.routes()
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
+				case a.withBase("/test-agent-build"):
+					agents[0].mu.Lock()
+					agents[0].info.Commit = "89abcdef01234567"
+					agents[0].mu.Unlock()
+					w.WriteHeader(204)
 				case a.withBase("/test-remote-offline"), a.withBase("/test-remote-online"):
 					remoteOffline.Store(r.URL.Path == a.withBase("/test-remote-offline"))
 					w.WriteHeader(204)

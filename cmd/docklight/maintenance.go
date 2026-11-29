@@ -87,6 +87,14 @@ func (app *App) populateMaintenance(r *http.Request, d *PageData) {
 	app.verificationMu.RLock()
 	v, checked := app.verification, app.verifiedAt
 	app.verificationMu.RUnlock()
+	if d.View == "maintenance" {
+		if info, ok := v.Infos[d.HostID]; ok {
+			d.AgentCommit = info.Commit
+			if d.AgentCommit == "" {
+				d.AgentCommit = "unknown"
+			}
+		}
+	}
 	d.MaintenanceError, d.Blocked, d.MaintenanceCanSkip = v.Error, v.Conflict, v.OfflineOnly
 	if !checked.IsZero() {
 		d.MaintenanceChecked = checked.UTC().Format(time.RFC3339)
@@ -158,7 +166,7 @@ func (app *App) maintenanceStatus(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "master host required", 400)
 		return
 	}
-	d := PageData{HostID: master.ID}
+	d := PageData{HostID: master.ID, View: "maintenance"}
 	app.populateMaintenance(r, &d)
 	if d.Blocked {
 		http.Error(w, "master conflict", 409)

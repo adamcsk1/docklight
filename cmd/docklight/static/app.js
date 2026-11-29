@@ -305,10 +305,12 @@ function initPage(states) {
           const imageButton = current.querySelector('button[formaction]');
           if (imageButton) imageButton.disabled = next.querySelector('button[formaction]').disabled;
         }
+        setBuildCommit("agent", next.dataset.agentCommit);
         updateControls();
         if (uiStatus.textContent.startsWith("Reconnecting to maintenance coordinator.")) showStatus("");
       } catch {
         if (signal.aborted) return;
+        setBuildCommit("agent", "unavailable");
         for (const status of current.querySelectorAll("[data-maintenance-host-status]")) {
           const dot = document.createElement("span");
           dot.className = "maintenance-dot pending";
