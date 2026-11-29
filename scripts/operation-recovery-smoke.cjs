@@ -67,6 +67,7 @@ const assert = require("node:assert/strict");
     await deletion.getByRole("checkbox").check();
     await deletion.getByRole("button", { name: "Delete", exact: true }).click();
     await page.waitForURL(url => url.searchParams.get("view") === "cleanup" && url.searchParams.get("job") !== id);
+    await page.getByLabel("Operation output").waitFor();
     assert.equal(await page.getByLabel("Operation output").isVisible(), true, "new operation inherited old acknowledgement");
     assert.equal(await page.getByRole("heading", { level: 1 }).textContent(), "Cleanup", "cleanup action returned to containers");
     await page.request.post(`${base}/test-finish`);

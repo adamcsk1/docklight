@@ -28,6 +28,7 @@ const showStatus = text => {
 };
 let submitting = false;
 let navigating = false;
+let pendingScroll;
 let navigation;
 let disposePage = () => {};
 const uncertainHosts = new Set();
@@ -56,7 +57,7 @@ const updateControls = () => {
     control.disabled = disabled;
   }
   disabledControls.clear();
-  if (!(submitting || navigating || uncertainHosts.has(renderedHost))) return;
+  if (!(submitting || navigating || uncertainHosts.has(renderedHost) || document.querySelector("[data-operation-loading], [data-inventory-loading]"))) return;
   for (const control of document.querySelectorAll(".container-actions button, .cleanup-actions button")) {
     disabledControls.set(control, control.disabled);
     control.disabled = true;
@@ -87,6 +88,8 @@ async function navigate(destination, { replace = false, restore = false, refresh
   navigation?.abort();
   const controller = new AbortController();
   navigation = controller;
+  const scrollRestore = restore ? { position: position || [0, 0] } : null;
+  pendingScroll = scrollRestore;
   disposePage();
   navigating = true;
   updateControls();
@@ -98,7 +101,7 @@ async function navigate(destination, { replace = false, restore = false, refresh
   // Leave the live status outside the busy region so connection feedback is announced.
   document.querySelector("[data-inventory]")?.setAttribute("aria-busy", "true");
   try {
-    const response = await fetch(destination, { headers: { "X-Docklight-Page": "1" }, cache: "no-store", signal: controller.signal });
+    const response = await fetch(destination, { headers: { "X-Docklight-Page": "1", ...(refresh ? { "X-Docklight-Full": "1" } : { "X-Docklight-Sections": "1" }) }, cache: "no-store", signal: controller.signal });
     if (controller.signal.aborted || loginRedirect(response)) return;
     const next = parsePage(await response.text());
     if (controller.signal.aborted) return;
@@ -109,12 +112,13 @@ async function navigate(destination, { replace = false, restore = false, refresh
     const focused = document.activeElement;
     const maintenanceFocus = refresh ? preserveMaintenance(document.querySelector("[data-maintenance]"), main.querySelector("[data-maintenance]")) : null;
     if (refresh) scroll = [window.scrollX, window.scrollY];
+    main.setAttribute("data-navigating", "");
     document.querySelector(".topbar").replaceWith(header);
     document.querySelector("#main").replaceWith(main);
     document.title = next.title;
     renderedHost = document.querySelector(".host-form select").value;
-    if (!main.querySelector('[role="alert"]')) uncertainHosts.delete(renderedHost);
     if (!restore) window.history[replace ? "replaceState" : "pushState"](null, "", response.url + new URL(destination, location.href).hash);
+    lastPageURL = location.href;
     navigating = false;
     disposePage = initPage(refresh ? states : undefined);
     updateControls();
@@ -123,7 +127,11 @@ async function navigate(destination, { replace = false, restore = false, refresh
       if (focusHost) main.querySelector(".host-form select").focus({ preventScroll: true });
       else main.querySelector("h1").focus({ preventScroll: true });
       window.scrollTo(0, 0);
-    } else window.scrollTo(...(restore ? position || [0, 0] : scroll));
+    } else if (refresh) window.scrollTo(...scroll);
+    await disposePage.ready;
+    if (controller.signal.aborted) return;
+    if (scrollRestore?.position) window.scrollTo(...scrollRestore.position);
+    if (!main.querySelector('[role="alert"], [data-operation-loading], [data-inventory-loading]')) uncertainHosts.delete(renderedHost);
   } catch (error) {
     if (controller.signal.aborted) return;
     navigating = false;
@@ -137,6 +145,8 @@ async function navigate(destination, { replace = false, restore = false, refresh
   } finally {
     if (!controller.signal.aborted) {
       navigating = false;
+      pendingScroll = null;
+      if (restore) window.history.replaceState({ position: [window.scrollX, window.scrollY] }, "", location.href);
       lastPageURL = location.href;
       document.querySelector("#main")?.removeAttribute("data-navigating");
       document.querySelector("[data-inventory]")?.removeAttribute("aria-busy");
@@ -153,18 +163,26 @@ document.addEventListener("click", event => {
   const link = event.target.closest("a[href]");
   if (!link || event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || link.target || link.hasAttribute("download") || link.hasAttribute("data-operation-toggle")) return;
   const destination = new URL(link.href);
+  if (link.getAttribute("href").startsWith("#") && pendingScroll) pendingScroll.position = null;
   if (destination.origin !== location.origin || destination.pathname !== dashboardPath || link.getAttribute("href").startsWith("#")) return;
   event.preventDefault();
   navigate(destination.href);
 });
 window.history.scrollRestoration = "manual";
+const cancelScrollRestore = () => { if (pendingScroll) pendingScroll.position = null; };
+window.addEventListener("wheel", cancelScrollRestore, { passive: true });
+window.addEventListener("touchmove", cancelScrollRestore, { passive: true });
+window.addEventListener("keydown", event => {
+  if (event.key === "Tab" || (["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(event.key) && !event.target.closest("input, textarea, select, [contenteditable]"))) cancelScrollRestore();
+});
 window.addEventListener("scroll", () => {
-  if (!navigating) window.history.replaceState({ position: [window.scrollX, window.scrollY] }, "", location.href);
+  if (!navigating && !pendingScroll?.position) window.history.replaceState({ position: [window.scrollX, window.scrollY] }, "", location.href);
 }, { passive: true });
 window.addEventListener("popstate", event => {
   const previous = new URL(lastPageURL);
   if (!navigating && location.pathname === previous.pathname && location.search === previous.search) {
     lastPageURL = location.href;
+    if (pendingScroll) pendingScroll.position = event.state?.position || null;
     if (event.state?.position) window.scrollTo(...event.state.position);
     return;
   }
@@ -183,7 +201,7 @@ document.addEventListener("submit", async event => {
     navigate(destination.href);
     return;
   }
-  if (submitting || navigating || uncertainHosts.has(renderedHost)) return;
+  if (submitting || navigating || uncertainHosts.has(renderedHost) || document.querySelector("[data-operation-loading], [data-inventory-loading]")) return;
   submitting = true;
   document.querySelector("[data-request-error]")?.remove();
   const startedOn = navigation;
@@ -304,8 +322,9 @@ function initPage(states) {
     later(refreshMaintenance, 5000);
   }
 
-  const operation = document.querySelector("[data-operation-url]");
-  if (operation) {
+  const initOperation = () => {
+    const operation = document.querySelector("[data-operation-url]");
+    if (!operation) return;
     const output = operation.querySelector(".operation-output");
     const badge = operation.querySelector("[data-operation-status]");
     const message = operation.querySelector("[data-operation-message]");
@@ -370,6 +389,7 @@ function initPage(states) {
     const refreshInventory = async (remaining = 3) => {
       if (submitting) { later(() => refreshInventory(remaining), 3000); return; }
       const current = document.querySelector("[data-inventory]");
+      if (!current) { later(() => refreshInventory(remaining), 3000); return; }
       if (current.contains(document.activeElement) && document.activeElement.closest("form, .image-update-detail")) {
         setMessage("Operation " + operation.dataset.status + ". Inventory refresh paused while controls have focus.");
         later(() => refreshInventory(remaining), 3000);
@@ -462,8 +482,38 @@ function initPage(states) {
       setMessage("Operation " + operation.dataset.status + ". Checking container state…");
       later(() => refreshInventory(), 3000);
     }
-  }
+  };
+  initOperation();
+  const loadSection = async (placeholder, selector, ready) => {
+    if (!placeholder) return;
+    try {
+      const response = await fetch(placeholder.dataset.inventoryUrl || placeholder.dataset.operationPanelUrl, { cache: "no-store" });
+      if (loginRedirect(response)) return;
+      const next = parsePage(await response.text());
+      if (signal.aborted) return;
+      if (!response.ok) throw new Error(next.querySelector('[role="alert"]')?.textContent.trim() || "Section unavailable");
+      const section = next.querySelector(selector);
+      if (!section) throw new Error("Invalid section response");
+      placeholder.replaceWith(section);
+      ready(section);
+    } catch (error) {
+      if (signal.aborted) return;
+      placeholder.setAttribute("aria-busy", "false");
+      placeholder.textContent = "Section unavailable. Use Reconnect to retry.";
+      showRequestError(error.message + ". Retry using Reconnect; no automatic resubmission.");
+    }
+    updateControls();
+  };
+  dispose.ready = Promise.all([
+    loadSection(document.querySelector("[data-inventory-loading]"), "[data-inventory]", inventory => {
+      initGroups(inventory, states, signal);
+      setBuildCommit("agent", inventory.dataset.agentCommit);
+      setBuildCommit("ui", inventory.dataset.uiCommit);
+      document.querySelector(".metric-line").textContent = inventory.dataset.containers + " containers · " + inventory.dataset.resources + " resources";
+    }),
+    loadSection(document.querySelector("[data-operation-loading]"), "[data-operation-region]", initOperation),
+  ]);
   return dispose;
 }
 disposePage = initPage();
-if (document.querySelector("[data-loading]")) navigate(location.href, { replace: true, refresh: true });
+if (document.querySelector("[data-loading]")) navigate(location.href, { replace: true });

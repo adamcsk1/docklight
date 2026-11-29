@@ -521,15 +521,12 @@ func TestMaintenanceSectionPlacementAndNavigation(t *testing.T) {
 					t.Fatalf("unexpected %s visibility", marker)
 				}
 			}
-			if visible {
-				last := -1
-				for _, id := range []string{"containers", "images", "volumes", "networks", "maintenance"} {
-					pos := strings.Index(html, `id="`+id+`"`)
-					if pos <= last {
-						t.Fatalf("section %s missing or out of order", id)
-					}
-					last = pos
+			for _, id := range []string{"containers", "images", "volumes", "networks"} {
+				if strings.Contains(html, `id="`+id+`"`) {
+					t.Fatalf("maintenance contains unused inventory section %s", id)
 				}
+			}
+			if visible {
 				if strings.LastIndex(html, "<section ") != strings.Index(html, `<section class="panel" id="maintenance"`) {
 					t.Fatal("maintenance is not final section")
 				}

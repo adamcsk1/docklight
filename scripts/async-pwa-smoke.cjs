@@ -28,17 +28,86 @@ const assert = require("node:assert/strict");
     await page.waitForFunction(() => window.initialHeld);
     await page.waitForFunction(() => document.querySelector("#main").hasAttribute("data-navigating"));
     assert.equal(await page.locator("[data-inventory]").count(), 0, "initial document waited for inventory");
+    const initialRequest = page.waitForRequest(request => request.headers()["x-docklight-page"] === "1");
     await page.evaluate(() => window.releaseInitial());
+    assert.equal((await initialRequest).headers()["x-docklight-sections"], "1", "startup did not request independent sections");
     await page.locator("[data-inventory]").waitFor();
+    await page.waitForFunction(() => !document.querySelector("#main").hasAttribute("data-navigating"));
+
+    for (const section of ["operation-panel", "inventory", "failed-operation"]) {
+      const startup = await context.newPage();
+      startup.on("pageerror", error => errors.push(error.message));
+      let releaseSection;
+      const sectionGate = new Promise(resolve => { releaseSection = resolve; });
+      const sectionURL = `${base}/${section === "failed-operation" ? "operation-panel" : section}?**`;
+      await startup.route(sectionURL, async route => {
+        if (section === "failed-operation") await route.abort("failed");
+        else {
+          await sectionGate;
+          await route.continue();
+        }
+      });
+      await startup.goto(`${base}/?host=local`);
+      await startup.waitForFunction(() => window.initialHeld);
+      const historyLength = await startup.evaluate(() => history.length);
+      await startup.evaluate(() => window.releaseInitial());
+      if (section === "inventory") {
+        await startup.locator("[data-operation-region]").waitFor({ state: "attached" });
+        assert.equal(await startup.locator("[data-inventory-loading]").count(), 1, "startup output waited for inventory");
+      } else {
+        await startup.locator("[data-inventory]").waitFor();
+        assert.equal(await startup.locator("[data-operation-loading]").count(), 1, "startup inventory waited for operation status");
+        assert.equal(await startup.locator(".container-actions button:not([disabled])").count(), 0, "startup enabled actions before operation status loaded");
+      }
+      if (section === "failed-operation") {
+        await startup.locator("[data-request-error]").waitFor();
+        await startup.waitForFunction(() => !document.querySelector("#main").hasAttribute("data-navigating"));
+        assert.equal(await startup.locator(".container-actions button:not([disabled])").count(), 0, "failed startup section enabled mutations");
+        await startup.unroute(sectionURL);
+        await startup.getByRole("button", { name: "Reconnect", exact: true }).click();
+      } else releaseSection();
+      await startup.waitForFunction(() => !document.querySelector("#main").hasAttribute("data-navigating"));
+      assert.equal(await startup.locator("[data-operation-loading], [data-inventory-loading], [data-request-error]").count(), 0, "startup did not recover all sections");
+      assert(await startup.locator(".container-actions button:not([disabled])").count() > 0, "startup left mutations locked after both sections loaded");
+      if (section !== "failed-operation") assert.equal(await startup.evaluate(() => history.length), historyLength, "startup added a history entry");
+      await startup.close();
+    }
+
     await page.evaluate(() => { window.asyncMarker = "preserved"; });
     let navigations = 0;
     page.on("request", request => { if (request.isNavigationRequest()) navigations++; });
     const marker = async () => assert.equal(await page.evaluate(() => window.asyncMarker), "preserved", "document reloaded");
 
+    let releaseInventory, releaseOperation;
+    const inventoryGate = new Promise(resolve => { releaseInventory = resolve; });
+    const operationGate = new Promise(resolve => { releaseOperation = resolve; });
+    const slowSections = async route => {
+      const path = new URL(route.request().url()).pathname;
+      if (path === new URL(`${base}/inventory`).pathname) await inventoryGate;
+      if (path === new URL(`${base}/operation-panel`).pathname) await operationGate;
+      await route.continue().catch(() => {});
+    };
+    await page.route("**/*", slowSections);
     await page.getByRole("navigation", { name: "Main navigation" }).getByRole("link", { name: "cleanup", exact: true }).click();
     await page.waitForURL(`${base}/?host=local&view=cleanup`);
     assert.equal(await page.locator("h1").textContent(), "Cleanup");
     assert.equal(await page.locator("h1").evaluate(node => node === document.activeElement), true);
+    assert.equal(await page.locator('.nav a[aria-current="page"]').textContent(), "cleanup");
+    assert.equal(await page.locator("[data-inventory-loading]").count(), 1, "screen did not switch before inventory arrived");
+    assert.equal(await page.locator("[data-operation-loading]").count(), 1, "screen did not switch before operation status arrived");
+    releaseInventory();
+    await page.locator("[data-inventory]").waitFor();
+    assert.equal(await page.locator("[data-operation-loading]").count(), 1, "inventory waited for operation status");
+    assert.equal(await page.locator(".cleanup-actions button:not([disabled])").count(), 0, "actions enabled before operation status arrived");
+    await page.evaluate(() => { window.partialInventory = document.querySelector("[data-inventory]"); });
+    await page.getByRole("navigation", { name: "Cleanup sections" }).getByRole("link", { name: "Images", exact: true }).click();
+    await page.waitForURL(url => url.hash === "#images");
+    await page.goBack();
+    await page.waitForURL(url => url.hash === "");
+    assert.equal(await page.evaluate(() => window.partialInventory === document.querySelector("[data-inventory]")), true, "fragment navigation replaced partially loaded inventory");
+    releaseOperation();
+    await page.waitForFunction(() => !document.querySelector("#main").hasAttribute("data-navigating"));
+    await page.unroute("**/*", slowSections);
     const confirmation = page.getByRole("form", { name: "Remove all unused Volumes", exact: true }).getByRole("checkbox");
     await confirmation.check();
     await page.evaluate(() => { window.anchorInventory = document.querySelector("[data-inventory]"); });
@@ -80,6 +149,109 @@ const assert = require("node:assert/strict");
     await page.goForward();
     await page.waitForFunction(() => document.querySelector("h1").textContent === "Cleanup" && !document.querySelector("#main").hasAttribute("data-navigating"));
     await marker();
+
+    const savedScroll = await page.evaluate(() => {
+      document.querySelector("[data-inventory]").insertAdjacentHTML("afterbegin", "<p>History scroll fixture</p>".repeat(150));
+      window.scrollTo(0, 1200);
+      return window.scrollY;
+    });
+    await page.waitForFunction(position => history.state?.position?.[1] === position, savedScroll);
+    await page.evaluate(() => navigate(document.querySelector('.nav a:not([aria-current])').href));
+    let releaseHistoryInventory;
+    const historyInventoryGate = new Promise(resolve => { releaseHistoryInventory = resolve; });
+    const delayHistoryInventory = async route => {
+      await historyInventoryGate;
+      const response = await route.fetch();
+      await route.fulfill({ response, body: (await response.text()).replace(/(<div data-inventory[^>]*>)/, "$1" + "<p>History scroll fixture</p>".repeat(150)) });
+    };
+    await page.route(`${base}/inventory?**`, delayHistoryInventory);
+    await page.goBack();
+    await page.locator("[data-inventory-loading]").waitFor();
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.equal(await page.evaluate(() => history.state?.position?.[1]), savedScroll, "loading shell overwrote saved history position");
+    releaseHistoryInventory();
+    await page.waitForFunction(() => !document.querySelector("#main").hasAttribute("data-navigating"));
+    assert.equal(await page.evaluate(() => window.scrollY), savedScroll, "Back restored scroll before inventory finished loading");
+    assert.equal(await page.evaluate(() => history.state?.position?.[1]), savedScroll, "Back lost saved history position");
+    await page.unroute(`${base}/inventory?**`, delayHistoryInventory);
+
+    await page.evaluate(() => navigate(document.querySelector('.nav a:not([aria-current])').href));
+    let releaseHistoryOperation;
+    const historyOperationGate = new Promise(resolve => { releaseHistoryOperation = resolve; });
+    const delayHistoryOperation = async route => {
+      await historyOperationGate;
+      await route.continue();
+    };
+    await page.route(`${base}/operation-panel?**`, delayHistoryOperation);
+    await page.route(`${base}/inventory?**`, delayHistoryInventory);
+    await page.goBack();
+    await page.locator("[data-operation-loading]").waitFor();
+    await page.locator("[data-inventory]").waitFor();
+    assert.equal(await page.locator("[data-operation-loading]").count(), 1);
+    await page.mouse.move(100, 400);
+    await page.mouse.wheel(0, 300);
+    await page.waitForFunction(() => window.scrollY > 0);
+    await page.waitForFunction(() => history.state?.position?.[1] === window.scrollY);
+    const userReadingPosition = await page.locator("[data-inventory] > p").first().evaluate(item => item.getBoundingClientRect().top);
+    releaseHistoryOperation();
+    await page.waitForFunction(() => !document.querySelector("#main").hasAttribute("data-navigating"));
+    // Native scroll anchoring can change scrollY when the loading placeholder disappears.
+    assert.equal(await page.locator("[data-inventory] > p").first().evaluate(item => item.getBoundingClientRect().top), userReadingPosition, "late section load overrode the user's reading position");
+    await page.waitForFunction(() => history.state?.position?.[1] === window.scrollY);
+    assert.notEqual(await page.evaluate(() => window.scrollY), savedScroll, "late section load restored scroll after user input");
+    await page.unroute(`${base}/operation-panel?**`, delayHistoryOperation);
+    await page.unroute(`${base}/inventory?**`, delayHistoryInventory);
+
+    for (const key of ["Tab", "Shift+Tab"]) {
+      await page.evaluate(() => {
+        window.scrollTo(0, 1200);
+        history.replaceState({ position: [0, window.scrollY] }, "", location.href);
+      });
+      await page.evaluate(() => navigate(document.querySelector('.nav a:not([aria-current])').href));
+      let releaseKeyboardOperation;
+      const keyboardOperationGate = new Promise(resolve => { releaseKeyboardOperation = resolve; });
+      const delayKeyboardOperation = async route => {
+        await keyboardOperationGate;
+        await route.continue();
+      };
+      await page.route(`${base}/operation-panel?**`, delayKeyboardOperation);
+      await page.route(`${base}/inventory?**`, delayHistoryInventory);
+      await page.goBack();
+      await page.locator("[data-operation-loading]").waitFor();
+      await page.locator("[data-inventory]").waitFor();
+      const imagesLink = page.getByRole("navigation", { name: "Cleanup sections" }).getByRole("link", { name: "Images", exact: true });
+      const buildLabel = page.locator('[data-build-component="ui"]');
+      await (key === "Tab" ? buildLabel : imagesLink).focus();
+      await page.keyboard.press(key);
+      const focused = key === "Tab" ? imagesLink : buildLabel;
+      assert.equal(await focused.evaluate(item => item === document.activeElement), true, `${key} did not move focus to the expected control`);
+      const focusedTop = await focused.evaluate(item => item.getBoundingClientRect().top);
+      releaseKeyboardOperation();
+      await page.waitForFunction(() => !document.querySelector("#main").hasAttribute("data-navigating"));
+      assert.equal(await focused.evaluate(item => item === document.activeElement), true, "late response moved keyboard focus");
+      assert.equal(await focused.evaluate(item => item.getBoundingClientRect().top), focusedTop, `late response scrolled the ${key}-focused control out of view`);
+      await page.waitForFunction(() => history.state?.position?.[1] === window.scrollY);
+      await page.unroute(`${base}/operation-panel?**`, delayKeyboardOperation);
+      await page.unroute(`${base}/inventory?**`, delayHistoryInventory);
+    }
+
+    let releaseSlowInventory;
+    const slowInventoryGate = new Promise(resolve => { releaseSlowInventory = resolve; });
+    const holdInventory = async route => {
+      await slowInventoryGate;
+      await route.continue().catch(() => {});
+    };
+    await page.route(`${base}/inventory?**`, holdInventory);
+    await page.getByRole("navigation", { name: "Main navigation" }).getByRole("link", { name: "containers", exact: true }).click();
+    await page.waitForURL(`${base}/?host=local`);
+    await page.locator("[data-operation-region]").waitFor({ state: "attached" });
+    assert.equal(await page.locator("h1").textContent(), "Containers");
+    assert.equal(await page.locator("[data-inventory-loading]").count(), 1, "operation status waited for inventory");
+    releaseSlowInventory();
+    await page.waitForFunction(() => !document.querySelector("#main").hasAttribute("data-navigating"));
+    await page.unroute(`${base}/inventory?**`, holdInventory);
+    await page.getByRole("navigation", { name: "Main navigation" }).getByRole("link", { name: "cleanup", exact: true }).click();
+    await page.waitForFunction(() => document.querySelector("h1").textContent === "Cleanup" && !document.querySelector("#main").hasAttribute("data-navigating"));
 
     await page.evaluate(() => {
       const nativeFetch = window.fetch;
@@ -133,6 +305,40 @@ const assert = require("node:assert/strict");
     assert.equal(await page.locator('[data-build-component="agent"]').textContent(), "aaaaaaa");
     await marker();
 
+    await page.evaluate(() => {
+      const nativeFetch = window.fetch;
+      window.fetch = async (...args) => {
+        const response = await nativeFetch(...args);
+        const url = new URL(args[0], location.href);
+        if (url.pathname.endsWith("/inventory") && url.searchParams.get("host") === "pi") {
+          window.fetch = nativeFetch;
+          window.staleInventorySignal = args[1].signal;
+          await new Promise(resolve => { window.releaseStaleInventory = resolve; });
+        }
+        return response;
+      };
+    });
+    await page.getByLabel("Docker host").selectOption("pi");
+    await page.waitForFunction(() => Boolean(window.releaseStaleInventory));
+    await page.getByLabel("Docker host").selectOption("local");
+    await page.waitForFunction(() => !document.querySelector("#main").hasAttribute("data-navigating"));
+    await page.evaluate(() => window.releaseStaleInventory());
+    assert.equal(await page.evaluate(() => window.staleInventorySignal.aborted), true, "host switch did not cancel old section loads");
+    assert.equal(await page.getByLabel("Docker host").inputValue(), "local");
+    assert.equal(await page.locator('[data-build-component="agent"]').textContent(), "aaaaaaa", "late inventory changed the current host");
+
+    await page.route(`${base}/operation-panel?**`, route => route.abort("failed"));
+    await page.getByRole("button", { name: "Reconnect", exact: true }).click();
+    await page.locator("[data-request-error]").waitFor();
+    await page.locator("[data-inventory]").waitFor();
+    await page.waitForFunction(() => !document.querySelector("#main").hasAttribute("data-navigating"));
+    assert.equal(await page.locator(".cleanup-actions button:not([disabled])").count(), 0, "failed status load enabled mutations");
+    assert.equal(await page.locator("[data-operation-loading]").getAttribute("aria-busy"), "false");
+    await page.unroute(`${base}/operation-panel?**`);
+    await page.getByRole("button", { name: "Reconnect", exact: true }).click();
+    await page.waitForFunction(() => !document.querySelector("#main").hasAttribute("data-navigating"));
+    assert.equal(await page.locator("[data-operation-loading], [data-request-error]").count(), 0, "reconnect did not recover section loading");
+
     await page.getByLabel("Docker host").selectOption("pi");
     await page.waitForURL(url => url.searchParams.get("host") === "pi" && url.searchParams.get("view") === "cleanup");
     await page.getByRole("navigation", { name: "Main navigation" }).getByRole("link", { name: "containers", exact: true }).click();
@@ -162,7 +368,7 @@ const assert = require("node:assert/strict");
     const accepted = page.waitForResponse(response => response.url() === `${base}/action`);
     releaseAction();
     await accepted;
-    await page.waitForFunction(() => !document.querySelector('.container-actions button[value="start"]').disabled);
+    await page.waitForFunction(() => document.querySelector('.container-actions button[value="start"]')?.disabled === false);
     assert.equal(submissions, 1, "duplicate mutation sent");
     assert.equal(page.url(), `${base}/?host=local`, "late acceptance hijacked a newer host selection");
     await page.unroute(`${base}/action`);
@@ -177,7 +383,7 @@ const assert = require("node:assert/strict");
     assert.equal(await form.getByRole("button", { name: "Upgrade", exact: true }).isDisabled(), true, "uncertain submission can be replayed");
     await page.unroute(`${base}/action`);
     await page.getByRole("button", { name: "Reconnect", exact: true }).click();
-    await page.waitForFunction(() => !document.querySelector('.container-actions button[value="upgrade"]').disabled);
+    await page.waitForFunction(() => document.querySelector('.container-actions button[value="upgrade"]')?.disabled === false);
     assert.equal(navigations, 0, "SPA flow caused document navigation");
     await marker();
 
