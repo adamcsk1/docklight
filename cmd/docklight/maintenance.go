@@ -798,7 +798,7 @@ func (app *App) maintenanceStart(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "cannot persist maintenance run", 500)
 		return
 	}
-	http.Redirect(w, r, app.withBase("/")+"?host="+master.ID+"&view=maintenance", http.StatusSeeOther)
+	app.redirectDashboard(w, r, app.withBase("/")+"?host="+master.ID+"&view=maintenance")
 }
 
 func (app *App) maintenanceLoop(ctx context.Context) {

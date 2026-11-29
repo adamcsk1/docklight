@@ -61,7 +61,7 @@ func (app *App) imageCheckStart(w http.ResponseWriter, r *http.Request) {
 	case app.imageCheckWake <- struct{}{}:
 	default:
 	}
-	http.Redirect(w, r, app.withBase("/")+"?host="+master.ID+"&view=maintenance", http.StatusSeeOther)
+	app.redirectDashboard(w, r, app.withBase("/")+"?host="+master.ID+"&view=maintenance")
 }
 
 func (app *App) runRequestedImageCheck(parent context.Context) bool {

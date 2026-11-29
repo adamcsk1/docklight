@@ -206,7 +206,7 @@ func TestHealthEndpointIsMinimalAndUnauthenticated(t *testing.T) {
 			if w.Code != http.StatusOK || w.Body.String() != "ok" || w.Header().Get("Content-Type") != "text/plain; charset=utf-8" {
 				t.Fatalf("health response: %d %q", w.Code, w.Body.String())
 			}
-			for name, want := range map[string]string{"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY", "Content-Security-Policy": "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"} {
+			for name, want := range map[string]string{"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY", "Content-Security-Policy": "default-src 'none'; script-src 'self'; worker-src 'self'; manifest-src 'self'; connect-src 'self'; style-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"} {
 				if got := w.Header().Get(name); got != want {
 					t.Fatalf("%s: %q", name, got)
 				}
@@ -254,7 +254,7 @@ func TestCSPAllowsOnlySameOriginAssets(t *testing.T) {
 				t.Fatalf("%s: HTTP %d", path, w.Code)
 			}
 			policy := w.Header().Get("Content-Security-Policy")
-			want := "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
+			want := "default-src 'none'; script-src 'self'; worker-src 'self'; manifest-src 'self'; connect-src 'self'; style-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
 			if policy != want {
 				t.Fatalf("unexpected CSP: %q", policy)
 			}
