@@ -1,5 +1,5 @@
 {{define "maintenance"}}{{if and .Master (not .Blocked)}}
-<section class="panel" id="maintenance" aria-labelledby="maintenance-title" data-maintenance data-maintenance-url="{{.Base}}/maintenance?host={{.HostID}}" data-running="{{with .Maintenance}}{{eq .Status "running"}}{{else}}false{{end}}">
+<section class="panel" id="maintenance" aria-labelledby="maintenance-title" data-maintenance data-maintenance-url="{{.Base}}/maintenance?host={{.HostID}}" data-agent-commit="{{.AgentCommit}}" data-running="{{with .Maintenance}}{{eq .Status "running"}}{{else}}false{{end}}">
   <h2 id="maintenance-title">Maintenance</h2>
   <div data-maintenance-verification>{{if .MaintenanceChecked}}<p class="form-hint">Last checked: <time datetime="{{.MaintenanceChecked}}">{{.MaintenanceChecked}}</time>{{if .MaintenanceStale}} · Status stale; reconnecting{{end}}</p>{{else}}<p class="form-hint">Checking host status in background. Browsing remains available.</p>{{end}}{{if .MaintenanceError}}<p class="alert alert-danger" role="alert">{{.MaintenanceError}}</p>{{end}}</div>
   <p class="form-hint">Update selected hosts: remote agents, then the main agent, then other UIs, and this UI last. The master must remain reachable even when deselected. Services briefly disconnect. Failed or uncertain agents block UI updates.</p>

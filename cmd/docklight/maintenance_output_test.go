@@ -7,9 +7,60 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"docklight/internal/management"
 )
+
+func TestMaintenanceUsesCachedAgentBuild(t *testing.T) {
+	for _, base := range []string{"/", "/docklight"} {
+		for _, tc := range []struct {
+			name, commit, expected string
+			present                bool
+		}{
+			{"known", "0123456789abcdef", "0123456789abcdef", true},
+			{"older-agent", "", "unknown", true},
+			{"unavailable", "", "unavailable", false},
+		} {
+			t.Run(base+"/"+tc.name, func(t *testing.T) {
+				a := newTestApp(t)
+				a.cfg.BaseURL = base
+				var requests atomic.Int32
+				agent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					requests.Add(1)
+					http.Error(w, "agent must not be queried while rendering", http.StatusServiceUnavailable)
+				}))
+				defer agent.Close()
+				a.cfg.Hosts = []Host{{ID: "main", Name: "Main", URL: agent.URL, Token: strings.Repeat("t", 32), AllowHTTP: true, Master: true}}
+				if err := configureHosts(a.cfg.Hosts); err != nil {
+					t.Fatal(err)
+				}
+				a.verification.Infos = map[string]management.MaintenanceInfo{"other": {Commit: "wrong-host-build"}}
+				if tc.present {
+					a.verification.Infos["main"] = management.MaintenanceInfo{Commit: tc.commit}
+				}
+				a.verifiedAt = time.Now()
+				cookie := session(t, a)
+				for _, path := range []string{"/?host=main&view=maintenance", "/maintenance?host=main"} {
+					r := httptest.NewRequest("GET", "https://docklight.local"+a.withBase(path), nil)
+					r.AddCookie(cookie)
+					w := httptest.NewRecorder()
+					a.routes().ServeHTTP(w, r)
+					body := w.Body.String()
+					if w.Code != http.StatusOK || !strings.Contains(body, `data-agent-commit="`+tc.expected+`"`) {
+						t.Fatalf("%s: expected agent build %q, status %d", path, tc.expected, w.Code)
+					}
+					if strings.HasPrefix(path, "/?") && !strings.Contains(body, `aria-label="Agent build commit `+tc.expected+`"`) {
+						t.Fatal("maintenance header lost the cached build")
+					}
+				}
+				if requests.Load() != 0 {
+					t.Fatal("maintenance rendering queried the agent")
+				}
+			})
+		}
+	}
+}
 
 func TestMaintenanceExcludesOrdinaryOperationOutput(t *testing.T) {
 	a := newTestApp(t)
