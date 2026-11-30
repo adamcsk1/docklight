@@ -52,6 +52,7 @@ services:
       - ./ui-data/hosts.yml:/data/hosts.yml:ro
     networks: [management]
     restart: unless-stopped
+    stop_grace_period: 20s # Allows the UI's ten-second HTTP/worker shutdown budget.
   docklight-agent:
     image: ghcr.io/adamcsk1/docklight-agent:latest
     labels:
@@ -120,9 +121,87 @@ Set `TLS_CERT` and `TLS_KEY` to mounted PEM certificate/key paths. Both are requ
     ca_file: /data/certs/homelab-ca.pem # Optional private CA; public CAs work by default.
 ```
 
-Alternatively, use HTTPS termination in a trusted reverse proxy, with an isolated connection from proxy to agent. Plain HTTP requires explicit `allow_http: true` and must be confined to an isolated local Docker network or encrypted VPN. Never send bearer tokens across an unencrypted LAN or the internet.
+Alternatively, use HTTPS termination in a trusted reverse proxy, with an isolated connection from proxy to agent. Outside the SSH transport described below, plain HTTP requires explicit `allow_http: true` and must be confined to an isolated local Docker network or encrypted VPN. Never send bearer tokens across an unencrypted LAN or the internet.
 
 The UI refuses agent redirects, preventing credentials from being forwarded elsewhere. Keep host files, TLS keys, tokens and backups private. UI sessions expire after 24 hours; restarting with a different session secret invalidates them.
+
+### Remote hosts over SSH
+
+The UI can carry agent HTTP or HTTPS directly through SSH. No SSH sidecar, local forwarded port, Docker bridge IP, VPN route or external SSH executable is needed. The SSH endpoint is the VPS's reachable address; the agent URL is resolved and connected **from the SSH server**, so `127.0.0.1` below means the VPS, not the UI container.
+
+The UI needs outbound network access to the VPS SSH port. If using the internal management network from the local Compose example, also attach the UI to its existing `outbound` network with `networks: [management, outbound]`; do not expose the agent's HTTP port publicly.
+
+Add this entry to the existing `hosts:` list, keeping the home agent as the sole `master: true`:
+
+```yaml
+  - id: vps
+    name: VPS
+    url: http://127.0.0.1:8081
+    token: replace-with-the-VPS-agent-token-at-least-32-characters
+    ssh:
+      url: ssh://docklight-tunnel@VPS_PUBLIC_IP:4444
+      key_file: /data/ssh/vps_key
+      known_hosts_file: /data/ssh/known_hosts
+```
+
+The SSH port defaults to 22 when omitted. Choose exactly one of `key_file` or `password_file`; `known_hosts_file` is always required. Files are loaded at UI startup; restart the UI after changing them. Encrypted private keys, SSH-agent authentication, keyboard-interactive authentication and `~/.ssh/config` are not supported. Passwords in the SSH URL or directly in YAML are rejected. The agent token remains required.
+
+HTTP without `allow_http` is accepted only when the SSH agent URL uses a literal loopback IP, such as `127.0.0.1` or `[::1]`, not the DNS name `localhost`. SSH protects traffic only as far as the SSH server: for an agent on another machine use HTTPS, or explicitly set `allow_http: true` only for an isolated network beyond that server. HTTPS agents still require a valid TLS certificate and can use `ca_file` as usual. Redirects are never followed, and SSH failures never fall back to direct HTTP.
+
+To use a password instead of a key, replace the `ssh` block above with:
+
+```yaml
+    ssh:
+      url: ssh://docklight-tunnel@VPS_PUBLIC_IP:4444
+      password_file: /data/ssh/vps_password
+      known_hosts_file: /data/ssh/known_hosts
+```
+
+Store a strong, unique password in that private file, with no trailing newline, carriage return or NUL character. An empty file is rejected; spaces are preserved exactly. Mount it read-only and restrict file permissions to the UI's operating-system user. Never reuse the VPS administrator password, put the secret in command-line arguments, or commit it or its backups. Password authentication still requires a verified SSH host key and the separate agent token; a dedicated Ed25519 key is recommended.
+
+On the VPS, publish the agent only on the host's loopback interface. Merge into the existing agent service, preserving its token, socket, stack mounts, `/data` volume and outbound network:
+
+```yaml
+ports:
+  - "127.0.0.1:8081:8081"
+```
+
+For this HTTP endpoint, leave `TLS_CERT` and `TLS_KEY` unset and keep the agent's default `ADDR=:8081` **inside its container**. The loopback binding is on the Docker host, not inside the agent container. Ensure no other port publication or reverse proxy exposes this agent. Use a current Docker release: releases before 28 have a documented localhost-publishing exposure to other machines on the same layer-2 network. Other trusted local processes and containers sharing the agent's network may still reach it; the token is not optional.
+
+Create a dedicated Ed25519 key on the home host, outside Git, and mount the directory read-only into the UI (for example `./ui-ssh:/data/ssh:ro`). Keep the private key readable only by the UI's operating-system user. Install only its public key in the dedicated VPS account's `authorized_keys`, with these options before the key:
+
+```text
+restrict,port-forwarding,permitopen="127.0.0.1:8081" ssh-ed25519 PUBLIC_KEY
+```
+
+Restrict that account in the VPS SSH server configuration as well:
+
+```text
+Match User docklight-tunnel
+    AuthenticationMethods publickey
+    PasswordAuthentication no
+    KbdInteractiveAuthentication no
+    AllowTcpForwarding local
+    AllowStreamLocalForwarding no
+    PermitOpen 127.0.0.1:8081
+    AllowAgentForwarding no
+    X11Forwarding no
+    PermitTTY no
+    PermitTunnel no
+    MaxSessions 0
+```
+
+`MaxSessions 0` blocks shell, command and subsystem sessions without blocking forwarding. Do not grant this account Docker-group membership or sudo. Validate the SSH server configuration before reloading it, keep existing administrator access open, and do not change the server's SSH port solely for Docklight. Account provisioning and reload commands depend on the VPS OS. If the agent URL uses another address, change both `PermitOpen` restrictions to that exact address and port.
+
+For password authentication, replace only `AuthenticationMethods publickey` with `AuthenticationMethods password` and `PasswordAuthentication no` with `PasswordAuthentication yes` **inside this dedicated account's `Match User` block**. Keep all other restrictions, including `KbdInteractiveAuthentication no` and `MaxSessions 0`. Do not enable passwords globally. The `authorized_keys` restrictions apply only to key logins, so password mode depends on the full SSH-server restrictions above. Verify the effective per-account SSH configuration before reloading; do not weaken existing administrator authentication or MFA requirements.
+
+Populate `known_hosts` with the server's public host key and verify its SHA-256 fingerprint against `/etc/ssh/ssh_host_ed25519_key.pub` through an already trusted administrator session or VPS console. `ssh-keyscan -p 4444 -t ed25519 VPS_PUBLIC_IP` can collect a candidate key, but **does not verify it**. Non-default ports require a `[VPS_PUBLIC_IP]:4444` entry; standard `known_hosts` hashed names are supported. Unknown or changed host keys fail closed. Never disable host-key checking or copy the VPS's private host key to the UI.
+
+Connections open on demand with a ten-second TCP/SSH/forwarding budget. HTTP keep-alive reuses each SSH-backed connection; concurrent HTTP connections use independent SSH sessions. TCP keepalives detect dead peers, idle connections close after one minute, and subsequent requests reconnect when necessary. Existing 45-second agent request and 35-second response-header limits remain in effect. Shutdown cancels background work and waits for HTTP handlers and both workers within a shared ten-second budget before closing idle transports and the database. A timeout is reported and forces process exit instead of racing database cleanup against unfinished workers; it does not guarantee their last writes. Allow a longer container stop grace period, such as the example's 20 seconds.
+
+There is no new replay of mutating requests: if a connection fails after submission, reconnect and inspect the operation before retrying. A failed non-master SSH host does not block healthy hosts' image checks; master/ownership safeguards still apply. Maintenance cannot skip SSH handshake/authentication/host-key failures as offline hosts; a failure to establish the TCP connection remains an offline condition. Maintenance fingerprints include SSH endpoints and credential/trust-file paths, so changing them pauses an interrupted run before any lease renewal through the new transport. Existing direct-host fingerprints are unchanged; file contents are not included in these fingerprints.
+
+Before relying on the deployment, verify inventory and authenticated actions, reject an incorrect token and untrusted SSH host key, confirm recovery after SSH interruption and UI replacement, and check from another machine that the agent port is not publicly reachable. This setup requires only the existing VPS SSH port to be reachable from the UI; the Pi and phone WireGuard configuration is unchanged.
 
 ### Generate an agent certificate
 

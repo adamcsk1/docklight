@@ -284,6 +284,9 @@ func (h *Host) request(r *http.Request, method, path string, body any, result an
 	}
 	res, err := h.client.Do(req)
 	if err != nil {
+		if h.SSH != nil {
+			return errors.New("agent unreachable or SSH/TLS verification failed")
+		}
 		return errors.New("agent unreachable or TLS verification failed")
 	}
 	defer res.Body.Close()

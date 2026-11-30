@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -24,13 +25,14 @@ type Config struct {
 	Updates                                             imageupdates.Config
 }
 type Host struct {
-	ID        string `yaml:"id"`
-	Name      string `yaml:"name"`
-	URL       string `yaml:"url"`
-	Token     string `yaml:"token"`
-	CAFile    string `yaml:"ca_file"`
-	AllowHTTP bool   `yaml:"allow_http"`
-	Master    bool   `yaml:"master"`
+	ID        string     `yaml:"id"`
+	Name      string     `yaml:"name"`
+	URL       string     `yaml:"url"`
+	Token     string     `yaml:"token"`
+	CAFile    string     `yaml:"ca_file"`
+	AllowHTTP bool       `yaml:"allow_http"`
+	Master    bool       `yaml:"master"`
+	SSH       *SSHConfig `yaml:"ssh,omitempty"`
 	client    *http.Client
 }
 
@@ -119,8 +121,8 @@ func configureHosts(hosts []Host) error {
 		}
 		seen[h.ID] = true
 		u, err := url.Parse(h.URL)
-		if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Opaque != "" || u.Path != "" && u.Path != "/" || u.Scheme != "https" && !(u.Scheme == "http" && h.AllowHTTP) {
-			return fmt.Errorf("host %s requires HTTPS (or explicit allow_http on isolated network), with no URL credentials/path/query", h.ID)
+		if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Opaque != "" || u.Path != "" && u.Path != "/" || u.Scheme != "https" && !(u.Scheme == "http" && (h.AllowHTTP || h.SSH != nil && net.ParseIP(u.Hostname()).IsLoopback())) {
+			return fmt.Errorf("host %s requires HTTPS (or SSH to a loopback IP/explicit allow_http on isolated network), with no URL credentials/path/query", h.ID)
 		}
 		h.URL = strings.TrimRight(h.URL, "/")
 		tlsConfig := &tls.Config{MinVersion: tls.VersionTLS12}
@@ -138,7 +140,15 @@ func configureHosts(hosts []Host) error {
 			}
 			tlsConfig.RootCAs = pool
 		}
-		h.client = &http.Client{Timeout: 45 * time.Second, Transport: &http.Transport{TLSClientConfig: tlsConfig, ResponseHeaderTimeout: 35 * time.Second, IdleConnTimeout: time.Minute, MaxIdleConnsPerHost: 2}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		transport := &http.Transport{TLSClientConfig: tlsConfig, ResponseHeaderTimeout: 35 * time.Second, IdleConnTimeout: time.Minute, MaxIdleConnsPerHost: 2}
+		if h.SSH != nil {
+			transport.TLSHandshakeTimeout = 10 * time.Second
+			transport.DialContext, err = h.SSH.dialer(u)
+			if err != nil {
+				return fmt.Errorf("host %s: %w", h.ID, err)
+			}
+		}
+		h.client = &http.Client{Timeout: 45 * time.Second, Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	}
 	return nil
 }

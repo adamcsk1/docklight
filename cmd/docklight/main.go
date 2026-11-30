@@ -5,12 +5,15 @@ import (
 	"database/sql"
 	"embed"
 	"errors"
+	"fmt"
 	"html/template"
 	"log"
 	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"sync"
+	"syscall"
 	"time"
 
 	"docklight/internal/imageupdates"
@@ -70,13 +73,45 @@ func main() {
 	if err = app.initImageUpdates(); err != nil {
 		log.Fatal(err)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	go app.maintenanceLoop(ctx)
-	go app.imageUpdateLoop(ctx)
+	var workers sync.WaitGroup
+	workers.Go(func() { app.maintenanceLoop(ctx) })
+	workers.Go(func() { app.imageUpdateLoop(ctx) })
 	server := &http.Server{Addr: cfg.Addr, Handler: app.routes(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: time.Minute, IdleTimeout: time.Minute, MaxHeaderBytes: 16 << 10}
 	log.Printf("Docklight listening on %s%s", cfg.Addr, cfg.BaseURL)
-	if err = server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	serveErr := make(chan error, 1)
+	go func() { serveErr <- server.ListenAndServe() }()
+	select {
+	case err = <-serveErr:
+	case <-ctx.Done():
+	}
+	cancel()
+	shutdown, done := context.WithTimeout(context.Background(), 10*time.Second)
+	defer done()
+	if shutdownErr := shutdownUI(shutdown, server, &workers); shutdownErr != nil {
+		// Do not run database cleanup concurrently with unfinished workers.
+		log.Fatal(shutdownErr)
+	}
+	for _, host := range cfg.Hosts {
+		host.client.CloseIdleConnections()
+	}
+	if err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatal(err)
+	}
+}
+
+func shutdownUI(ctx context.Context, server *http.Server, workers *sync.WaitGroup) error {
+	finished := make(chan struct{})
+	go func() { workers.Wait(); close(finished) }()
+	if err := server.Shutdown(ctx); err != nil {
+		_ = server.Close()
+		return fmt.Errorf("HTTP shutdown incomplete: %w", err)
+	}
+	select {
+	case <-finished:
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("background worker shutdown incomplete: %w", ctx.Err())
 	}
 }

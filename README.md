@@ -11,6 +11,7 @@ Small, single-admin Docker manager for a home lab. One password-protected web UI
 - Delete selected unused images, volumes and networks. Referenced resources remain read-only, including references from stopped containers.
 - Update Docklight and its agents through detached helpers.
 - Optionally check deployed image tags from the master coordinator, show update badges, and notify by email and MQTT without pulling or deploying images.
+- Connect to remote agents over verified SSH using a dedicated key or password file, without a VPN, sidecar or local forwarded port.
 - Show progress and errors for the current operation, restoring it from the agent after a reload or UI restart, without an Activity menu or history list.
 - Use separate container, cleanup and maintenance screens, with expandable secondary actions and touch-sized mobile controls.
 - Load host data and submit actions asynchronously without full-page navigation. Install the UI as a PWA over HTTPS, with a disconnected-state fallback rather than offline management.
@@ -42,6 +43,6 @@ The UI requires only an admin password (`ADMIN_PASSWORD`) to sign in, plus `SESS
 
 Every agent requires its own random `AGENT_TOKEN` of at least 32 characters. Treat it as a host administrator credential: access to the Docker socket is effectively root access. Tokens stay in the UI's server-side host configuration, never in browser requests or URLs.
 
-Remote agent connections require verified HTTPS unless explicitly configured for an isolated local network or encrypted VPN. TLS verification cannot be disabled. An isolated local Docker network can use HTTP without publishing the agent port. A token over unencrypted public/LAN HTTP is not secure.
+Remote agent connections require verified HTTPS unless explicitly configured for an isolated local network, encrypted VPN or verified SSH transport. SSH requires a private key or password file and pinned `known_hosts`; HTTP through SSH defaults to a literal loopback agent address. Other HTTP targets require explicit `allow_http` for an isolated network beyond the SSH server. TLS and SSH host-key verification cannot be disabled. An isolated local Docker network can use HTTP without publishing the agent port. A token over unencrypted public/LAN HTTP is not secure.
 
 Deletion is deliberate: stop containers first, then explicitly confirm deletion. Container removal does not delete volumes or Compose files. Deleting an unused volume permanently destroys its data; Docker considers a volume unused even if a stopped/deleted application may need it later.
