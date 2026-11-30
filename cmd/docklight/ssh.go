@@ -1,0 +1,138 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"net/url"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/knownhosts"
+)
+
+// SSHConfig routes agent requests through a host-verified SSH connection.
+type SSHConfig struct {
+	URL            string `yaml:"url"`
+	KeyFile        string `yaml:"key_file,omitempty"`
+	PasswordFile   string `yaml:"password_file,omitempty"`
+	KnownHostsFile string `yaml:"known_hosts_file"`
+}
+
+var errSSHVerification = errors.New("SSH handshake, authentication or host-key verification failed")
+
+func (s *SSHConfig) dialer(agent *url.URL) (func(context.Context, string, string) (net.Conn, error), error) {
+	u, err := url.Parse(s.URL)
+	if err != nil || u.Scheme != "ssh" || u.Hostname() == "" || u.User == nil || u.User.Username() == "" || u.Path != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.Opaque != "" || strings.ContainsAny(u.User.Username(), "\x00\r\n\t ") {
+		return nil, errors.New("ssh.url requires ssh://user@host[:port], without password/path/query/fragment")
+	}
+	if _, password := u.User.Password(); password {
+		return nil, errors.New("SSH URL passwords are forbidden; use key_file or password_file")
+	}
+	port := u.Port()
+	if port == "" {
+		port = "22"
+	}
+	n, err := strconv.Atoi(port)
+	if err != nil || n < 1 || n > 65535 {
+		return nil, errors.New("SSH port must be between 1 and 65535")
+	}
+	if (s.KeyFile == "") == (s.PasswordFile == "") || s.KnownHostsFile == "" {
+		return nil, errors.New("SSH requires exactly one of key_file or password_file, and known_hosts_file")
+	}
+	var auth ssh.AuthMethod
+	if s.KeyFile != "" {
+		key, err := os.ReadFile(s.KeyFile)
+		if err != nil {
+			return nil, errors.New("cannot read SSH key_file")
+		}
+		signer, err := ssh.ParsePrivateKey(key)
+		if err != nil {
+			return nil, errors.New("SSH key_file must contain a valid, unencrypted private key")
+		}
+		auth = ssh.PublicKeys(signer)
+	} else {
+		password, err := os.ReadFile(s.PasswordFile)
+		if err != nil {
+			return nil, errors.New("cannot read SSH password_file")
+		}
+		if len(password) == 0 || strings.ContainsAny(string(password), "\x00\r\n") {
+			return nil, errors.New("SSH password_file must be nonempty, without NUL or newline characters")
+		}
+		auth = ssh.Password(string(password))
+	}
+	verify, err := knownhosts.New(s.KnownHostsFile)
+	if err != nil {
+		return nil, errors.New("cannot load SSH known_hosts_file")
+	}
+	config := &ssh.ClientConfig{User: u.User.Username(), Auth: []ssh.AuthMethod{auth}, HostKeyCallback: verify}
+	address := net.JoinHostPort(u.Hostname(), port)
+	agentPort := agent.Port()
+	if agentPort == "" {
+		agentPort = "80"
+		if agent.Scheme == "https" {
+			agentPort = "443"
+		}
+	}
+	target := net.JoinHostPort(agent.Hostname(), agentPort)
+	return func(ctx context.Context, network, destination string) (net.Conn, error) {
+		if network != "tcp" || destination != target {
+			return nil, errors.New("SSH transport refused unexpected agent destination")
+		}
+		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		raw, err := (&net.Dialer{KeepAlive: 30 * time.Second}).DialContext(ctx, "tcp", address)
+		if err != nil {
+			return nil, fmt.Errorf("SSH connection failed: %w", err)
+		}
+		// Cancellation must interrupt both the handshake and a stalled channel-open request.
+		stop := context.AfterFunc(ctx, func() { raw.Close() })
+		defer stop()
+		deadline, _ := ctx.Deadline()
+		if err := raw.SetDeadline(deadline); err != nil {
+			raw.Close()
+			return nil, err
+		}
+		conn, channels, requests, err := ssh.NewClientConn(raw, address, config)
+		if err != nil {
+			raw.Close()
+			// Fail closed for all handshake errors; none qualify for offline-skipping.
+			return nil, fmt.Errorf("%w: %w", errSSHVerification, err)
+		}
+		client := ssh.NewClient(conn, channels, requests)
+		channel, err := client.DialContext(ctx, "tcp", target)
+		if err != nil {
+			client.Close()
+			return nil, fmt.Errorf("SSH agent forwarding failed: %w", err)
+		}
+		if !stop() || ctx.Err() != nil {
+			client.Close()
+			return nil, ctx.Err()
+		}
+		if err := raw.SetDeadline(time.Time{}); err != nil {
+			client.Close()
+			return nil, err
+		}
+		// One SSH session per HTTP connection lets HTTP pooling own reuse and reconnection.
+		return &sshAgentConn{Conn: channel, client: client, raw: raw}, nil
+	}, nil
+}
+
+type sshAgentConn struct {
+	net.Conn
+	client *ssh.Client
+	raw    net.Conn
+}
+
+func (c *sshAgentConn) Close() error {
+	return c.client.Close()
+}
+
+// SSH channels lack deadlines; this connection owns its underlying SSH socket.
+func (c *sshAgentConn) SetDeadline(t time.Time) error      { return c.raw.SetDeadline(t) }
+func (c *sshAgentConn) SetReadDeadline(t time.Time) error  { return c.raw.SetReadDeadline(t) }
+func (c *sshAgentConn) SetWriteDeadline(t time.Time) error { return c.raw.SetWriteDeadline(t) }
