@@ -217,6 +217,7 @@ func (e maintenanceHTTPError) Error() string {
 var (
 	errMaintenanceUnavailable = errors.New("agent offline or unavailable")
 	errMaintenanceTLS         = errors.New("agent TLS verification failed")
+	errMaintenanceSSH         = errors.New("agent SSH handshake, authentication or host-key verification failed")
 )
 
 func (h *Host) maintenanceCall(ctx context.Context, method, path string, body, result any, headers map[string]string) error {
@@ -246,6 +247,9 @@ func (h *Host) maintenanceCall(ctx context.Context, method, path string, body, r
 		if errors.As(err, &certificateError) || errors.As(err, &recordError) || errors.As(err, &alertError) {
 			return errMaintenanceTLS
 		}
+		if errors.Is(err, errSSHVerification) {
+			return errMaintenanceSSH
+		}
 		return errMaintenanceUnavailable
 	}
 	defer res.Body.Close()
@@ -268,7 +272,7 @@ func (app *App) checkMaster(ctx context.Context, discovery bool) masterView {
 }
 
 func maintenanceVerificationError(err error) string {
-	if errors.Is(err, errMaintenanceUnavailable) || errors.Is(err, errMaintenanceTLS) {
+	if errors.Is(err, errMaintenanceUnavailable) || errors.Is(err, errMaintenanceTLS) || errors.Is(err, errMaintenanceSSH) {
 		return err.Error()
 	}
 	var rejection maintenanceHTTPError
@@ -509,10 +513,11 @@ func (app *App) configurationDigest() string {
 	type host struct {
 		ID, URL, Token, CA string
 		Master             bool
+		SSH                *SSHConfig `json:",omitempty"`
 	}
 	var hosts []host
 	for _, h := range app.cfg.Hosts {
-		hosts = append(hosts, host{h.ID, h.URL, h.Token, h.CAFile, h.Master})
+		hosts = append(hosts, host{h.ID, h.URL, h.Token, h.CAFile, h.Master, h.SSH})
 	}
 	sort.Slice(hosts, func(i, j int) bool { return hosts[i].ID < hosts[j].ID })
 	b, _ := json.Marshal(hosts)
