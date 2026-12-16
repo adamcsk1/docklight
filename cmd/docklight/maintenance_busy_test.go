@@ -222,7 +222,7 @@ func TestMaintenanceVerificationBusyKeepsDashboard(t *testing.T) {
 			if err := badCSRF.ParseForm(); err != nil {
 				t.Fatal(err)
 			}
-			badCSRF.Form.Set("csrf_token", "invalid")
+			badCSRF.PostForm.Set("csrf_token", "invalid")
 			w = httptest.NewRecorder()
 			handler.ServeHTTP(w, badCSRF)
 			if w.Code != http.StatusForbidden {

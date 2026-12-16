@@ -29,7 +29,6 @@ func TestMasterHostConfiguration(t *testing.T) {
 
 func TestLoadConfigBlocksTwoMastersBeforeServing(t *testing.T) {
 	t.Setenv("ADMIN_PASSWORD", "password")
-	t.Setenv("SESSION_SECRET", strings.Repeat("s", 32))
 	file := filepath.Join(t.TempDir(), "hosts.yml")
 	t.Setenv("HOSTS_FILE", file)
 	content := "hosts:\n  - id: main\n    master: true\n  - id: second\n    master: true\n"

@@ -132,6 +132,7 @@ func TestUIReconnectRestoresAgentOperationWithoutJobURL(t *testing.T) {
 	if err := restarted.loadTemplates(); err != nil {
 		t.Fatal(err)
 	}
+	cookie = session(t, restarted)
 	for _, status := range []string{"running", "success"} {
 		mu.Lock()
 		job.Status = status

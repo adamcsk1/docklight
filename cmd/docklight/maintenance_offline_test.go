@@ -113,7 +113,7 @@ func TestMaintenanceSkipsOnlyInitiallyOfflineDevices(t *testing.T) {
 	}
 
 	r = httptest.NewRequest("GET", "https://docklight.local/docklight/maintenance?host=main", nil)
-	r.AddCookie(cookie)
+	r.AddCookie(session(t, restarted))
 	w = httptest.NewRecorder()
 	restarted.routes().ServeHTTP(w, r)
 	body = w.Body.String()

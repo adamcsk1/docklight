@@ -55,7 +55,7 @@ func TestBrowserErrorPagesAcrossRoutes(t *testing.T) {
 							if err := r.ParseForm(); err != nil {
 								t.Fatal(err)
 							}
-							r.Form.Set("csrf_token", "invalid")
+							r.PostForm.Set("csrf_token", "invalid")
 						}
 					} else {
 						r = httptest.NewRequest(tc.method, "https://docklight.local"+a.withBase(tc.path), nil)

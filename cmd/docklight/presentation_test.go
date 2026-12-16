@@ -134,10 +134,7 @@ func TestRestoredPresentationAndEmbeddedAssets(t *testing.T) {
 	a, _ := presentationApp(t)
 	for _, base := range []string{"/", "/docklight"} {
 		a.cfg.BaseURL = base
-		cookie := &http.Cookie{Name: "docklight_session", Value: a.signSessionID("presentation")}
-		if _, err := a.db.Exec(`INSERT OR REPLACE INTO sessions(id_hash,expires_at) VALUES(?,'2099-01-01T00:00:00Z')`, a.sessionIDHash("presentation")); err != nil {
-			t.Fatal(err)
-		}
+		cookie := session(t, a)
 		r := httptest.NewRequest("GET", "https://docklight.local"+a.withBase("/")+"?host=pi", nil)
 		r.AddCookie(cookie)
 		w := httptest.NewRecorder()

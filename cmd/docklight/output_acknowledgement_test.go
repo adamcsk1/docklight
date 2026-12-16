@@ -66,10 +66,7 @@ func TestOutputAcknowledgement(t *testing.T) {
 	job.Status = "success"
 	check("host=local", true)
 	// A different session/browser shares the single-admin acknowledgement.
-	if _, err := a.db.Exec(`INSERT INTO sessions SELECT ?,expires_at FROM sessions LIMIT 1`, a.sessionIDHash("other-session")); err != nil {
-		t.Fatal(err)
-	}
-	cookie = &http.Cookie{Name: "docklight_session", Value: a.signSessionID("other-session")}
+	cookie = session(t, a)
 	check("host=local", true)
 	job.ID = "job-2"
 	check("host=local", false)

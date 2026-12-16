@@ -65,6 +65,10 @@ const updateControls = () => {
 };
 const parsePage = text => new DOMParser().parseFromString(text, "text/html");
 const loginRedirect = response => {
+  if (response.status === 401 && response.headers.has("Location")) {
+    window.location.replace(response.headers.get("Location"));
+    return true;
+  }
   if (response.redirected && new URL(response.url).pathname.endsWith("/login")) {
     window.location.replace(response.url);
     return true;
@@ -101,7 +105,7 @@ async function navigate(destination, { replace = false, restore = false, refresh
   // Leave the live status outside the busy region so connection feedback is announced.
   document.querySelector("[data-inventory]")?.setAttribute("aria-busy", "true");
   try {
-    const response = await fetch(destination, { headers: { "X-Docklight-Page": "1", ...(refresh ? { "X-Docklight-Full": "1" } : { "X-Docklight-Sections": "1" }) }, cache: "no-store", signal: controller.signal });
+    const response = await fetch(destination, { headers: { "X-Docklight-Page": "1", "X-Docklight-Fetch": "1", ...(refresh ? { "X-Docklight-Full": "1" } : { "X-Docklight-Sections": "1" }) }, cache: "no-store", signal: controller.signal });
     if (controller.signal.aborted || loginRedirect(response)) return;
     const next = parsePage(await response.text());
     if (controller.signal.aborted) return;
@@ -214,7 +218,7 @@ document.addEventListener("submit", async event => {
   try {
     // Never abort or automatically replay a mutation when navigation changes.
     const response = await fetch(button.hasAttribute("formaction") ? button.formAction : form.action, {
-      method: "POST", headers: { "X-Docklight-Page": "1" }, body, cache: "no-store",
+      method: "POST", headers: { "X-Docklight-Page": "1", "X-Docklight-Fetch": "1" }, body, cache: "no-store",
     });
     if (loginRedirect(response)) return;
     if (!response.ok) {
@@ -249,7 +253,7 @@ function initPage(states) {
     timers.add(timer);
   };
   const fetch = async (url, options = {}) => {
-    const response = await window.fetch(url, { ...options, signal });
+    const response = await window.fetch(url, { ...options, headers: { ...options.headers, "X-Docklight-Fetch": "1" }, signal });
     if (signal.aborted) throw new DOMException("Page changed", "AbortError");
     return response;
   };
@@ -276,7 +280,7 @@ function initPage(states) {
       const current = document.querySelector("[data-maintenance]");
       try {
         const response = await fetch(current.dataset.maintenanceUrl, { cache: "no-store" });
-        if (response.redirected) { window.location.replace(response.url); return; }
+        if (loginRedirect(response)) return;
         if (response.status === 409) { navigate(location.href, { replace: true, refresh: true }); return; }
         if (!response.ok) throw new Error("Maintenance status unavailable");
         const next = new DOMParser().parseFromString(await response.text(), "text/html").querySelector("[data-maintenance]");
@@ -354,10 +358,7 @@ function initPage(states) {
       button.disabled = true;
       try {
         const response = await fetch(acknowledgement.action, { method: "POST", headers: { Accept: "application/json" }, body: new URLSearchParams(new FormData(acknowledgement)) });
-        if (response.redirected && new URL(response.url).pathname.endsWith("/login")) {
-          window.location.replace(response.url);
-          return;
-        }
+        if (loginRedirect(response)) return;
         if (response.status !== 204) throw new Error("Acknowledgement failed");
         if (signal.aborted) return;
         if (uiStatus.textContent.startsWith("Cannot confirm output acknowledgement.")) showStatus("");
@@ -401,7 +402,7 @@ function initPage(states) {
       document.querySelector("[data-inventory]").setAttribute("aria-busy", "true");
       try {
         const response = await fetch(current.dataset.inventoryUrl, { cache: "no-store" });
-        if (response.redirected) { window.location.replace(response.url); return; }
+        if (loginRedirect(response)) return;
         if (!response.ok) throw new Error("Inventory unavailable");
         const next = new DOMParser().parseFromString(await response.text(), "text/html").querySelector("[data-inventory]");
         if (!next) throw new Error("Invalid inventory response");
@@ -445,10 +446,7 @@ function initPage(states) {
     const poll = async () => {
       try {
         const response = await fetch(operation.dataset.operationUrl, { cache: "no-store" });
-        if (response.redirected) {
-          window.location.replace(response.url);
-          return;
-        }
+        if (loginRedirect(response)) return;
         if (!response.ok) throw new Error("Operation unavailable");
         const job = await response.json();
         if (signal.aborted) return;
