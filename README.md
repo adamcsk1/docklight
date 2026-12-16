@@ -38,7 +38,7 @@ The PWA caches only public static assets and a generic offline page, never authe
 
 ## Security
 
-The UI requires only an admin password (`ADMIN_PASSWORD`) to sign in, plus `SESSION_SECRET` (at least 32 characters) for session protection. It retains signed, expiring sessions, CSRF protection and login throttling. Put the UI behind HTTPS; do not expose either component directly to the public internet.
+The UI requires only `ADMIN_PASSWORD` for sign-in. It generates random session and CSRF tokens at login and keeps sessions in memory for up to 24 hours. Restarting the UI signs everyone out. Login throttling remains enabled. Put the UI behind HTTPS; do not expose either component directly to the public internet.
 
 Every agent requires its own random `AGENT_TOKEN` of at least 32 characters. Treat it as a host administrator credential: access to the Docker socket is effectively root access. Tokens stay in the UI's server-side host configuration, never in browser requests or URLs.
 

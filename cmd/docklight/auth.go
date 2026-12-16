@@ -1,19 +1,16 @@
 package main
 
 import (
-	"crypto/hmac"
-	"crypto/sha256"
+	"context"
+	"crypto/rand"
 	"crypto/subtle"
-	"encoding/base64"
-	"encoding/hex"
 	"log"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
-
-	"github.com/google/uuid"
 )
 
 func (app *App) loginPage(w http.ResponseWriter, r *http.Request) {
@@ -40,27 +37,18 @@ func (app *App) login(w http.ResponseWriter, r *http.Request) {
 		app.render(w, r, "login.html", PageData{Title: "Login", Error: "Invalid password"})
 		return
 	}
-	sid := uuid.NewString()
-	expires := time.Now().Add(24 * time.Hour)
-	if _, err := app.db.Exec(`INSERT INTO sessions (id_hash, expires_at) VALUES (?, ?)`, app.sessionIDHash(sid), expires.Format(time.RFC3339)); err != nil {
-		app.render(w, r, "login.html", PageData{Title: "Login", Error: "Unable to create session"})
-		return
-	}
-	http.SetCookie(w, &http.Cookie{Name: "docklight_session", Value: app.signSessionID(sid), Path: app.cookiePath(), Expires: expires, HttpOnly: true, Secure: app.cookieSecure(r), SameSite: http.SameSiteLaxMode})
+	token, expires := app.createSession()
+	http.SetCookie(w, &http.Cookie{Name: "docklight_session", Value: token, Path: app.cookiePath(), Expires: expires, HttpOnly: true, Secure: app.cookieSecure(r), SameSite: http.SameSiteStrictMode})
 	http.Redirect(w, r, app.withBase("/"), http.StatusFound)
 }
 
 func (app *App) logout(w http.ResponseWriter, r *http.Request) {
 	if cookie, err := r.Cookie("docklight_session"); err == nil {
-		if sid, ok := app.verifySessionCookie(cookie.Value); ok {
-			if _, err := app.db.Exec(`DELETE FROM sessions WHERE id_hash = ?`, app.sessionIDHash(sid)); err != nil {
-				log.Printf("session revocation failed: %v", err)
-				http.Error(w, "Unable to revoke session. Logout failed; retry when storage is available.", http.StatusServiceUnavailable)
-				return
-			}
-		}
+		app.sessionMu.Lock()
+		delete(app.sessions, cookie.Value)
+		app.sessionMu.Unlock()
 	}
-	http.SetCookie(w, &http.Cookie{Name: "docklight_session", Value: "", Path: app.cookiePath(), MaxAge: -1, HttpOnly: true, Secure: app.cookieSecure(r), SameSite: http.SameSiteLaxMode})
+	http.SetCookie(w, &http.Cookie{Name: "docklight_session", Value: "", Path: app.cookiePath(), MaxAge: -1, HttpOnly: true, Secure: app.cookieSecure(r), SameSite: http.SameSiteStrictMode})
 	http.Redirect(w, r, app.withBase("/login"), http.StatusFound)
 }
 
@@ -82,6 +70,12 @@ func (app *App) requireAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		cookie, err := r.Cookie("docklight_session")
 		if err != nil || !app.validSession(cookie.Value) {
+			// Cached clients send X-Docklight-Page but only understand redirects.
+			if r.Header.Get("X-Docklight-Fetch") == "1" {
+				w.Header().Set("Location", app.withBase("/login"))
+				http.Error(w, "session expired", http.StatusUnauthorized)
+				return
+			}
 			http.Redirect(w, r, app.withBase("/login"), http.StatusFound)
 			return
 		}
@@ -97,20 +91,13 @@ func (app *App) requireAuth(next http.Handler) http.Handler {
 	})
 }
 
-func (app *App) csrfToken(sessionCookie string) string {
-	mac := hmac.New(sha256.New, []byte(app.cfg.SessionSecret))
-	mac.Write([]byte("csrf:"))
-	mac.Write([]byte(sessionCookie))
-	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
-}
-
 func (app *App) validCSRFToken(sessionCookie string, r *http.Request) bool {
 	if err := r.ParseForm(); err != nil {
 		return false
 	}
-	provided := r.FormValue("csrf_token")
+	provided := r.PostForm.Get("csrf_token")
 	expected := app.csrfToken(sessionCookie)
-	return provided != "" && hmac.Equal([]byte(provided), []byte(expected))
+	return provided != "" && subtle.ConstantTimeCompare([]byte(provided), []byte(expected)) == 1
 }
 
 func requestHasSideEffects(r *http.Request) bool {
@@ -195,47 +182,48 @@ func (app *App) checkPassword(key, password string) (valid, blocked bool) {
 	return false, false
 }
 
-func (app *App) validSession(id string) bool {
-	sid, ok := app.verifySessionCookie(id)
-	if !ok {
-		return false
-	}
-	var expiresRaw string
-	idHash := app.sessionIDHash(sid)
-	err := app.db.QueryRow(`SELECT expires_at FROM sessions WHERE id_hash = ?`, idHash).Scan(&expiresRaw)
-	if err != nil {
-		return false
-	}
-	expires, err := time.Parse(time.RFC3339, expiresRaw)
-	if err != nil || time.Now().After(expires) {
-		_, _ = app.db.Exec(`DELETE FROM sessions WHERE id_hash = ?`, idHash)
-		return false
-	}
-	return true
+type uiSession struct {
+	csrf    string
+	expires time.Time
 }
 
-func (app *App) signSessionID(id string) string {
-	mac := hmac.New(sha256.New, []byte(app.cfg.SessionSecret))
-	mac.Write([]byte(id))
-	sig := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
-	return id + "." + sig
+func (app *App) createSession() (string, time.Time) {
+	token := rand.Text()
+	s := uiSession{csrf: rand.Text(), expires: time.Now().Add(24 * time.Hour)}
+	app.sessionMu.Lock()
+	defer app.sessionMu.Unlock()
+	if app.sessions == nil {
+		app.sessions = make(map[string]uiSession)
+	}
+	app.sessions[token] = s
+	return token, s.expires
 }
 
-func (app *App) verifySessionCookie(value string) (string, bool) {
-	id, sig, ok := strings.Cut(value, ".")
-	if !ok || id == "" || sig == "" {
-		return "", false
+func (app *App) sessionCleanupLoop(ctx context.Context) {
+	ticker := time.NewTicker(15 * time.Minute)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-ticker.C:
+			app.sessionMu.Lock()
+			maps.DeleteFunc(app.sessions, func(_ string, s uiSession) bool { return !now.Before(s.expires) })
+			app.sessionMu.Unlock()
+		}
 	}
-	expected := app.signSessionID(id)
-	if subtle.ConstantTimeCompare([]byte(value), []byte(expected)) != 1 {
-		return "", false
-	}
-	return id, true
 }
 
-func (app *App) sessionIDHash(id string) string {
-	mac := hmac.New(sha256.New, []byte(app.cfg.SessionSecret))
-	mac.Write([]byte("db:"))
-	mac.Write([]byte(id))
-	return hex.EncodeToString(mac.Sum(nil))
+func (app *App) validSession(token string) bool {
+	return app.csrfToken(token) != ""
+}
+
+func (app *App) csrfToken(token string) string {
+	app.sessionMu.Lock()
+	defer app.sessionMu.Unlock()
+	s := app.sessions[token]
+	if !time.Now().Before(s.expires) {
+		return ""
+	}
+	return s.csrf
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"encoding/pem"
@@ -14,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"docklight/internal/management"
@@ -27,7 +29,7 @@ func newTestApp(t *testing.T) *App {
 	}
 	db.SetMaxOpenConns(1)
 	t.Cleanup(func() { db.Close() })
-	a := &App{db: db, cfg: Config{BaseURL: "/docklight", AdminPassword: "pw", SessionSecret: strings.Repeat("s", 32)}}
+	a := &App{db: db, cfg: Config{BaseURL: "/docklight", AdminPassword: "pw"}}
 	if err = a.initDB(); err != nil {
 		t.Fatal(err)
 	}
@@ -38,11 +40,8 @@ func newTestApp(t *testing.T) *App {
 }
 func session(t *testing.T, a *App) *http.Cookie {
 	t.Helper()
-	id := "test-session"
-	if _, err := a.db.Exec(`INSERT INTO sessions(id_hash,expires_at) VALUES(?,?)`, a.sessionIDHash(id), time.Now().Add(time.Hour).Format(time.RFC3339)); err != nil {
-		t.Fatal(err)
-	}
-	return &http.Cookie{Name: "docklight_session", Value: a.signSessionID(id)}
+	token, _ := a.createSession()
+	return &http.Cookie{Name: "docklight_session", Value: token}
 }
 func formRequest(a *App, cookie *http.Cookie, path string, values url.Values) *http.Request {
 	if values == nil {
@@ -70,7 +69,7 @@ func TestLoginSessionsCSRFOriginAndLogout(t *testing.T) {
 		t.Fatalf("login %d: %s", w.Code, w.Body.String())
 	}
 	c := w.Result().Cookies()[0]
-	if !c.HttpOnly || !c.Secure || c.Path != "/docklight" || c.SameSite != http.SameSiteLaxMode || !a.validSession(c.Value) || a.validSession(c.Value+"tamper") {
+	if !c.HttpOnly || !c.Secure || c.Path != "/docklight" || c.SameSite != http.SameSiteStrictMode || !a.validSession(c.Value) || a.validSession(c.Value+"tamper") {
 		t.Fatalf("unsafe session %#v", c)
 	}
 	for _, tc := range []struct{ origin, csrf string }{{"https://evil.local", "valid"}, {"http://docklight.local", "valid"}, {"", "valid"}, {"https://docklight.local", "bad"}} {
@@ -110,24 +109,15 @@ func TestPasswordOnlyFormAndRejectedPasswords(t *testing.T) {
 	}
 }
 
-func TestLogoutFailureRetainsSessionForRetry(t *testing.T) {
+func TestCSRFTokenBoundToSession(t *testing.T) {
 	a := newTestApp(t)
-	c := session(t, a)
-	if _, err := a.db.Exec(`CREATE TRIGGER reject_logout BEFORE DELETE ON sessions BEGIN SELECT RAISE(FAIL, 'storage unavailable'); END`); err != nil {
-		t.Fatal(err)
-	}
+	first, second := session(t, a), session(t, a)
+	r := formRequest(a, nil, "/logout", url.Values{"csrf_token": {a.csrfToken(first.Value)}})
+	r.AddCookie(second)
 	w := httptest.NewRecorder()
-	a.routes().ServeHTTP(w, formRequest(a, c, "/logout", nil))
-	if w.Code != http.StatusServiceUnavailable || len(w.Result().Cookies()) != 0 || !a.validSession(c.Value) {
-		t.Fatalf("logout concealed revocation failure: %d %s", w.Code, w.Body.String())
-	}
-	if _, err := a.db.Exec(`DROP TRIGGER reject_logout`); err != nil {
-		t.Fatal(err)
-	}
-	w = httptest.NewRecorder()
-	a.routes().ServeHTTP(w, formRequest(a, c, "/logout", nil))
-	if w.Code != http.StatusFound || a.validSession(c.Value) {
-		t.Fatal("logout retry failed")
+	a.routes().ServeHTTP(w, r)
+	if w.Code != http.StatusForbidden || !a.validSession(second.Value) {
+		t.Fatal("accepted another session's CSRF token")
 	}
 }
 
@@ -155,7 +145,7 @@ func TestAuthenticatedLoginPageRedirects(t *testing.T) {
 }
 
 func TestLoginPageDoesNotRedirectInvalidSessions(t *testing.T) {
-	for _, state := range []string{"missing", "tampered", "expired", "revoked", "storage-error"} {
+	for _, state := range []string{"missing", "tampered", "expired", "revoked"} {
 		t.Run(state, func(t *testing.T) {
 			a := newTestApp(t)
 			cookie := session(t, a)
@@ -163,17 +153,9 @@ func TestLoginPageDoesNotRedirectInvalidSessions(t *testing.T) {
 			case "tampered":
 				cookie.Value += "tampered"
 			case "expired":
-				if _, err := a.db.Exec(`UPDATE sessions SET expires_at=?`, time.Now().Add(-time.Hour).Format(time.RFC3339)); err != nil {
-					t.Fatal(err)
-				}
+				a.sessions[cookie.Value] = uiSession{csrf: "expired", expires: time.Now().Add(-time.Hour)}
 			case "revoked":
-				if _, err := a.db.Exec(`DELETE FROM sessions`); err != nil {
-					t.Fatal(err)
-				}
-			case "storage-error":
-				if _, err := a.db.Exec(`DROP TABLE sessions`); err != nil {
-					t.Fatal(err)
-				}
+				delete(a.sessions, cookie.Value)
 			}
 			r := httptest.NewRequest("GET", "https://docklight.local/docklight/login", nil)
 			if state != "missing" {
@@ -277,9 +259,7 @@ func TestLoginThrottleAndExpiry(t *testing.T) {
 		t.Fatal("no login throttle")
 	}
 	c := session(t, a)
-	if _, err := a.db.Exec(`UPDATE sessions SET expires_at=?`, time.Now().Add(-time.Hour).Format(time.RFC3339)); err != nil {
-		t.Fatal(err)
-	}
+	a.sessions[c.Value] = uiSession{csrf: "expired", expires: time.Now().Add(-time.Hour)}
 	if a.validSession(c.Value) {
 		t.Fatal("expired session accepted")
 	}
@@ -585,7 +565,7 @@ func TestConfigurationValidation(t *testing.T) {
 	t.Setenv("IMAGE_UPDATES_INTERVAL", "6h")
 	t.Setenv("DB_PATH", "")
 	t.Setenv("ADMIN_PASSWORD", "password")
-	t.Setenv("SESSION_SECRET", strings.Repeat("s", 32))
+	t.Setenv("SESSION_SECRET", "")
 	t.Setenv("BASE_URL", "/docklight")
 	path := filepath.Join(t.TempDir(), "hosts.yml")
 	t.Setenv("HOSTS_FILE", path)
@@ -618,24 +598,49 @@ func TestConfigurationValidation(t *testing.T) {
 		}
 	}
 	t.Setenv("BASE_URL", "/")
-	t.Setenv("SESSION_SECRET", "short")
+	t.Setenv("ADMIN_PASSWORD", "")
 	if _, err = loadConfig(); err == nil {
-		t.Fatal("weak session secret accepted")
+		t.Fatal("empty password accepted")
 	}
 }
 
-func TestSessionDatabaseFailureFailsClosed(t *testing.T) {
+func TestSessionCleanupWithoutNewLogins(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := &App{}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		go a.sessionCleanupLoop(ctx)
+		first, _ := a.createSession()
+		time.Sleep(time.Hour)
+		second, _ := a.createSession()
+		time.Sleep(23 * time.Hour)
+		synctest.Wait()
+		if _, ok := a.sessions[first]; ok || !a.validSession(second) {
+			t.Fatal("cleanup must remove only the expired session")
+		}
+	})
+}
+
+func TestExpiredAsyncSessionRequiresLogin(t *testing.T) {
 	a := newTestApp(t)
 	c := session(t, a)
-	if _, err := a.db.Exec(`DROP TABLE sessions`); err != nil {
-		t.Fatal(err)
-	}
-	w := httptest.NewRecorder()
-	a.login(w, formRequest(a, nil, "/login", url.Values{"password": {"pw"}}))
-	if w.Code == 302 || !strings.Contains(w.Body.String(), "Unable to create session") {
-		t.Fatal("database failure created session")
-	}
-	if a.validSession(c.Value) {
-		t.Fatal("database failure accepted session")
+	a.sessions[c.Value] = uiSession{csrf: "expired", expires: time.Now().Add(-time.Hour)}
+	for _, tc := range []struct {
+		page, fetch string
+		status      int
+	}{
+		{"1", "", http.StatusFound}, // Cached clients only understand redirects.
+		{"1", "1", http.StatusUnauthorized},
+		{"", "1", http.StatusUnauthorized},
+	} {
+		r := httptest.NewRequest("GET", "/docklight/", nil)
+		r.Header.Set("X-Docklight-Page", tc.page)
+		r.Header.Set("X-Docklight-Fetch", tc.fetch)
+		r.AddCookie(c)
+		w := httptest.NewRecorder()
+		a.routes().ServeHTTP(w, r)
+		if w.Code != tc.status || w.Header().Get("Location") != "/docklight/login" {
+			t.Fatalf("%+v: got %d %q", tc, w.Code, w.Header().Get("Location"))
+		}
 	}
 }

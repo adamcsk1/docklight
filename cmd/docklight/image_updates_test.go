@@ -487,7 +487,6 @@ func TestLoadConfigImageUpdateEnvironment(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
 			t.Setenv("ADMIN_PASSWORD", "password")
-			t.Setenv("SESSION_SECRET", strings.Repeat("s", 32))
 			t.Setenv("HOSTS_FILE", filepath.Join(root, "hosts.yml"))
 			t.Setenv("SMTP_FILE", filepath.Join(root, "smtp.yml"))
 			t.Setenv("MQTT_FILE", filepath.Join(root, "mqtt.yml"))

@@ -27,6 +27,8 @@ type App struct {
 	templates      *template.Template
 	loginMu        sync.Mutex
 	logins         map[string]loginAttempt
+	sessionMu      sync.Mutex
+	sessions       map[string]uiSession
 	maintenanceMu  sync.Mutex
 	verificationMu sync.RWMutex
 	verification   masterView
@@ -72,6 +74,7 @@ func main() {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	go app.sessionCleanupLoop(ctx)
 	go app.maintenanceLoop(ctx)
 	go app.imageUpdateLoop(ctx)
 	server := &http.Server{Addr: cfg.Addr, Handler: app.routes(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: time.Minute, IdleTimeout: time.Minute, MaxHeaderBytes: 16 << 10}

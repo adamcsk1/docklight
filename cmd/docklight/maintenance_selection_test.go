@@ -19,7 +19,6 @@ func submitSelected(t *testing.T, a *App, selected []string, skip bool) *httptes
 		values.Set("skip_offline", "yes")
 	}
 	w := httptest.NewRecorder()
-	a.db.Exec(`DELETE FROM sessions WHERE id_hash=?`, a.sessionIDHash("test-session"))
 	a.routes().ServeHTTP(w, formRequest(a, session(t, a), "/maintenance", values))
 	return w
 }

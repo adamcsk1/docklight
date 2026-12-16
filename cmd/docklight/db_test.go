@@ -7,17 +7,16 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 )
 
-func TestSessionAndMaintenanceDatabasePersistsAcrossRestart(t *testing.T) {
+func TestRestartPreservesUIStateButInvalidatesSessions(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "sessions.db")
 	db, err := sql.Open("sqlite", path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	db.SetMaxOpenConns(1)
-	a := &App{db: db, cfg: Config{SessionSecret: strings.Repeat("s", 32)}}
+	a := &App{db: db}
 	if err = a.initDB(); err != nil {
 		db.Close()
 		t.Fatal(err)
@@ -26,10 +25,7 @@ func TestSessionAndMaintenanceDatabasePersistsAcrossRestart(t *testing.T) {
 	if _, err = db.Exec(`INSERT INTO output_acknowledgements VALUES('local','http://agent','job-1')`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = db.Exec(`INSERT INTO sessions(id_hash,expires_at) VALUES(?,?)`, a.sessionIDHash("persisted"), time.Now().Add(time.Hour).Format(time.RFC3339)); err != nil {
-		db.Close()
-		t.Fatal(err)
-	}
+	cookie := session(t, a)
 	if err = db.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -39,18 +35,18 @@ func TestSessionAndMaintenanceDatabasePersistsAcrossRestart(t *testing.T) {
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)
-	a.db = db
+	a = &App{db: db}
 	if err = a.initDB(); err != nil {
 		t.Fatal(err)
 	}
 	if a.coordinator != coordinator {
 		t.Fatal("coordinator identity changed after restart")
 	}
-	if !a.validSession(a.signSessionID("persisted")) {
-		t.Fatal("session lost on restart")
+	if a.validSession(cookie.Value) {
+		t.Fatal("session survived restart")
 	}
 	var tables string
-	if err = db.QueryRow(`SELECT group_concat(name, ',') FROM sqlite_schema WHERE type='table' AND name NOT GLOB 'sqlite_*'`).Scan(&tables); err != nil || tables != "sessions,maintenance,output_acknowledgements,image_updates" {
+	if err = db.QueryRow(`SELECT group_concat(name, ',') FROM sqlite_schema WHERE type='table' AND name NOT GLOB 'sqlite_*'`).Scan(&tables); err != nil || tables != "maintenance,output_acknowledgements,image_updates" {
 		t.Fatalf("unexpected database tables: %q %v", tables, err)
 	}
 	var acknowledgements int
@@ -90,6 +86,8 @@ func TestUnsupportedDatabaseIsRefusedWithoutChanges(t *testing.T) {
 		`CREATE TABLE sessions(id_hash TEXT PRIMARY KEY, username TEXT NOT NULL, expires_at TEXT NOT NULL); INSERT INTO sessions VALUES('preserve','admin','future');`,
 		`CREATE TABLE sessions(id TEXT PRIMARY KEY, expires_at TEXT); INSERT INTO sessions VALUES('preserve','future');`,
 		`CREATE TABLE application_data(value TEXT); INSERT INTO application_data VALUES('preserve');`,
+		`CREATE TABLE output_acknowledgements(unexpected TEXT); INSERT INTO output_acknowledgements VALUES('preserve');`,
+		`CREATE TABLE maintenance(unexpected TEXT); INSERT INTO maintenance VALUES('preserve');`,
 		`CREATE TABLE sessions(id_hash TEXT PRIMARY KEY, expires_at TEXT); CREATE TABLE another_table(value TEXT); INSERT INTO another_table VALUES('preserve');`,
 	} {
 		t.Run(schema[:min(45, len(schema))], func(t *testing.T) {
@@ -108,7 +106,7 @@ func TestUnsupportedDatabaseIsRefusedWithoutChanges(t *testing.T) {
 				t.Fatal(err)
 			}
 			a := &App{db: db}
-			if err = a.initDB(); err == nil || !strings.Contains(err.Error(), "fresh sessions database") {
+			if err = a.initDB(); err == nil || !strings.Contains(err.Error(), "fresh UI database") {
 				t.Fatalf("unsupported schema accepted: %v", err)
 			}
 			after, err := os.ReadFile(path)
@@ -129,11 +127,26 @@ func TestUnsupportedDatabaseIsRefusedWithoutChanges(t *testing.T) {
 	}
 }
 
+func TestMigrationRollsBackOnInvalidCoordinator(t *testing.T) {
+	a := newTestApp(t)
+	coordinator := a.coordinator
+	if _, err := a.db.Exec(`DROP TABLE output_acknowledgements; UPDATE maintenance SET value='invalid' WHERE key='coordinator'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.initDB(); err == nil || !strings.Contains(err.Error(), "invalid persisted coordinator") {
+		t.Fatalf("expected invalid coordinator error, got %v", err)
+	}
+	var count int
+	if err := a.db.QueryRow(`SELECT COUNT(*) FROM sqlite_schema WHERE name='output_acknowledgements'`).Scan(&count); err != nil || count != 0 || a.coordinator != coordinator {
+		t.Fatalf("failed migration changed schema or coordinator: count=%d err=%v", count, err)
+	}
+}
+
 func TestAcknowledgementMigrationPreservesExistingState(t *testing.T) {
 	a := newTestApp(t)
 	cookie := session(t, a)
 	coordinator := a.coordinator
-	if _, err := a.db.Exec(`DROP TABLE output_acknowledgements`); err != nil {
+	if _, err := a.db.Exec(`DROP TABLE output_acknowledgements; CREATE TABLE sessions(id_hash TEXT PRIMARY KEY NOT NULL, expires_at TEXT NOT NULL)`); err != nil {
 		t.Fatal(err)
 	}
 	if err := a.initDB(); err != nil {

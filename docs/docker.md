@@ -4,11 +4,10 @@
 
 Use a Compose root such as `/srv/compose`, containing existing project folders and the Docklight project itself. Mount that root **at the identical absolute path inside the agent**. The agent uses Docker Compose labels to locate the original project directory, Compose files and service names. Identical paths preserve relative binds, `.env`, includes and extra configuration files without rewriting them.
 
-Generate separate secrets with `openssl rand -hex 32` for the UI session secret and each agent token. In `/srv/compose/docklight/.env`, set:
+Generate a separate token for each agent with `openssl rand -hex 32`. In `/srv/compose/docklight/.env`, set:
 
 ```dotenv
 ADMIN_PASSWORD=replace-with-a-strong-password
-SESSION_SECRET=replace-with-a-random-secret-at-least-32-characters
 AGENT_TOKEN=replace-with-a-different-random-secret-at-least-32-characters
 ```
 
@@ -43,7 +42,6 @@ services:
       - "127.0.0.1:7070:8080"
     environment:
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:?required}
-      SESSION_SECRET: ${SESSION_SECRET:?required}
       COOKIE_SECURE: "true" # Use HTTPS through a reverse proxy.
       IMAGE_UPDATES_ENABLED: "${IMAGE_UPDATES_ENABLED:-false}"
       IMAGE_UPDATES_INTERVAL: "${IMAGE_UPDATES_INTERVAL:-6h}"
@@ -122,7 +120,7 @@ Set `TLS_CERT` and `TLS_KEY` to mounted PEM certificate/key paths. Both are requ
 
 Alternatively, use HTTPS termination in a trusted reverse proxy, with an isolated connection from proxy to agent. Plain HTTP requires explicit `allow_http: true` and must be confined to an isolated local Docker network or encrypted VPN. Never send bearer tokens across an unencrypted LAN or the internet.
 
-The UI refuses agent redirects, preventing credentials from being forwarded elsewhere. Keep host files, TLS keys, tokens and backups private. UI sessions expire after 24 hours; restarting with a different session secret invalidates them.
+The UI refuses agent redirects, preventing credentials from being forwarded elsewhere. Keep host files, TLS keys, tokens and backups private. UI sessions expire after 24 hours or when the UI restarts, including during self-updates. Sign in again to check progress. When upgrading, remove `SESSION_SECRET` from Compose and your environment file. Keep the existing UI database.
 
 ### Generate an agent certificate
 
@@ -180,13 +178,13 @@ hosts:
     token: replace-with-a-different-random-token-at-least-32-characters
 ```
 
-Upgrade all agents individually to a maintenance-capable version before enabling this feature. Back up the UI SQLite database and agent data directories first. The UI adds a maintenance table without deleting sessions; older UI releases that only support the sessions-only schema cannot open the upgraded database. Keep the backup for a manual downgrade. Do not share one UI database between concurrent UI processes, or clone it into an independent coordinator: its persisted coordinator identity must be unique. Independent UIs should use their own data volumes and omit `master` unless they are the designated coordinator.
+Upgrade all agents individually to a maintenance-capable version before enabling this feature. Back up the UI SQLite database and agent data directories first. Older UI releases that only support the sessions-only schema cannot open the upgraded database. Keep the backup for a manual downgrade. Do not share one UI database between concurrent UI processes, or clone it into an independent coordinator: its persisted coordinator identity must be unique. Independent UIs should use their own data volumes and omit `master` unless they are the designated coordinator.
 
 The **Maintenance** screen appears only while the master host is selected. Its host status is a timestamped background snapshot; reading pages does not run fleet verification. Ordinary operations do not wait for unrelated hosts, but known conflicts and active reservations still block mutations. One confirmation starts remote agents, then the main agent, then other discovered UI services, and finally the coordinating UI. Targets are labeled, Compose-managed services on configured hosts, not every installation on the network. Host aliases and UI replicas are deduplicated; multiple agent containers on one Docker host are rejected. The coordinating UI must run on the master host and use Docker's default container hostname, or set `UI_CONTAINER_ID` to its full container ID (or a unique prefix of at least 12 characters) when using a custom hostname. A fixed container ID override must be updated after replacement; prefer the default hostname.
 
 Preflight verifies all hosts and update configurations before acquiring host reservations. No update starts until all reservations are acquired. A failed or uncertain agent blocks all UI updates. Other UI failures block replacement of the coordinating UI. Successful updates remain installed; there is no automatic rollback. Pulling an already-current image or a pinned digest can leave the image unchanged, which is reported explicitly. Docker health checks are verified when configured; current Docklight images configure them as described above. For other images or older Docklight containers without health checks, only running state and image/build metadata are verified, not application health.
 
-Progress and job identities survive UI/agent replacement and browser closure. With JavaScript, progress refreshes automatically and reconnects after UI replacement; without it, use **Refresh maintenance status**. Failed runs offer **Retry / reconcile maintenance**. Verified successes are not submitted again; uncertain jobs retain their original idempotency key. After 15 minutes without verified progress on an update, the run requires attention instead of assuming success. Restore the original host configuration before recovering an interrupted run; it must not silently retarget another machine.
+Progress and job identities survive UI/agent replacement and browser closure. After UI replacement, sign in again and open **Maintenance** to check the existing run. With JavaScript, progress refreshes automatically while you're signed in; without it, use **Refresh maintenance status**. Failed runs offer **Retry / reconcile maintenance**. Verified successes are not submitted again; uncertain jobs retain their original idempotency key. After 15 minutes without verified progress on an update, the run requires attention instead of assuming success. Restore the original host configuration before recovering an interrupted run; it must not silently retarget another machine.
 
 The fleet scheduler still runs in the UI service. If that service stops, already accepted agent jobs continue, but subsequent fleet steps wait for the UI to restart and recover its durable state. This is not an agent-hosted fleet orchestrator.
 
@@ -313,11 +311,11 @@ Containers and referenced images show an accessible text/icon update badge with 
 
 Image checks are enabled only through `IMAGE_UPDATES_ENABLED`. The notification-file defaults can be changed with UI environment variables `SMTP_FILE` and `MQTT_FILE`. When checks are enabled, a missing SMTP or MQTT file disables only that channel, while a present but malformed notification file fails startup rather than silently disabling alerts. Unknown keys and multiple YAML documents are rejected. Notification-file values are literal; no environment interpolation occurs. Keep files containing credentials outside Git, restrict filesystem access (for example, mode `0600`), and mount them read-only when using separate mounts. The repository and build context ignore `smtp.yml` and `mqtt.yml`. No secrets need to be installed on child agents.
 
-The UI adds an `image_updates` table without changing existing sessions. Back up the UI database before upgrading; older releases refuse the additional table, so downgrading requires restoring the backup. Losing the database loses deduplication history and may cause notifications to repeat. Schema versioning or corrupt persisted state fails startup instead of silently resetting alert history.
+The UI adds an `image_updates` table. Back up the UI database before upgrading; older releases refuse the additional table, so downgrading requires restoring the backup. Losing the database loses deduplication history and may cause notifications to repeat. Schema versioning or corrupt persisted state fails startup instead of silently resetting alert history.
 
 ## Storage and recovery
 
-- UI `/data`: `sessions.db` for sessions, maintenance, output acknowledgements and image-check/delivery state; host configuration, optional notification configuration and CA certificates.
+- UI `/data`: `sessions.db` for maintenance, output acknowledgements and image-check/delivery state; host configuration, optional notification configuration and CA certificates.
 - Agent `/data`: persisted jobs/results (latest 100 completed operations), temporary image overrides and Buildx state when `BUILDX_CONFIG=/data/buildx`.
 - Original Compose files and application volumes are never edited/deleted by Docklight.
 
@@ -327,7 +325,7 @@ With JavaScript enabled, running operations refresh their status and output ever
 
 The history-list API (`GET /v1/jobs`) has also been removed. Update the UI and agents together: older UIs still request that endpoint. Submitting operations (`POST /v1/jobs`) and retrieving a specific result (`GET /v1/jobs/{id}`) remain supported.
 
-The UI database stores session hashes/expiry times, coordinator and maintenance state, output acknowledgements, and image-check/delivery state. It contains no usernames, stack configuration or notification credentials. Known schemas receive additive migrations; unknown schemas are refused. Backups are not automatic. The default `/data/sessions.db` does not read or replace other database files. Changing databases requires signing in again, loses acknowledgement/notification history and changes coordinator identity; do not replace a coordinating UI's database without reviewing its agent registrations and interrupted maintenance first.
+The UI keeps the historical filename `/data/sessions.db` for compatibility. It ignores legacy session rows and never writes new sessions to disk. The database contains no usernames, stack configuration or notification credentials. Known schemas receive additive migrations; unknown schemas are refused. Backups are not automatic. Changing databases loses acknowledgement/notification history and changes coordinator identity; do not replace a coordinating UI's database without reviewing its agent registrations and interrupted maintenance first.
 
 Operations continue after a browser/UI disconnect. Agent restart marks unfinished ordinary jobs failed with an **unknown outcome** warning; it does not retry destructive operations. Update jobs reconnect to their detached helper. While a management update is unresolved, further mutations are blocked. If a helper was manually removed or an agent died before launching it, inspect Docker manually; stop the agent, back up its data, remove the affected `job-<uuid>.json`, then restart. Do not clear uncertain jobs without checking the host.
 
@@ -335,7 +333,7 @@ Only one agent instance may use a given data directory and Docker daemon for mut
 
 ## Environment
 
-UI: `ADDR` (`:8080`), `BASE_URL` (`/`), required `ADMIN_PASSWORD`, `SESSION_SECRET`, `DB_PATH` (`/data/sessions.db`), `HOSTS_FILE` (`/data/hosts.yml`), `COOKIE_SECURE` (`false`), `IMAGE_UPDATES_ENABLED` (`false`), `IMAGE_UPDATES_INTERVAL` (`6h`), `SMTP_FILE` (`/data/smtp.yml`), `MQTT_FILE` (`/data/mqtt.yml`), optional `DOCKER_CONFIG` for dedicated registry credentials. Login is password-only.
+UI: `ADDR` (`:8080`), `BASE_URL` (`/`), required `ADMIN_PASSWORD`, `DB_PATH` (`/data/sessions.db`), `HOSTS_FILE` (`/data/hosts.yml`), `COOKIE_SECURE` (`false`), `IMAGE_UPDATES_ENABLED` (`false`), `IMAGE_UPDATES_INTERVAL` (`6h`), `SMTP_FILE` (`/data/smtp.yml`), `MQTT_FILE` (`/data/mqtt.yml`), optional `DOCKER_CONFIG` for dedicated registry credentials. Login is password-only.
 
 Agent: `ADDR` (`:8081`), required `AGENT_TOKEN`, `STACKS_ROOT` (`/stacks`), `DATA_DIR` (`/data`), optional paired `TLS_CERT`/`TLS_KEY`. Operations have a ten-minute timeout, except Build (two hours). Compose paths must be absolute and resolve within `STACKS_ROOT`; symlink escapes are rejected.
 

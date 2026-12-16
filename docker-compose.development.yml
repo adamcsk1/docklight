@@ -12,7 +12,6 @@ services:
       - "127.0.0.1:7070:8080"
     environment:
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:?required}
-      SESSION_SECRET: ${SESSION_SECRET:?required}
       IMAGE_UPDATES_ENABLED: "${IMAGE_UPDATES_ENABLED:-false}"
       IMAGE_UPDATES_INTERVAL: "${IMAGE_UPDATES_INTERVAL:-6h}"
     volumes:

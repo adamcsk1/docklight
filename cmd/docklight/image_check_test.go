@@ -19,7 +19,6 @@ import (
 func submitImageCheck(t *testing.T, a *App, values url.Values) *httptest.ResponseRecorder {
 	t.Helper()
 	w := httptest.NewRecorder()
-	a.db.Exec(`DELETE FROM sessions WHERE id_hash=?`, a.sessionIDHash("test-session"))
 	a.routes().ServeHTTP(w, formRequest(a, session(t, a), "/image-updates/check", values))
 	return w
 }

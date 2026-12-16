@@ -97,7 +97,6 @@ func TestDockerManagementUpdateIntegration(t *testing.T) {
     labels: {io.docklight.role: ui}
     environment:
       ADMIN_PASSWORD: test-password
-      SESSION_SECRET: %s
     volumes:
       - ui-data:/data
       - %s/hosts.yml:/data/hosts.yml:ro
@@ -107,7 +106,6 @@ func TestDockerManagementUpdateIntegration(t *testing.T) {
     labels: {io.docklight.role: ui}
     environment:
       ADMIN_PASSWORD: test-password
-      SESSION_SECRET: %s
       ADDR: :9090
       BASE_URL: docklight/
     volumes:
@@ -128,7 +126,7 @@ volumes:
   ui-data: {}
   other-ui-data: {}
   agent-data: {}
-`, strings.Repeat("s", 32), root, strings.Repeat("s", 32), root, testToken, root, root, root)
+`, root, root, testToken, root, root, root)
 	copyFile("compose.yml", compose)
 	composeOuter := []string{"exec", outer, "docker", "compose", "-p", "docklight-e2e", "-f", root + "/compose.yml"}
 	if b, err := local(append(composeOuter, "up", "-d")...); err != nil {
@@ -180,6 +178,21 @@ volumes:
 	uiRequest := func(path, body, cookie string) (string, error) {
 		return integrationUIRequest(host, path, body, cookie)
 	}
+	cookiePattern := regexp.MustCompile(`Set-Cookie: docklight_session=([^;\s]+)`)
+	login := func(t *testing.T) string {
+		t.Helper()
+		deadline := time.Now().Add(time.Minute)
+		for time.Now().Before(deadline) {
+			body, err := uiRequest("/login", "password=test-password", "")
+			if match := cookiePattern.FindStringSubmatch(body); err == nil && len(match) == 2 {
+				return match[1]
+			}
+			time.Sleep(200 * time.Millisecond)
+		}
+		logs, _ := remote("logs", "--tail", "30", "docklight-e2e-ui")
+		t.Fatalf("UI login unavailable: %s", logs)
+		return ""
+	}
 	t.Run("ordinary-upgrade-ui-crash", func(t *testing.T) {
 		copyFile("Dockerfile", "FROM alpine:3.24\nLABEL docklight.recovery.version=one\n")
 		tag := "localhost:5000/docklight-recovery:latest"
@@ -210,21 +223,8 @@ volumes:
 		if newImage == oldImage {
 			t.Fatal("fixture image did not change")
 		}
-		cookiePattern := regexp.MustCompile(`Set-Cookie: docklight_session=([^;\s]+)`)
 		csrfPattern := regexp.MustCompile(`name="csrf_token" value="([^"]+)"`)
-		var cookie string
-		deadline := time.Now().Add(time.Minute)
-		for time.Now().Before(deadline) {
-			body, err := uiRequest("/login", "password=test-password", "")
-			if match := cookiePattern.FindStringSubmatch(body); err == nil && len(match) == 2 {
-				cookie = match[1]
-				break
-			}
-			time.Sleep(200 * time.Millisecond)
-		}
-		if cookie == "" {
-			t.Fatal("UI login unavailable")
-		}
+		cookie := login(t)
 		body, err := uiRequest("/?host=local", "", cookie)
 		if err != nil {
 			t.Fatal(body, err)
@@ -243,7 +243,7 @@ volumes:
 			t.Fatalf("acceptance: %s %v", body, err)
 		}
 		job := Job{}
-		deadline = time.Now().Add(30 * time.Second)
+		deadline := time.Now().Add(30 * time.Second)
 		for time.Now().Before(deadline) {
 			body, err = request("/v1/jobs/"+id, "")
 			if err == nil && json.Unmarshal([]byte(body), &job) == nil && strings.Contains(job.Output, "upgrade selected Compose services: web") {
@@ -280,6 +280,7 @@ volumes:
 			t.Fatal("Compose did not deploy new container/image")
 		}
 		must("start", "docklight-e2e-ui")
+		cookie = login(t)
 		deadline = time.Now().Add(30 * time.Second)
 		for time.Now().Before(deadline) {
 			body, err = uiRequest("/?host=local", "", cookie)
@@ -289,8 +290,13 @@ volumes:
 			time.Sleep(200 * time.Millisecond)
 		}
 		if err != nil || !strings.Contains(body, `data-status="success"`) || !strings.Contains(body, "job="+id) || !strings.Contains(body, after) {
-			t.Fatalf("UI did not restore durable session/job/inventory without job URL: %s %v", body, err)
+			t.Fatalf("UI did not restore job/inventory after login without job URL: %s %v", body, err)
 		}
+		csrf = csrfPattern.FindStringSubmatch(body)
+		if len(csrf) != 2 {
+			t.Fatal("missing CSRF token after restart")
+		}
+		form.Set("csrf_token", csrf[1])
 		body, err = uiRequest("/action", form.Encode(), cookie)
 		if err != nil || !strings.Contains(body, "job="+id) {
 			t.Fatalf("replayed acceptance: %s %v", body, err)
@@ -461,14 +467,14 @@ volumes:
   ui:
     image: docklight-e2e-registry:5000/docklight-ui:latest
     labels: {io.docklight.role: ui}
-    environment: {ADMIN_PASSWORD: test-password, SESSION_SECRET: %s}
+    environment: {ADMIN_PASSWORD: test-password}
     volumes:
       - ui-data:/data
       - %s/hosts.yml:/data/hosts.yml:ro
 volumes:
   agent-data: {}
   ui-data: {}
-`, testToken, remoteRoot, remoteRoot, remoteRoot, strings.Repeat("s", 32), remoteRoot)
+`, testToken, remoteRoot, remoteRoot, remoteRoot, remoteRoot)
 		remoteCopy("compose.yml", remoteCompose)
 		remoteComposeArgs := []string{"compose", "-p", "docklight-remote", "-f", remoteRoot + "/compose.yml"}
 		remoteMust(append(remoteComposeArgs, "up", "-d")...)
@@ -481,25 +487,8 @@ volumes:
 		}
 		waitHealthy(t, must, "docklight-e2e-ui", "docklight-e2e-other-ui", "docklight-e2e-agent")
 		waitHealthy(t, remoteMust, remoteID("agent"), remoteID("ui"))
-		cookiePattern := regexp.MustCompile(`Set-Cookie: docklight_session=([^;\s]+)`)
 		csrfPattern := regexp.MustCompile(`name="csrf_token" value="([^"]+)"`)
-		var cookie string
-		var lastLogin string
-		deadline = time.Now().Add(time.Minute)
-		for time.Now().Before(deadline) {
-			body, _ := uiRequest("/login", "password=test-password", "")
-			lastLogin = body
-			match := cookiePattern.FindStringSubmatch(body)
-			if len(match) == 2 {
-				cookie = match[1]
-				break
-			}
-			time.Sleep(300 * time.Millisecond)
-		}
-		if cookie == "" {
-			logs, _ := remote("logs", "--tail", "30", "docklight-e2e-ui")
-			t.Fatalf("maintenance UI did not start/login: %s\n%s", lastLogin, logs)
-		}
+		cookie := login(t)
 		body, err := uiRequest("/?host=local&view=maintenance", "", cookie)
 		if err != nil {
 			t.Fatal(body, err)
@@ -536,6 +525,10 @@ volumes:
 		deadline = time.Now().Add(3 * time.Minute)
 		for time.Now().Before(deadline) {
 			body, err = uiRequest("/?host=local&view=maintenance", "", cookie)
+			if err == nil && strings.Contains(body, "Location: /login") {
+				cookie = login(t)
+				continue
+			}
 			if err == nil && strings.Contains(body, "All agents and UIs verified.") {
 				break
 			}
