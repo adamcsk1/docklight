@@ -31,6 +31,8 @@ Both images target `linux/amd64`, `linux/arm64` and `linux/arm/v7`. Raspberry Pi
 
 See [deployment instructions](docs/docker.md) for a complete example, TLS, remote hosts, updates and storage. See [development](docs/development.md) for tests and publishing.
 
+To manage a remote Docker host without exposing the agent port, follow the [step-by-step SSH setup guide](docs/ssh-setup.md).
+
 ## Install as an app
 
 Open the UI over HTTPS and use your browser's **Install app** or **Add to Home Screen** option. Localhost also supports service workers for development; plain HTTP on a LAN address does not. Installation availability depends on the browser.
