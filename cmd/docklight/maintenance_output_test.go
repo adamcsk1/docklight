@@ -86,7 +86,7 @@ func TestMaintenanceUsesCachedAgentBuild(t *testing.T) {
 					if w.Code != http.StatusOK || !strings.Contains(body, `data-agent-commit="`+tc.expected+`"`) {
 						t.Fatalf("%s: expected agent build %q, status %d", path, tc.expected, w.Code)
 					}
-					if strings.HasPrefix(path, "/?") && !strings.Contains(body, `aria-label="Agent build commit `+tc.expected+`"`) {
+					if strings.HasPrefix(path, "/?") && !strings.Contains(body, `data-full-commit="agent">`+tc.expected+`</code>`) {
 						t.Fatal("maintenance header lost the cached build")
 					}
 				}

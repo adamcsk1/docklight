@@ -19,7 +19,18 @@ const assert = require("node:assert/strict");
       assert.equal(await page.locator("[data-maintenance]").count(), 1);
       const agentBuild = page.locator('[data-build-component="agent"]');
       assert.equal(await agentBuild.textContent(), "0123456", "maintenance lost the cached agent build");
-      assert.equal(await agentBuild.getAttribute("title"), "0123456789abcdef");
+      const fullBuild = page.locator('[data-full-commit="agent"]');
+      assert.equal(await fullBuild.textContent(), "0123456789abcdef");
+      if (width === 320) {
+        await page.locator(".brand").focus();
+        for (const link of await page.locator(".nav a").all()) {
+          await page.keyboard.press("Tab");
+          assert(await link.evaluate(a => {
+            const r = a.getBoundingClientRect();
+            return a === document.activeElement && r.left >= 0 && r.right <= innerWidth && a.scrollWidth <= a.clientWidth;
+          }), "keyboard navigation clipped a link");
+        }
+      }
       const assertHeader = async () => {
         assert.equal(await page.getByRole("combobox", { name: "Docker host", exact: true }).count(), 0, "maintenance exposed a host picker");
         assert.equal(await page.getByRole("button", { name: "Reconnect", exact: true }).count(), 0, "maintenance exposed Reconnect");
@@ -83,8 +94,7 @@ const assert = require("node:assert/strict");
         await remote.focus();
         await page.request.post(`${base}/test-agent-build`);
         await page.waitForFunction(() => document.querySelector('[data-build-component="agent"]').textContent === "89abcde", null, { timeout: 45_000 });
-        assert.equal(await agentBuild.getAttribute("title"), "89abcdef01234567", "poll did not update full build hash");
-        assert.equal(await agentBuild.getAttribute("aria-label"), "Agent build commit 89abcdef01234567");
+        assert.equal(await fullBuild.textContent(), "89abcdef01234567", "poll did not update full build hash");
         await page.request.post(`${base}/test-remote-offline`);
         await page.waitForFunction(() => document.querySelector('[data-maintenance-host-status="remote"]')?.textContent.includes("agent offline or unavailable"), null, { timeout: 45_000 });
         assert.equal(await remote.isChecked(), false, "poll reset selection");
@@ -105,7 +115,7 @@ const assert = require("node:assert/strict");
         await page.waitForFunction(() => document.querySelector("[data-ui-status]").textContent.includes("Reconnecting to maintenance coordinator."));
         assert((await page.locator('[data-maintenance-host-status="main"]').textContent()).includes("Status unavailable"));
         assert.equal(await agentBuild.textContent(), "unavailable", "failed poll retained an apparently current build");
-        await page.waitForFunction(() => document.querySelector("[data-ui-status]").hidden);
+        await page.waitForFunction(() => !document.querySelector("[data-ui-status]").textContent);
         assert.equal(await agentBuild.textContent(), "89abcde", "recovery did not restore the agent build");
         assert.equal(await confirmation.isChecked(), false, "recovery reset form edits");
         await page.unroute(statusURL);
@@ -120,6 +130,15 @@ const assert = require("node:assert/strict");
       await submit.click();
       assert.equal(await confirmation.evaluate(input => input.validity.valueMissing), true);
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+      if (javaScriptEnabled) {
+        for (const host of await hosts.all()) await host.uncheck();
+        await confirmation.check();
+        await submit.press("Enter");
+        assert(await form.locator('[name="selected"][aria-invalid="true"]:focus').isVisible());
+        assert.equal(await form.locator("#field-error").textContent(), "Select at least one host.");
+        for (const host of await hosts.all()) await host.check();
+        assert.equal(await confirmation.isChecked(), false, "host change retained consent");
+      }
 
       // Regression: preflight failures must stay in Docklight, not become a blank text page.
       await page.request.post(`${base}/test-remote-offline`);
@@ -131,7 +150,7 @@ const assert = require("node:assert/strict");
       assert.equal(errorResponse.status(), 409);
       await page.getByRole("heading", { name: "Request failed", exact: true }).waitFor();
       assert.equal(await page.locator(".topbar").isVisible(), true);
-      assert.equal(await page.locator('link[rel="stylesheet"][href$="/static/app.css"]').count(), 1);
+      assert.equal(await page.locator('link[rel="stylesheet"][href*="/static/app.css?v="]').count(), 1);
       assert((await page.getByRole("alert").textContent()).includes("remote: agent offline or unavailable"));
       await page.request.post(`${base}/test-remote-online`);
       await page.getByRole("link", { name: "Return to dashboard", exact: true }).click();
@@ -151,6 +170,12 @@ const assert = require("node:assert/strict");
         await skip.check();
         await confirmation.check();
         await submit.click();
+        await page.locator('[data-maintenance][data-running="true"]').waitFor();
+        assert(await skip.isChecked() && await skip.isDisabled(), "running maintenance did not freeze the submitted offline setting");
+        assert.deepEqual(await form.evaluate(f => {
+          const data = new FormData(f);
+          return [data.getAll("selected"), data.getAll("skip_offline")];
+        }), [["main", "remote"], ["yes"]], "locked fields lost their submitted values");
         await page.waitForFunction(() => document.querySelector("[data-maintenance]")?.textContent.includes("Selected agents and UIs verified. Skipped offline devices: remote."), null, { timeout: 90_000 });
         assert.equal(await page.locator("[data-maintenance] details").count(), 2);
         assert.equal(await page.locator("[data-maintenance-skipped]").count(), 1);
@@ -162,6 +187,8 @@ const assert = require("node:assert/strict");
         await confirmation.check();
         await submit.click();
         await page.waitForFunction(() => document.querySelector("[data-maintenance]")?.dataset.running === "true");
+        assert(await skip.isDisabled(), "running maintenance allowed offline policy edits");
+        assert(await confirmation.isDisabled(), "running maintenance allowed a new confirmation");
         await page.locator("[data-maintenance] details").first().evaluate(item => { item.open = true; });
         await page.locator("[data-maintenance] details > summary").first().focus();
         await page.evaluate(() => window.maintenanceFocusedSummary = document.activeElement);
@@ -173,19 +200,35 @@ const assert = require("node:assert/strict");
           await route.continue();
         };
         await page.route(completionURL, holdCompletion);
-        const completionRequest = page.waitForRequest(request => new URL(request.url()).pathname === new URL(`${base}/`).pathname && request.headers()["x-docklight-page"] === "1");
-        await page.waitForFunction(() => !window.maintenanceFocusedSummary.isConnected);
-        assert.equal(await page.locator("[data-maintenance] details > summary").first().evaluate(item => item === document.activeElement), true, "maintenance polling lost keyboard focus");
-        await completionRequest;
+        const logs = page.getByRole("region", { name: /^Maintenance output for/ });
+        assert.match(await page.locator("[data-maintenance] summary").first().innerText(), /^remote · agent · fleet\/worker · /);
+        assert(await page.getByRole("region", { name: "Maintenance output for remote · agent · fleet/worker", exact: true }).isVisible());
+        const readLog = async log => {
+          await page.keyboard.press("Tab");
+          assert(await log.evaluate(el => el === document.activeElement));
+          const end = await log.evaluate(el => el.scrollHeight - el.clientHeight);
+          assert(end > 0, "maintenance log must overflow for the scroll test");
+          await page.keyboard.press("End");
+          await page.waitForFunction(end => document.activeElement.scrollTop === end, end);
+          return end;
+        };
+        await page.waitForFunction(() => document.querySelector("[data-maintenance] pre").textContent.includes("helper output"));
+        assert(await page.evaluate(() => window.maintenanceFocusedSummary === document.activeElement), "poll replaced the focused disclosure");
+        const firstPosition = await readLog(logs.first());
+        await page.waitForFunction(() => document.querySelectorAll("[data-maintenance] pre")[1].textContent.includes("helper output"));
+        assert.deepEqual(await logs.first().evaluate(el => [el === document.activeElement, el.scrollTop]), [true, firstPosition], "poll interrupted log reading");
+        await page.waitForRequest(request => new URL(request.url()).pathname === new URL(`${base}/`).pathname && request.headers()["x-docklight-page"] === "1");
         // Reading can move while the completion refresh is still waiting on the network.
         await page.locator("[data-maintenance] details").nth(1).evaluate(item => { item.open = true; });
         await page.locator("[data-maintenance] details > summary").nth(1).focus();
-        await page.evaluate(() => window.maintenanceCompletionSummary = document.activeElement);
+        const secondPosition = await readLog(logs.nth(1));
+        await page.evaluate(() => window.maintenanceCompletionLog = document.activeElement);
         releaseCompletion();
-        await page.waitForFunction(() => !window.maintenanceCompletionSummary.isConnected);
+        await page.waitForFunction(() => !window.maintenanceCompletionLog.isConnected);
         await page.waitForFunction(() => !document.querySelector("#main").hasAttribute("data-navigating"));
         await page.unroute(completionURL, holdCompletion);
-        assert.equal(await page.locator("[data-maintenance] details > summary").nth(1).evaluate(item => item === document.activeElement), true, "maintenance completion lost keyboard focus");
+        assert.deepEqual(await logs.nth(1).evaluate(el => [el === document.activeElement, el.scrollTop]), [true, secondPosition], "maintenance completion interrupted log reading");
+        assert.equal(await logs.first().evaluate(el => el.scrollTop), firstPosition, "completion reset the other open log");
         assert.equal(await page.locator("[data-maintenance] details").first().evaluate(item => item.open), true, "maintenance completion collapsed an open log");
         assert.equal(await page.locator("[data-maintenance] details").nth(1).evaluate(item => item.open), true, "maintenance completion lost a disclosure opened during refresh");
         await page.waitForFunction(() => document.querySelector("[data-maintenance]")?.textContent.includes("All agents and UIs verified."), null, { timeout: 90_000 });

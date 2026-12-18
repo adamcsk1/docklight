@@ -6,7 +6,21 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 )
+
+// Version dashboard assets by content so an older active worker cannot serve
+// incompatible code to a new document while the next worker waits to activate.
+var assetVersion = sync.OnceValue(func() string {
+	hash := sha256.New()
+	assets, _ := webFS.ReadDir("static")
+	for _, asset := range assets {
+		content, _ := webFS.ReadFile("static/" + asset.Name())
+		_, _ = hash.Write([]byte(asset.Name()))
+		_, _ = hash.Write(content)
+	}
+	return fmt.Sprintf("%x", hash.Sum(nil))
+})
 
 func (app *App) pwaRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+app.withBase("/manifest.webmanifest"), func(w http.ResponseWriter, r *http.Request) {
@@ -21,16 +35,8 @@ func (app *App) pwaRoutes(mux *http.ServeMux) {
 			},
 		})
 	})
-	// Content-derived versions also work for local builds without a Git commit label.
-	hash := sha256.New()
-	assets, _ := webFS.ReadDir("static")
-	for _, asset := range assets {
-		content, _ := webFS.ReadFile("static/" + asset.Name())
-		_, _ = hash.Write([]byte(asset.Name()))
-		_, _ = hash.Write(content)
-	}
 	worker, _ := webFS.ReadFile("static/sw.js")
-	worker = []byte(strings.ReplaceAll(string(worker), "__ASSET_VERSION__", fmt.Sprintf("%x", hash.Sum(nil))))
+	worker = []byte(strings.ReplaceAll(string(worker), "__ASSET_VERSION__", assetVersion()))
 	mux.HandleFunc("GET "+app.withBase("/sw.js"), func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
 		_, _ = w.Write(worker)

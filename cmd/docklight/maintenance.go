@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
@@ -28,7 +29,7 @@ type maintenanceHost struct {
 }
 type maintenanceStep struct {
 	Host, Service, Role, Target, Job, Status, Before, After, Detail string
-	BeforeBuild, AfterBuild                                         string
+	ServiceName, BeforeBuild, AfterBuild                            string
 	Final                                                           bool
 	Started                                                         int64
 }
@@ -648,7 +649,7 @@ func (app *App) preflight(v masterView, previous *maintenanceRun) (*maintenanceR
 			if commit == "" {
 				commit = "unknown"
 			}
-			run.Steps = append(run.Steps, maintenanceStep{Host: h.ID, Service: t.Service, Role: t.Role, Target: t.ID, Status: "pending", Before: t.Image, BeforeBuild: commit, Final: final})
+			run.Steps = append(run.Steps, maintenanceStep{Host: h.ID, Service: t.Service, ServiceName: cmp.Or(t.ServiceName, t.Name), Role: t.Role, Target: t.ID, Status: "pending", Before: t.Image, BeforeBuild: commit, Final: final})
 		}
 		if agents != 1 || selfAgents != 1 {
 			blockers = append(blockers, fmt.Errorf("%s: exactly one identifiable agent required", h.ID))
@@ -691,6 +692,7 @@ func (app *App) preflight(v masterView, previous *maintenanceRun) (*maintenanceR
 					}
 					if old.Status == "success" || old.Job != "" && old.Status != "failed" {
 						run.Steps[i] = old
+						run.Steps[i].ServiceName = cmp.Or(current.ServiceName, old.ServiceName)
 						if old.Status == "success" {
 							run.Steps[i].After = current.Before
 							run.Steps[i].AfterBuild = current.BeforeBuild

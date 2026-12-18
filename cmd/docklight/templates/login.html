@@ -6,9 +6,10 @@
     <p class="eyebrow">docker host management</p>
     <h1>Docklight</h1>
     <p class="metric-line">Sign in to manage your Docker hosts.</p>
-    {{if .Error}}<p class="alert alert-danger" role="alert">{{.Error}}</p>{{end}}
+    {{if .SessionExpired}}<p id="session-notice" class="alert" role="status">Your session has ended. Sign in again to check the current host state.</p>{{end}}
+    {{if .Error}}<p id="login-error" class="alert alert-danger" role="alert">{{.Error}}</p>{{end}}
     <form class="form" method="post" action="{{.Base}}/login">
-      <label><span>Admin password</span><input name="password" type="password" autocomplete="current-password" required></label>
+      <label><span>Admin password</span><input name="password" type="password" autocomplete="current-password" required {{if .PasswordInvalid}}aria-invalid="true" autofocus{{end}} {{if .Error}}aria-describedby="login-error"{{else if .SessionExpired}}aria-describedby="session-notice"{{end}}></label>
       <button class="button button-primary" type="submit">Login</button>
     </form>
   </main>

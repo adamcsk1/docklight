@@ -184,6 +184,7 @@ func (e *Engine) updateTargets(ctx context.Context) (string, []UpdateTarget, err
 				Service string
 			}{t, c.Config.Labels[ServiceLabel]})
 			r.Service = fmt.Sprintf("%x", sha256.Sum256(identity))
+			r.ServiceName = t.Project + "/" + c.Config.Labels[ServiceLabel]
 			key, _ := json.Marshal(t)
 			config, ok := configs[string(key)]
 			if !ok {

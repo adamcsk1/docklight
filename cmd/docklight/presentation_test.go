@@ -22,6 +22,8 @@ func presentationApp(t *testing.T, uniqueJobs ...bool) (*App, chan management.Ac
 			{ID: "running-id", Name: "web-running", Image: "registry.example/web:latest", State: "running", Project: "web", Service: "web", ComposeAvailable: true, BuildError: "Compose config unavailable; check mounted files, .env and required variables on the agent"},
 			{ID: "stopped-id", Name: "web-stopped", Image: "local-worker:latest", State: "exited", Project: "web", Service: "worker", ComposeAvailable: true, Buildable: true},
 			{ID: "agent-id", Name: "docklight-agent", Image: "ghcr.io/adamcsk1/docklight-agent:latest", State: "running", Project: "docklight", Service: "agent", Protected: true, ComposeAvailable: true},
+			{ID: "ui-1", Name: "docklight-ui-1", Image: "docklight:latest", State: "running", Project: "docklight", Service: "ui", Protected: true, ComposeAvailable: true},
+			{ID: "ui-2", Name: "docklight-ui-2", Image: "docklight:latest", State: "running", Project: "docklight", Service: "ui", Protected: true, ComposeAvailable: true},
 			{ID: "standalone-id", Name: "standalone", Image: strings.Repeat("very-long-image-name-", 12), State: "exited"},
 		},
 		Resources: []management.Resource{
@@ -51,12 +53,14 @@ func presentationApp(t *testing.T, uniqueJobs ...bool) (*App, chan management.Ac
 					http.Error(w, "agent reconnecting", 502)
 					return
 				}
+				// Remove the standalone group one refresh before replacing a UI replica.
+				snapshot.Containers = append([]management.Container(nil), inv.Containers[:5]...)
 				if n >= 3 {
 					snapshot.Commit = strings.Repeat("c", 40)
-					snapshot.Containers = append([]management.Container(nil), inv.Containers[:3]...)
 					snapshot.Containers[0].State = "exited"
 					snapshot.Containers[1].Name = "web-updated"
 					snapshot.Containers[1].ID = "updated-id"
+					snapshot.Containers[4].ID = "replacement-ui-2"
 					snapshot.Resources = append([]management.Resource(nil), inv.Resources[:3]...)
 				}
 			}
@@ -143,7 +147,7 @@ func TestRestoredPresentationAndEmbeddedAssets(t *testing.T) {
 			t.Fatalf("dashboard: %d %s", w.Code, w.Body.String())
 		}
 		body := w.Body.String()
-		for _, part := range []string{`class="topbar"`, `class="brand"`, `class="page"`, `class="resource-table"`, `class="button button-primary"`, `class="badge badge-running"`, `class="badge badge-exited"`, `value="pi" selected`, `href="` + a.withBase("/static/app.css") + `"`, `name="csrf_token" value="` + a.csrfToken(cookie.Value) + `"`, `name="host" value="pi"`} {
+		for _, part := range []string{`class="topbar"`, `class="brand"`, `class="page"`, `class="resource-table"`, `class="button button-primary"`, `class="badge badge-running"`, `class="badge badge-exited"`, `value="pi" selected`, `href="` + a.withBase("/static/app.css?v=") + assetVersion() + `"`, `name="csrf_token" value="` + a.csrfToken(cookie.Value) + `"`, `name="host" value="pi"`} {
 			if !strings.Contains(body, part) {
 				t.Fatalf("missing restored presentation: %s", part)
 			}
@@ -166,7 +170,7 @@ func TestRestoredPresentationAndEmbeddedAssets(t *testing.T) {
 		if strings.Contains(body, `class="stack-group" open`) || strings.Count(body, `class="stack-group"`) != 3 {
 			t.Fatal("stack groups must all start collapsed")
 		}
-		if strings.Count(body, "<script") != 2 || !strings.Contains(body, `<script src="`+a.withBase("/static/app.js")+`" defer></script>`) || !strings.Contains(body, `<script src="`+a.withBase("/static/pwa.js")+`" defer></script>`) {
+		if strings.Count(body, "<script") != 2 || !strings.Contains(body, `<script src="`+a.withBase("/static/app.js?v=")+assetVersion()+`" defer></script>`) || !strings.Contains(body, `<script src="`+a.withBase("/static/pwa.js")+`" defer></script>`) {
 			t.Fatal("dashboard must load the external UI and PWA scripts")
 		}
 		if !strings.Contains(body, `data-host="pi" data-project="web"`) {

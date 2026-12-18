@@ -21,7 +21,7 @@ const assert = require("node:assert/strict");
         await page.locator('details[data-project="web"] > summary').click();
         const actionRequest = page.waitForRequest(request => request.url() === `${base}/action` && request.method() === "POST");
         const actionNavigation = page.waitForURL(url => url.searchParams.get("job") === "presentation-job" || url.searchParams.get("notice") === "maintenance-busy");
-        const actionClick = page.getByRole("form", { name: "Actions for web-stopped", exact: true }).getByRole("button", { name: "Start", exact: true }).click();
+        const actionClick = page.getByRole("form", { name: "Actions for web-stopped", exact: true }).getByRole("button", { name: "Start web-stopped", exact: true }).click();
         await actionRequest;
         await page.request.post(`${base}/test-action-entered`);
         await actionNavigation;

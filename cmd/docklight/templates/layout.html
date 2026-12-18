@@ -3,15 +3,18 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{{if .Title}}{{.Title}} · {{end}}Docklight</title>
   <link rel="icon" href="{{.Base}}/static/logo.ico" type="image/x-icon">
-  <link rel="stylesheet" href="{{.Base}}/static/app.css">
+  <link rel="stylesheet" href="{{.Base}}/static/app.css?v={{assetVersion}}">
   <link rel="manifest" href="{{.Base}}/manifest.webmanifest">
   <link rel="apple-touch-icon" href="{{.Base}}/static/icon-192.png">
   <meta name="theme-color" content="#08090b">
   {{if not .NoScript}}<script src="{{.Base}}/static/pwa.js" defer></script>{{end}}
-  {{if and .HostID (not .NoScript)}}<script src="{{.Base}}/static/app.js" defer></script>{{end}}
+  {{if and .HostID (not .NoScript)}}<script src="{{.Base}}/static/app.js?v={{assetVersion}}" defer></script>{{end}}
 {{end}}
 
 {{define "csrf"}}<input type="hidden" name="csrf_token" value="{{.CSRF}}">{{end}}
+{{/* Chrome can skip disabled submitters. A dialog submission outside a dialog sends nothing.
+     Point older scripts that ignore formmethod at a GET-only route. */}}
+{{define "mutation_fields"}}<input type="submit" hidden formmethod="dialog" formnovalidate formaction="{{.Base}}/">{{template "csrf" .}}{{end}}
 {{define "request_id"}}<input type="hidden" name="request_id" value="{{newRequestID}}">{{end}}
 
 {{define "layout_start"}}
@@ -32,7 +35,7 @@
       <button class="button button-ghost" type="submit">Logout</button>
     </form>
   </header>
-  <main class="page" id="main" data-dashboard {{if .Loading}}data-loading{{end}}>
+  <main class="page" id="main" data-dashboard {{if .Loading}}data-loading{{end}} {{if or .Blocked .Error}}data-dashboard-error{{end}}>
     <section class="page-head">
       <div><p class="eyebrow">docker host management</p><h1 tabindex="-1">{{.Title}}</h1><p class="metric-line">{{if eq .View "maintenance"}}Fleet maintenance{{else if or .Loading .Deferred}}Loading host inventory…{{else}}{{len .Inventory.Containers}} containers · {{len .Inventory.Resources}} resources{{end}}</p></div>
       <form class="host-form" method="get" action="{{.Base}}/">
@@ -42,13 +45,21 @@
         <label for="host" {{if eq .View "maintenance"}}hidden{{end}}>Docker host</label>
         {{if .View}}<input type="hidden" name="view" value="{{.View}}">{{end}}
         <div class="host-controls" {{if eq .View "maintenance"}}hidden{{end}}>
-          <select id="host" name="host">{{range .Hosts}}<option value="{{.ID}}" {{if eq $.HostID .ID}}selected{{end}}>{{.Name}}</option>{{end}}</select>
+          <select id="host" name="host" {{if ne .View "maintenance"}}aria-describedby="host-hint"{{end}}>{{range .Hosts}}<option value="{{.ID}}" {{if eq $.HostID .ID}}selected{{end}}>{{.Name}}</option>{{end}}</select>
           <button class="button button-primary" type="submit">Reconnect</button>
         </div>
-        <p class="form-hint build-info">Agent: <span class="build-commit" data-build-component="agent" tabindex="0" title="{{.AgentCommit}}" aria-label="Agent build commit {{.AgentCommit}}">{{shortCommit .AgentCommit}}</span> · UI: <span class="build-commit" data-build-component="ui" tabindex="0" title="{{.UICommit}}" aria-label="UI build commit {{.UICommit}}">{{shortCommit .UICommit}}</span></p>
+        {{if ne .View "maintenance"}}<p class="form-hint" id="host-hint">Changing hosts connects immediately and clears confirmations. Without JavaScript, choose Reconnect.</p>{{end}}
+        <details class="build-info form-hint">
+          <summary>Builds · Agent: <span data-build-component="agent">{{shortCommit .AgentCommit}}</span> · UI: <span data-build-component="ui">{{shortCommit .UICommit}}</span></summary>
+          {{if .LegacyBuilds}}<a href="" target="_self">Reload to view full build commits</a>{{else}}
+          <div>Agent build commit: <code data-full-commit="agent">{{.AgentCommit}}</code></div>
+          <div>UI build commit: <code data-full-commit="ui">{{.UICommit}}</code></div>
+          {{end}}
+        </details>
       </form>
     </section>
-    <p class="form-hint" role="status" data-ui-status hidden></p>
+    <p class="form-hint" role="status" data-submission-status></p>
+    <p class="form-hint" role="status" data-ui-status></p>
     {{if .Error}}<section class="alert alert-danger" role="alert">{{.Error}}</section>{{end}}
 {{end}}
 

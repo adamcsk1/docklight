@@ -1,6 +1,6 @@
 const prefix = "docklight:" + self.registration.scope + ":";
 const cacheName = prefix + "__ASSET_VERSION__";
-const assets = ["app.css", "app.js", "pwa.js", "logo.ico", "icon-192.png", "icon-512.png", "offline.html"]
+const assets = ["app.css?v=__ASSET_VERSION__", "app.js?v=__ASSET_VERSION__", "pwa.js", "logo.ico", "icon-192.png", "icon-512.png", "offline.html"]
   .map(name => new URL("static/" + name, self.registration.scope).href);
 const offlineURL = new URL("static/offline.html", self.registration.scope).href;
 

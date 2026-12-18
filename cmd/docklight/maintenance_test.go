@@ -130,7 +130,7 @@ func (f *maintenanceAgent) serve(w http.ResponseWriter, r *http.Request) {
 		if f.jobStatus != "" {
 			status = f.jobStatus
 		}
-		job := management.Job{ID: id, Action: action, Status: status, Output: "helper output <script>not executable</script>"}
+		job := management.Job{ID: id, Action: action, Status: status, Output: strings.Repeat("helper output\n", 60) + "<script>not executable</script>"}
 		f.jobs[id] = job
 		for i := range f.info.Targets {
 			target := &f.info.Targets[i]
@@ -541,7 +541,10 @@ func TestMaintenanceSectionPlacementAndNavigation(t *testing.T) {
 }
 
 func TestMaintenanceStatusScopeAndEscaping(t *testing.T) {
-	a, _, _ := maintenanceApp(t)
+	a, agents, _ := maintenanceApp(t)
+	service := strings.Repeat("a", 64)
+	agents[1].info.Targets[0].Service = service
+	agents[1].info.Targets[0].ServiceName = "fleet/worker"
 	cookie := session(t, a)
 	for _, host := range []string{"main", "remote"} {
 		r := httptest.NewRequest("GET", "https://docklight.local/docklight/maintenance?host="+host, nil)
@@ -561,6 +564,7 @@ func TestMaintenanceStatusScopeAndEscaping(t *testing.T) {
 	}
 	run := prepareMaintenance(t, a)
 	run.Steps[0].Detail = "<script>unsafe</script>"
+	run.Steps[3].ServiceName = "" // Saved before service labels were available.
 	a.saveRun(run)
 	r := httptest.NewRequest("GET", "https://docklight.local/docklight/maintenance?host=main", nil)
 	r.AddCookie(cookie)
@@ -568,6 +572,15 @@ func TestMaintenanceStatusScopeAndEscaping(t *testing.T) {
 	a.routes().ServeHTTP(w, r)
 	if strings.Contains(w.Body.String(), "<script>") || !strings.Contains(w.Body.String(), "&lt;script&gt;") {
 		t.Fatal("unescaped maintenance output")
+	}
+	body := w.Body.String()
+	if strings.Count(body, service) != 1 || !strings.Contains(body, `data-service="`+service+`"`) ||
+		!strings.Contains(body, `<summary>remote · agent · fleet/worker · pending`) ||
+		!strings.Contains(body, `aria-label="Maintenance output for remote · agent · fleet/worker"`) {
+		t.Fatal("maintenance must keep the service identity separate from its readable name")
+	}
+	if !strings.Contains(body, `<summary>main · agent · agent · pending`) || !strings.Contains(body, `<summary>main · ui · container coordinating · pending`) {
+		t.Fatal("older agents and saved runs need readable fallback labels")
 	}
 	w = httptest.NewRecorder()
 	a.routes().ServeHTTP(w, formRequest(a, cookie, "/action", url.Values{"host": {"main"}, "kind": {"container"}, "id": {"x"}, "operation": {"stop"}}))
@@ -690,6 +703,8 @@ func TestBrowserMaintenance(t *testing.T) {
 			a, agents, _ := maintenanceApp(t)
 			a.cfg.BaseURL = base
 			agents[0].info.Commit = "0123456789abcdef"
+			agents[1].info.Targets[0].Service = strings.Repeat("a", 64)
+			agents[1].info.Targets[0].ServiceName = "fleet/worker"
 			transport := a.cfg.Hosts[1].client.Transport
 			var remoteOffline atomic.Bool
 			a.cfg.Hosts[1].client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {

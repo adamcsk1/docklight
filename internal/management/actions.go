@@ -23,7 +23,12 @@ func ValidateAction(a Action) error {
 	switch a.Kind {
 	case "container":
 		switch a.Operation {
-		case "start", "stop", "delete", "recreate", "upgrade", "build", "update":
+		case "start", "stop", "delete", "update":
+		case "recreate", "upgrade", "build":
+			// Compose always redeploys every replica of a selected service.
+			if a.Scope == "" {
+				return errors.New("Compose recreation requires service or stack scope")
+			}
 		default:
 			return errors.New("unknown operation")
 		}
@@ -101,10 +106,6 @@ func (e *Engine) Execute(ctx context.Context, a Action, out io.Writer) error {
 		}
 		return e.Run(ctx, "", out, args...)
 	case "recreate", "upgrade", "build":
-		// Compose recreation always affects every replica of the selected service.
-		if a.Scope == "" {
-			return errors.New("Compose recreation requires service or stack scope")
-		}
 		t, err := e.composeTarget(*target)
 		if err != nil {
 			return err

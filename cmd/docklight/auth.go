@@ -14,11 +14,12 @@ import (
 )
 
 func (app *App) loginPage(w http.ResponseWriter, r *http.Request) {
-	if cookie, err := r.Cookie("docklight_session"); err == nil && app.validSession(cookie.Value) {
+	cookie, err := r.Cookie("docklight_session")
+	if err == nil && app.validSession(cookie.Value) {
 		http.Redirect(w, r, app.withBase("/"), http.StatusFound)
 		return
 	}
-	app.render(w, r, "login.html", PageData{Title: "Login"})
+	app.render(w, r, "login.html", PageData{Title: "Login", SessionExpired: err == nil || r.URL.Query().Get("expired") == "1"})
 }
 
 func (app *App) login(w http.ResponseWriter, r *http.Request) {
@@ -34,7 +35,7 @@ func (app *App) login(w http.ResponseWriter, r *http.Request) {
 	}
 	if !valid {
 		log.Printf("failed admin login from %q", remote)
-		app.render(w, r, "login.html", PageData{Title: "Login", Error: "Invalid password"})
+		app.render(w, r, "login.html", PageData{Title: "Login", Error: "Invalid password", PasswordInvalid: true})
 		return
 	}
 	token, expires := app.createSession()
