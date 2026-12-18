@@ -107,6 +107,10 @@ func (s *SSHConfig) dialer(agent *url.URL) (func(context.Context, string, string
 		channel, err := client.DialContext(ctx, "tcp", target)
 		if err != nil {
 			client.Close()
+			var rejection *ssh.OpenChannelError
+			if errors.As(err, &rejection) && rejection.Reason == ssh.Prohibited {
+				return nil, fmt.Errorf("%w: forwarding prohibited", errSSHVerification)
+			}
 			return nil, fmt.Errorf("SSH agent forwarding failed: %w", err)
 		}
 		if !stop() || ctx.Err() != nil {

@@ -155,14 +155,18 @@ func TestSSHPasswordConfigurationFailsClosed(t *testing.T) {
 }
 
 func TestSSHVerificationCannotBeSkippedAsOffline(t *testing.T) {
-	for _, scenario := range []string{"unknown-host", "changed-host", "wrong-key", "wrong-password", "tcp-offline"} {
+	for _, scenario := range []string{"unknown-host", "changed-host", "wrong-key", "wrong-password", "denied-target", "tcp-offline"} {
 		t.Run(scenario, func(t *testing.T) {
 			a, _, _ := imageIsolationApp(t)
 			mode := ""
 			if scenario == "wrong-password" {
 				mode = "password"
 			}
-			f := newSSHFixture(t, strings.TrimPrefix(a.cfg.Hosts[1].URL, "http://"), mode)
+			target := strings.TrimPrefix(a.cfg.Hosts[1].URL, "http://")
+			if scenario == "denied-target" {
+				target = "127.0.0.1:1"
+			}
+			f := newSSHFixture(t, target, mode)
 			switch scenario {
 			case "unknown-host":
 				if err := os.WriteFile(f.config.KnownHostsFile, nil, 0600); err != nil {

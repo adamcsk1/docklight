@@ -218,7 +218,7 @@ func (e maintenanceHTTPError) Error() string {
 var (
 	errMaintenanceUnavailable = errors.New("agent offline or unavailable")
 	errMaintenanceTLS         = errors.New("agent TLS verification failed")
-	errMaintenanceSSH         = errors.New("agent SSH handshake, authentication or host-key verification failed")
+	errMaintenanceSSH         = errors.New("agent SSH handshake, authentication, host-key verification or forwarding policy failed")
 )
 
 func (h *Host) maintenanceCall(ctx context.Context, method, path string, body, result any, headers map[string]string) error {
