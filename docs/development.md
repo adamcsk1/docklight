@@ -25,7 +25,7 @@ SMTP `insecure_skip_verify` is a YAML-only opt-in, disabled by default. Tests co
 
 Symlink regressions cover Compose files, project directories and custom environment files, including chained escapes and valid links within the root. Linux tests fail rather than skip if symlinks are unavailable. On Windows, enable Developer Mode with administrator approval, or run the tests locally in a Linux container. Set `DOCKLIGHT_REQUIRE_SYMLINKS=1` to prohibit skips; CI enforces this explicitly.
 
-Use a fully patched supported Go toolchain for local builds. The module and Dockerfile require Go 1.27.4; CI tracks the latest Go 1.27 patch release. With the default `GOTOOLCHAIN=auto`, Go downloads the required toolchain when necessary. Update the Dockerfile pin alongside the module minimum to avoid stale cached minor-version tags. A newer minor version with an old patch level can still contain known security flaws. CI also checks reachable Go vulnerabilities before publishing. This does not replace scanning runtime OS/Docker CLI dependencies or testing deployment security.
+Use a fully patched supported Go toolchain for local builds. The module and Dockerfile require Go 1.27.5; CI tracks the latest Go 1.27 patch release. With the default `GOTOOLCHAIN=auto`, Go downloads the required toolchain when necessary. Update the Dockerfile pin alongside the module minimum to avoid stale cached minor-version tags. A newer minor version with an old patch level can still contain known security flaws. CI also checks reachable Go vulnerabilities before publishing. This does not replace scanning runtime OS/Docker CLI dependencies or testing deployment security.
 
 ## Browser presentation checks
 
