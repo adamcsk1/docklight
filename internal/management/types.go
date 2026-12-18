@@ -68,6 +68,7 @@ type MaintenanceState struct {
 
 type UpdateTarget struct {
 	ID, Service, Role, Name, Image, Commit, State, Health, Error string
+	ServiceName                                                  string // Display only; Service identifies the Compose configuration and service.
 	Self                                                         bool
 }
 

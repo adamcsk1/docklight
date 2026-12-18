@@ -40,8 +40,10 @@ type resourceSection struct {
 }
 type PageData struct {
 	Title, Error, CSRF, Base, HostID string
+	PasswordInvalid, SessionExpired  bool
 	View                             string
 	UICommit, AgentCommit            string
+	LegacyBuilds                     bool
 	Hosts                            []hostView
 	Inventory                        management.Inventory
 	ContainerGroups                  []containerGroup
@@ -112,7 +114,7 @@ func (app *App) withBase(path string) string {
 }
 func (app *App) loadTemplates() error {
 	var err error
-	app.templates, err = template.New("").Funcs(template.FuncMap{"shortCommit": shortCommit, "newRequestID": uuid.NewString}).ParseFS(webFS, "templates/*.html")
+	app.templates, err = template.New("").Funcs(template.FuncMap{"assetVersion": assetVersion, "shortCommit": shortCommit, "newRequestID": uuid.NewString}).ParseFS(webFS, "templates/*.html")
 	return err
 }
 
@@ -330,6 +332,8 @@ func (app *App) dashboard(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	d := PageData{Title: "Containers", HostID: h.ID, View: view, HideOutput: r.URL.Query().Get("output") == "hidden"}
+	// Tabs open across an upgrade may still run a script that updates only the short hashes.
+	d.LegacyBuilds = r.Header.Get("X-Docklight-Page") == "1" && r.Header.Get("X-Docklight-Build-Details") != "1"
 	if view == "cleanup" {
 		d.Title = "Cleanup"
 	} else if view == "maintenance" {
@@ -570,6 +574,8 @@ func (app *App) action(w http.ResponseWriter, r *http.Request) {
 	if err = h.request(r, "POST", "/v1/jobs", a, &j); err != nil {
 		var rejection *agentRejection
 		if errors.As(err, &rejection) {
+			// A gateway error alone cannot distinguish rejection from a lost acceptance.
+			w.Header().Set("X-Docklight-Outcome", "rejected")
 			http.Error(w, rejection.Error(), http.StatusBadGateway)
 			return
 		}

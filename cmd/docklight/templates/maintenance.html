@@ -1,13 +1,22 @@
 {{define "maintenance"}}{{if and .Master (not .Blocked)}}
-<section class="panel" id="maintenance" aria-labelledby="maintenance-title" data-maintenance data-maintenance-url="{{.Base}}/maintenance?host={{.HostID}}" data-agent-commit="{{.AgentCommit}}" data-running="{{with .Maintenance}}{{eq .Status "running"}}{{else}}false{{end}}">
+<section class="panel" id="maintenance" aria-labelledby="maintenance-title" data-maintenance data-maintenance-url="{{.Base}}/maintenance?host={{.HostID}}" data-agent-commit="{{.AgentCommit}}" data-running="{{with .Maintenance}}{{eq .Status "running"}}{{else}}false{{end}}" {{with .Maintenance}}data-run="{{.ID}}" data-run-status="{{.Status}}"{{end}}>
   <h2 id="maintenance-title">Maintenance</h2>
-  <div data-maintenance-verification>{{if .MaintenanceChecked}}<p class="form-hint">Last checked: <time datetime="{{.MaintenanceChecked}}">{{.MaintenanceChecked}}</time>{{if .MaintenanceStale}} · Status stale; reconnecting{{end}}</p>{{else}}<p class="form-hint">Checking host status in background. Browsing remains available.</p>{{end}}{{if .MaintenanceError}}<p class="alert alert-danger" role="alert">{{.MaintenanceError}}</p>{{end}}</div>
+  <p class="form-hint" data-maintenance-verification>{{if .MaintenanceChecked}}Last checked: <time datetime="{{.MaintenanceChecked}}">{{.MaintenanceChecked}}</time>{{if .MaintenanceStale}} · Status stale; reconnecting{{end}}{{else}}Checking host status in background. Browsing remains available.{{end}}</p>
+  <div data-maintenance-error>{{if .MaintenanceError}}<p class="alert alert-danger" role="alert">{{.MaintenanceError}}</p>{{end}}</div>
   <p class="form-hint">Update selected hosts: remote agents, then the main agent, then other UIs, and this UI last. The master must remain reachable even when deselected. Services briefly disconnect. Failed or uncertain agents block UI updates.</p>
   {{with .Maintenance}}<p role="status">{{.Status}} · {{.Message}}</p>
   {{range .Skipped}}<p class="form-hint" data-maintenance-skipped><span class="badge badge-partial">skipped — offline</span> {{.}} · no updates submitted</p>{{end}}
-  {{range .Steps}}<details><summary>{{.Host}} · {{.Role}} · {{.Status}}</summary><p class="resource-break">Before: {{.Before}} ({{.BeforeBuild}}) · After: {{.After}} ({{.AfterBuild}})</p><pre class="operation-output">{{.Detail}}</pre></details>{{end}}{{end}}
+  {{range .Steps}}
+  {{$name := or .ServiceName (printf "container %.12s" .Target)}}
+  <details data-host="{{.Host}}" data-service="{{.Service}}">
+    <summary>{{.Host}} · {{.Role}} · {{$name}} · {{.Status}}</summary>
+    <p class="resource-break">Before: {{.Before}} ({{.BeforeBuild}}) · After: {{.After}} ({{.AfterBuild}})</p>
+    <pre class="operation-output" role="region" tabindex="0" aria-label="Maintenance output for {{.Host}} · {{.Role}} · {{$name}}">{{.Detail}}</pre>
+  </details>
+  {{end}}{{end}}
   <form class="cleanup-actions" method="post" action="{{.Base}}/maintenance" aria-label="Update all agents and UIs">
-    {{template "csrf" .}}<input type="hidden" name="host" value="{{.HostID}}">
+    {{template "mutation_fields" .}}<input type="hidden" name="host" value="{{.HostID}}">
+    {{with .Maintenance}}{{if ne .Status "success"}}<p class="form-hint">Hosts and offline settings are locked for this run and its recovery.</p>{{end}}{{end}}
     <fieldset><legend>Selected hosts</legend>
     {{range .MaintenanceHosts}}<div class="maintenance-host">
       <label class="switch-label"><input type="checkbox" name="selected" value="{{.ID}}" aria-describedby="maintenance-host-{{.ID}}" {{if .Checked}}checked{{end}} {{if .Frozen}}disabled{{end}}><span>{{.Name}} ({{.ID}})</span></label>
@@ -18,8 +27,9 @@
     {{if .ImageChecksEnabled}}<p class="form-hint">Check selected hosts for image updates without pulling images or restarting containers. Existing notification acknowledgements are preserved. Unavailable or unverified hosts are skipped; the master must remain verified and ownership conflicts block checks.</p>
     <button class="button button-ghost" type="submit" formaction="{{.Base}}/image-updates/check" formnovalidate {{if or (eq .ImageCheck.Status "queued") (eq .ImageCheck.Status "checking")}}disabled{{end}} {{with .Maintenance}}{{if eq .Status "running"}}disabled{{end}}{{end}}>Check image updates now</button>{{else}}<p class="form-hint">Image update checks are off. Enable IMAGE_UPDATES_ENABLED on the coordinating UI.</p>{{end}}
     <div data-image-check-status role="status" aria-live="polite" aria-atomic="true">{{with .ImageCheck}}{{if .Status}}<p>{{.Status}} · {{.Message}}</p>{{range .Hosts}}<p>{{.Name}} · {{if .Detail}}{{.Detail}}{{else}}{{.Current}} current · {{.Available}} updates available · {{.Unknown}} unknown · {{.Untracked}} untracked{{end}}</p>{{end}}{{end}}{{end}}</div>
-    <label class="switch-label"><input type="checkbox" name="skip_offline" value="yes" {{with .Maintenance}}{{if and .SkipOffline (ne .Status "success")}}checked{{end}}{{end}}><span>Skip offline devices</span></label>
-    <label class="switch-label"><input type="checkbox" name="confirmed" value="yes" required><span>I confirm updating all agents and UIs on selected hosts, with possible downtime and no automatic rollback</span></label>
+    <label class="switch-label"><input type="checkbox" name="skip_offline" value="yes" {{with .Maintenance}}{{if ne .Status "success"}}disabled {{if .SkipOffline}}checked{{end}}{{end}}{{end}}><span>Skip offline devices</span></label>
+    {{with .Maintenance}}{{if and .SkipOffline (ne .Status "success")}}<input type="hidden" name="skip_offline" value="yes">{{end}}{{end}}
+    <label class="switch-label"><input type="checkbox" name="confirmed" value="yes" required {{with .Maintenance}}{{if eq .Status "running"}}disabled{{end}}{{end}}><span>I confirm updating all agents and UIs on selected hosts, with possible downtime and no automatic rollback</span></label>
     <button class="button button-danger" type="submit" {{if .Blocked}}disabled{{end}} {{with .Maintenance}}{{if eq .Status "running"}}disabled{{end}}{{end}}>{{with .Maintenance}}{{if eq .Status "attention"}}Retry / reconcile maintenance{{else}}Update all agents and UIs{{end}}{{else}}Update all agents and UIs{{end}}</button>
   </form>
 </section>

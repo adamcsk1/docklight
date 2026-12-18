@@ -9,6 +9,136 @@ const path = require("node:path");
   assert(base, "UI fixture URL required");
   const browser = await chromium.launch({ headless: true, channel: process.env.PLAYWRIGHT_BROWSER_CHANNEL || undefined });
   try {
+    for (const javaScriptEnabled of [true, false]) {
+      const page = await browser.newPage({ javaScriptEnabled, viewport: { width: 320, height: 256 } });
+      await page.goto(`${base}/login`);
+      const password = page.getByLabel("Admin password");
+      await password.fill("wrong");
+      await password.press("Enter");
+      await page.getByRole("alert").waitFor();
+      await page.locator('input[aria-invalid="true"][aria-describedby="login-error"]:focus').waitFor();
+      await password.fill("pw");
+      await password.press("Enter");
+      await page.waitForURL(`${base}/`);
+      const posts = [];
+      let release;
+      const gate = new Promise(resolve => { release = resolve; });
+      await page.route(`${base}/action`, async route => {
+        const body = new URLSearchParams(route.request().postData());
+        posts.push([body.get("operation"), body.get("scope"), body.get("confirmed")]);
+        await gate;
+        const location = `${base}/?host=pi&job=explicit-delete`;
+        if (javaScriptEnabled) await route.fulfill({ json: { location } });
+        else await route.fulfill({ status: 303, headers: { location } });
+      });
+      const enterOnCheckbox = async field => {
+        await field.press("Enter");
+        await field.press("Space");
+        assert(await field.isChecked(), "Space did not check confirmation");
+        await field.press("Enter");
+        assert.deepEqual(posts, [], "Enter on a checkbox sent a management request");
+        await field.press("Space");
+      };
+      await page.goto(`${base}/?host=pi&view=cleanup&full=1`);
+      assert.equal(await page.locator("#images .resource-id:visible").count(), 2);
+      for (const field of await page.locator("#volumes [type=checkbox]").all()) await enterOnCheckbox(field);
+      await page.goto(`${base}/?host=pi&job=previous&output=hidden&full=1`);
+      for (const summary of await page.locator(".stack-summary, .secondary-actions > summary").all()) await summary.press("Enter");
+      await enterOnCheckbox(page.getByLabel("Confirm management update for docklight-agent"));
+      await enterOnCheckbox(page.getByLabel("Confirm deletion for standalone"));
+      const form = page.getByRole("form", { name: "Actions for web-stopped" });
+      const scope = form.getByLabel("Target for web-stopped");
+      const confirm = form.getByLabel("Confirm deletion for web-stopped");
+      // Cached stylesheets from before scope filtering show all three descriptions.
+      const legend = await form.evaluate(form => {
+        const sheet = document.styleSheets[0];
+        sheet.disabled = true;
+        const text = form.querySelector(".scope-summary").innerText;
+        sheet.disabled = false;
+        return text;
+      });
+      assert(legend.includes("Service: all replicas of worker in stack web."));
+      assert(legend.includes("Whole stack: Start, Stop, Recreate and Delete stopped apply to all existing services in web."));
+      assert(legend.includes("Build targets only services with a build definition. Upgrade targets only services without one."));
+      assert(legend.includes("This container: start, stop or delete web-stopped only."));
+      for (const value of ["service", "", "stack"]) {
+        await scope.selectOption(value);
+        assert(await form.locator(`[data-scope="${value}"]`).isVisible());
+        assert.equal(await form.locator("[data-scope]:visible").count(), 1);
+        for (const action of ["build", "recreate", "upgrade"]) {
+          const button = form.locator(`button[value="${action}"]`);
+          const available = value === "stack" || (value === "service" && action !== "upgrade");
+          assert.equal(await button.isVisible(), available, `${action} visibility for ${value || "one container"}`);
+          if (javaScriptEnabled) assert.equal(await button.isEnabled(), available, `${action} enabled for ${value || "one container"}`);
+        }
+        await enterOnCheckbox(confirm);
+      }
+      assert(await form.getByRole("button", { name: "Upgrade registry services in stack web", exact: true }).isVisible(),
+        "stack upgrade named the buildable service it excludes");
+      const remove = form.getByRole("button", { name: "Delete stopped: web-stopped" });
+      await remove.press("Enter");
+      assert(await confirm.evaluate(el => el === document.activeElement && el.validity.valueMissing));
+      if (javaScriptEnabled) {
+        assert(await confirm.evaluate(el => el.getAttribute("aria-describedby").includes("field-error")));
+        const error = await form.locator("#field-error").boundingBox();
+        assert(error.y >= 0 && error.y + error.height <= 256, "confirmation error outside viewport");
+        await confirm.check();
+        await scope.selectOption("service");
+        assert(!(await confirm.isChecked()), "scope change retained consent");
+        await scope.selectOption("stack");
+      }
+      await confirm.press("Space");
+      assert.deepEqual(posts, []);
+      const pending = page.waitForRequest(`${base}/action`);
+      if (!javaScriptEnabled) release();
+      await remove.press("Enter");
+      await pending;
+      if (javaScriptEnabled) {
+        assert(await remove.evaluate(b => b === document.activeElement && getComputedStyle(b).opacity === "1" && getComputedStyle(b).outlineStyle !== "none"), "pending action hid keyboard focus");
+        assert(await scope.isDisabled() && await confirm.isDisabled(), "pending deletion allowed target or consent edits");
+        assert.equal(await scope.inputValue(), "stack");
+        assert.match(await page.locator("[data-submission-status]").textContent(), /Waiting for agent acceptance/);
+        await page.keyboard.press("Tab");
+        const moved = await page.evaluateHandle(() => document.activeElement);
+        release();
+        const result = page.getByRole("link", { name: "View accepted operation and refresh controls" });
+        await result.waitFor();
+        assert(await moved.evaluate(el => el !== document.body && el === document.activeElement), "late acceptance stole focus");
+        await result.focus();
+        const previous = await page.locator("[data-inventory]").elementHandle();
+        await page.waitForFunction(node => !node.isConnected, previous);
+        assert.match(await page.locator("[data-operation-message]").textContent(), /Inventory refreshed/);
+        assert.match(await page.locator("[data-submission-status]").textContent(), /^Operation accepted\./, "old job replaced acceptance feedback");
+        assert.equal(await page.locator("[data-ui-status]").textContent(), "", "old job announced success over a newer acceptance");
+        assert(await remove.isDisabled(), "old inventory refresh unlocked the accepted action");
+        assert(await result.evaluate(link => link === document.activeElement), "old inventory refresh lost result link focus");
+        await page.keyboard.press("Enter");
+      }
+      await page.waitForURL(`${base}/?host=pi&job=explicit-delete`);
+      assert.deepEqual(posts, [["delete", "stack", "yes"]], "explicit delete sent the wrong action or scope");
+      if (javaScriptEnabled) {
+        await page.unroute(`${base}/action`);
+        await page.goto(`${base}/?host=pi&job=previous&output=hidden&full=1`);
+        const stack = page.locator('details[data-project="web"]');
+        if (!(await stack.evaluate(el => el.open))) await stack.locator(":scope > summary").click();
+        for (const rejected of [true, false]) {
+          await page.route(`${base}/action`, route => route.fulfill({
+            status: 502, headers: rejected ? { "X-Docklight-Outcome": "rejected" } : {},
+            body: '<p role="alert">New action failed.</p>',
+          }), { times: 1 });
+          await form.getByRole("button", { name: "Start web-stopped", exact: true }).press("Enter");
+          const alert = page.locator("[data-request-error]:focus");
+          await alert.waitFor();
+          await page.waitForFunction(node => !node.isConnected, await page.locator("[data-inventory]").elementHandle());
+          assert(await page.locator("[data-operation-url]").isHidden());
+          assert.match(await page.locator("[data-operation-message]").textContent(), /Operation success\. Inventory refreshed/);
+          assert.equal(await page.locator("[data-ui-status]").textContent(), "", "old job announced success over a newer failure");
+          assert.match(await alert.textContent(), rejected ? /New action failed/ : /Check host state before retrying/);
+          assert.equal(await scope.isEnabled(), rejected);
+        }
+      }
+      await page.close();
+    }
     for (const [width, height] of [[1440, 1000], [900, 1000], [390, 844], [320, 700]]) {
       const context = await browser.newContext({ viewport: { width, height }, javaScriptEnabled: false, extraHTTPHeaders: { "X-Docklight-Full": "1" } });
       const page = await context.newPage();
@@ -54,9 +184,13 @@ const path = require("node:path");
       await page.waitForURL(`${base}/`);
       assert.equal(await page.title(), "Containers · Docklight");
       assert.equal(await page.locator('.host-form [data-build-component="agent"]').textContent(), "aaaaaaa");
-      assert.equal(await page.locator('[data-build-component="agent"]').getAttribute("title"), "a".repeat(40));
-      await page.locator('[data-build-component="agent"]').focus();
-      assert.equal(await page.locator('[data-build-component="agent"]').evaluate(label => getComputedStyle(label, "::after").content), '"' + "a".repeat(40) + '"', "full commit unavailable on keyboard focus");
+      const builds = page.locator(".build-info summary");
+      await builds.press("Enter");
+      assert.equal(await page.locator('[data-full-commit="agent"]:visible').textContent(), "a".repeat(40));
+      assert(await page.locator('[data-full-commit="ui"]').isVisible());
+      await assertLayout();
+      await builds.press("Space");
+      assert(!(await page.locator('[data-full-commit="agent"]').isVisible()));
       if (width === 1440) {
         const session = (await context.cookies()).find(cookie => cookie.name === "docklight_session");
         assert(session, "login did not create a session");
@@ -106,12 +240,14 @@ const path = require("node:path");
       const row = name => page.getByRole("row").filter({ has: page.getByText(name, { exact: true }) });
       assert.equal(await row("web-running").getByLabel("Target").isVisible(), true, "primary action target hidden behind secondary actions");
       for (const summary of await page.locator(".secondary-actions > summary").all()) await summary.click();
-      assert.equal(await row("web-running").getByRole("button", { name: "Delete stopped", exact: true }).isDisabled(), true);
+      assert.equal(await page.locator("#containers .resource-id:visible").count(), 6, "container identifiers hidden");
+      assert.equal(await row("web-running").getByRole("button", { name: "Delete stopped: web-running", exact: true }).isDisabled(), true);
+      assert(await row("web-running").getByLabel("Confirm deletion for web-running").isDisabled());
       assert.equal(await row("docklight-agent").getByRole("button").count(), 1);
-      assert.equal(await row("docklight-agent").getByRole("button", { name: "Update", exact: true }).count(), 1);
-      assert.equal(await row("standalone").getByRole("button", { name: "Recreate", exact: true }).count(), 0);
-      assert.equal(await row("web-stopped").getByRole("button", { name: "Build", exact: true }).count(), 1);
-      for (const name of ["web-running", "docklight-agent", "standalone"]) assert.equal(await row(name).getByRole("button", { name: "Build", exact: true }).count(), 0);
+      assert.equal(await row("docklight-agent").getByRole("button", { name: "Update docklight-agent", exact: true }).count(), 1);
+      assert.equal(await row("standalone").getByRole("button", { name: /^Recreate\b/i }).count(), 0);
+      assert.equal(await row("web-stopped").getByRole("button", { name: "Build web-stopped", exact: true }).count(), 1);
+      for (const name of ["web-running", "docklight-agent", "standalone"]) assert.equal(await row(name).getByRole("button", { name: /^Build\b/i }).count(), 0);
       assert((await webGroup.getByRole("row").filter({ has: page.getByText("web-running", { exact: true }) }).textContent()).includes("Build unavailable: Compose config unavailable"));
       if (screenshots) {
         await page.screenshot({ path: path.join(screenshots, `${label}-${width}.png`) });
@@ -122,7 +258,7 @@ const path = require("node:path");
       await page.waitForURL(`${base}/?host=pi`);
       assert.equal(await page.locator('[data-build-component="agent"]').textContent(), "bbbbbbb", "host switch retained old agent commit");
       await webGroup.locator(":scope > summary").click();
-      await row("web-stopped").getByRole("button", { name: "Start", exact: true }).click();
+      await row("web-stopped").getByRole("button", { name: "Start web-stopped", exact: true }).click();
       await waitForJob();
       await assertLayout();
       assert((await page.getByLabel("Operation output").textContent()).includes("<script>not executable</script>"));
@@ -142,7 +278,7 @@ const path = require("node:path");
       assert.equal(await page.getByRole("link", { name: "Show output", exact: true }).isVisible(), true);
       await webGroup.locator(":scope > summary").click();
       await row("web-stopped").locator(".secondary-actions > summary").click();
-      await row("web-stopped").getByRole("button", { name: "Build", exact: true }).click();
+      await row("web-stopped").getByRole("button", { name: "Build web-stopped", exact: true }).click();
       await waitForJob();
       assert.equal(await page.getByLabel("Operation output").isVisible(), true, "new operation must reopen output");
       // Required confirmation must stop an unchecked resource delete in the browser.
@@ -151,10 +287,10 @@ const path = require("node:path");
       assert.equal(await row("used-volume").locator("form").count(), 0);
       assert.equal(await row("bridge").locator("form").count(), 0);
       const unused = row("unused-volume");
-      await unused.getByRole("button", { name: "Delete", exact: true }).click();
+      await unused.getByRole("button", { name: "Delete volume unused-volume", exact: true }).click();
       assert.equal(await unused.getByRole("checkbox").evaluate(input => input.validity.valueMissing), true);
       await unused.getByRole("checkbox").check();
-      await unused.getByRole("button", { name: "Delete", exact: true }).click();
+      await unused.getByRole("button", { name: "Delete volume unused-volume", exact: true }).click();
       await waitForJob("cleanup");
       assert.equal(await page.getByRole("heading", { level: 1 }).textContent(), "Cleanup");
       await assertLayout();
@@ -341,7 +477,7 @@ const path = require("node:path");
       }
       await page.goto(`${base}/?host=pi&view=cleanup`);
       const deleteForm = page.getByRole("form", { name: "Delete volume unused-volume", exact: true });
-      await deleteForm.getByRole("button", { name: "Delete", exact: true }).click();
+      await deleteForm.getByRole("button", { name: "Delete volume unused-volume", exact: true }).click();
       assert.equal(await deleteForm.getByRole("checkbox").evaluate(input => input.validity.valueMissing), true);
       assert.equal(await page.getByLabel("Docker host").isEnabled(), true, "invalid confirmation locked page controls");
       await page.goto(`${base}/?host=pi`);
@@ -360,7 +496,7 @@ const path = require("node:path");
       await page.waitForFunction(() => !!window.pendingForm);
       const feedback = await page.evaluate(() => {
         const form = document.querySelector('form[aria-label="Actions for web-running"]');
-        const state = { status: document.querySelector("[data-ui-status]").textContent, busy: form.getAttribute("aria-busy"), disabled: form.querySelector('[value="upgrade"]').disabled };
+        const state = { status: document.querySelector("[data-submission-status]").textContent, busy: form.getAttribute("aria-busy"), disabled: form.querySelector('[value="upgrade"]').disabled };
         form.requestSubmit();
         return state;
       });
@@ -425,21 +561,31 @@ const path = require("node:path");
         return true;
       };
       assert.equal(await atEnd(), true, "initial log not scrolled to end");
-      await output.evaluate(log => { log.scrollTop = 0; });
+      const follow = page.getByRole("checkbox", { name: "Follow output", exact: true });
+      await follow.focus();
+      await page.keyboard.press("Tab");
+      assert(await page.locator("pre:focus").isVisible());
+      await page.keyboard.press("Home");
+      await page.waitForFunction(() => !document.querySelector("[data-follow] input").checked);
+      const original = await output.textContent();
+      await page.evaluate(() => {
+        window.repeatedStatus = 0;
+        new MutationObserver(() => window.repeatedStatus++).observe(document.querySelector("[data-ui-status]"), { childList: true });
+      });
       await page.evaluate(() => { window.operationPageMarker = "unchanged"; });
       const web = page.locator('details.stack-group[data-project="web"]');
       await web.locator(":scope > summary").click();
-      await page.waitForFunction(() => document.querySelector(".operation-output").textContent.endsWith("running output"));
+      for (let poll = 0; poll < 2; poll++) {
+        await page.waitForResponse(response => response.url().includes("/operation?") && response.ok());
+        assert.equal(await output.textContent(), original, "paused output changed");
+        assert.equal(await output.evaluate(log => log.scrollTop), 0, "poll forced reader to end");
+      }
+      assert.equal(await page.evaluate(() => window.repeatedStatus), 0, "unchanged status announced again");
       assert((await page.locator("[data-operation-message]").textContent()).includes("two hours"), "poll discarded build timeout notice");
-      assert.equal(await atEnd(), true, "new output not scrolled to end");
+      await follow.press("Space");
+      await page.waitForFunction(() => document.querySelector(".operation-output").textContent.endsWith("running output"));
+      assert.equal(await atEnd(), true, "resuming did not catch up to the latest output");
       assert.equal(await page.evaluate(() => window.operationPageMarker), "unchanged", "poll reloaded page");
-      const unchangedPoll = page.waitForResponse(response => response.url().includes("/operation?") && response.ok());
-      await output.evaluate(log => { log.scrollTop = 0; });
-      await unchangedPoll;
-      await page.waitForFunction(() => {
-        const log = document.querySelector(".operation-output");
-        return log.scrollHeight - log.clientHeight - log.scrollTop <= 2;
-      }, null, { timeout: 1000 });
       await page.getByRole("button", { name: "Acknowledge output", exact: true }).click();
       await page.waitForURL(url => url.searchParams.get("output") === "hidden");
       await page.waitForFunction(() => document.querySelector("[data-operation-message]").textContent.includes("Retrying automatically"));
@@ -460,6 +606,10 @@ const path = require("node:path");
       assert.equal(await output.isVisible(), true, "Show output did not restore panel");
       assert.equal(await atEnd(), true, "reopened output lost auto-scroll");
       assert.equal(navigations, 0, "reopening output navigated page");
+      if (terminal === "failed") {
+        await output.press("PageUp");
+        await page.waitForFunction(() => !document.querySelector("[data-follow] input").checked);
+      }
       await page.getByRole("button", { name: "Acknowledge output", exact: true }).click();
       await page.waitForURL(url => url.searchParams.get("output") === "hidden");
       await page.waitForFunction(status => document.querySelector("[data-operation-status]").textContent === status, terminal);
@@ -467,15 +617,32 @@ const path = require("node:path");
       assert.equal(await output.isVisible(), false, "completion reopened dismissed panel");
       assert((await page.locator("[data-ui-status]").textContent()).includes("Refreshing containers"), "slow inventory refresh has no visible feedback");
       assert.equal(await page.locator("[data-inventory]").getAttribute("aria-busy"), "true");
+      await page.locator('details.stack-group[data-project="docklight"] > summary').press("Enter");
+      const ui = page.getByLabel("Confirm management update for docklight-ui-1");
+      const agent = page.getByLabel("Confirm management update for docklight-agent");
+      for (const control of [ui, page.getByRole("button", { name: "Update docklight-ui-1" })]) {
+        assert.equal(await control.evaluate(el => document.getElementById(el.getAttribute("aria-describedby"))?.textContent),
+          "Updates all replicas of ui in stack docklight.");
+      }
+      await ui.check();
+      await agent.check();
       releaseInventory();
       await page.waitForFunction(() => document.querySelector("[data-operation-message]").textContent.includes("inventory temporarily unavailable"));
+      assert((await page.locator("[data-ui-status]").textContent()).includes(`Operation ${terminal}`), "inventory failure obscured the job result");
       assert.equal(await page.locator('[data-build-component="agent"]').textContent(), "unavailable", "failed refresh retained stale agent commit");
       assert.equal(await page.getByRole("row").filter({ has: page.getByText("standalone", { exact: true }) }).count(), 0, "standalone group should remain collapsed");
       assert.equal(await page.locator('details.stack-group[data-project=""]').count(), 1, "inventory failure wiped existing rows");
+      await page.locator('details.stack-group[data-project=""] > summary').focus();
+      await page.locator("#containers-title:focus").waitFor();
+      assert(await ui.isChecked(), "unchanged management service lost confirmation");
       await page.waitForFunction(() => document.querySelector("[data-inventory]").textContent.includes("web-updated"));
+      assert(await page.locator("#containers-title:focus").isVisible(), "subsequent inventory refresh lost heading focus");
+      assert(!(await ui.isChecked()), "confirmation survived replacement of another UI replica");
+      assert(await agent.isChecked(), "changing UI replicas reset unrelated agent confirmation");
+      assert.match(await page.locator("[data-ui-status]").textContent(), /Targets changed/);
       for (const title of ["Volumes", "Networks"]) {
         const cleanup = page.getByRole("form", { name: `Remove all unused ${title}`, exact: true, includeHidden: true });
-        assert.equal(await cleanup.getByRole("button", { includeHidden: true }).isDisabled(), true, "empty cleanup remained enabled after refresh");
+        assert.equal(await cleanup.locator("button").isDisabled(), true, "empty cleanup remained enabled after refresh");
         assert.equal(await cleanup.getByRole("checkbox", { includeHidden: true }).isDisabled(), true);
       }
       assert.equal(await page.locator('[data-build-component="agent"]').textContent(), "ccccccc", "inventory refresh did not update agent commit");
@@ -486,6 +653,17 @@ const path = require("node:path");
       assert.equal(await page.locator('details.stack-group[data-project=""]').count(), 0, "deleted container remained listed");
       assert.equal(await page.locator('[name="id"][value="unused-volume"]').count(), 0, "deleted resource remained listed");
       await page.getByRole("link", { name: "Show output", exact: true }).click();
+      if (terminal === "failed") {
+        assert(!(await follow.isChecked()), "completion silently resumed a paused log");
+        assert((await output.textContent()).endsWith("updating output"), "completion replaced paused output");
+        await page.route(`${base}/?host=pi`, route => route.fulfill({ status: 503 }), { times: 1 });
+        await page.getByRole("button", { name: "Reconnect", exact: true }).press("Enter");
+        await page.locator("[data-request-error]").waitFor();
+        assert(!(await follow.isChecked()), "failed reconnect resumed paused output");
+        assert((await output.textContent()).endsWith("updating output"), "failed reconnect replaced paused output");
+        await follow.press("Space");
+        assert((await output.textContent()).endsWith("failed output"), "failed reconnect lost the terminal error");
+      }
       assert.equal(await atEnd(), true, "completed log not scrolled to end");
       assert.equal(await page.evaluate(() => window.operationPageMarker), "unchanged", "inventory refresh replaced full page");
       await output.evaluate(log => { log.scrollTop = 0; });
@@ -500,6 +678,7 @@ const path = require("node:path");
         const log = document.querySelector(".operation-output");
         return log.scrollHeight - log.clientHeight - log.scrollTop <= 2;
       }, null, { timeout: 1000 });
+      assert(await follow.isChecked(), "resizing the log paused automatic following");
       assert.deepEqual(errors, [], "operation polling caused JavaScript errors");
       console.log(`PASS ${base}: async log/status/inventory, delayed Docker state, preserved accordions/output and reconnect (${terminal})`);
       await context.close();
@@ -511,11 +690,28 @@ const path = require("node:path");
       await page.getByLabel("Admin password").fill("pw");
       await page.getByRole("button", { name: "Login", exact: true }).click();
       await page.waitForURL(`${base}/`);
+      let poll = 0;
+      await page.route(`${base}/operation?**`, route => route.fulfill(++poll === 1
+        ? { status: 503 } : { json: { Status: "running", Output: "Recovered build output" } }), { times: 2 });
+      await page.route(`${base}/?host=pi`, route => route.fulfill({ status: 503 }), { times: 2 });
       await page.goto(`${base}/?host=pi&job=live-expired`);
       await page.locator("[data-operation-url]").waitFor();
       assert((await page.locator("[data-ui-status]").textContent()).includes("Waiting for output"), "empty logs have no waiting feedback");
+      const reconnect = page.getByRole("button", { name: "Reconnect", exact: true });
+      await reconnect.click();
+      await page.locator("[data-request-error]").waitFor();
+      assert.equal((await page.locator("[data-operation-message]").textContent()).match(/Waiting for output/g)?.length, 1);
+      await page.waitForFunction(() => document.querySelector("[data-ui-status]").textContent.includes("Reconnecting to agent"));
+      await reconnect.click();
+      await page.getByText("Recovered build output", { exact: true }).waitFor();
+      for (const selector of ["[data-ui-status]", "[data-operation-message]"]) {
+        const text = await page.locator(selector).textContent();
+        assert.match(text, /Build running;.*two hours/);
+        assert.doesNotMatch(text, /Reconnecting|Waiting for output/);
+      }
       await context.clearCookies();
-      await page.waitForURL(`${base}/login`);
+      await page.waitForURL(`${base}/login?expired=1`);
+      assert(await page.getByText(/Your session has ended/).isVisible());
       assert.equal(await page.getByLabel("Admin password").count(), 1, "expired session did not require login");
       assert.equal(await page.getByLabel("Operation output").count(), 0, "expired session retained operation output");
       console.log(`PASS ${base}: operation polling returns expired sessions to login`);

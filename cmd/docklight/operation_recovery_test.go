@@ -209,6 +209,7 @@ func TestBrowserOperationRecovery(t *testing.T) {
 			if job != nil && job.Action.Kind == "volume" && job.Status == "success" {
 				resources = nil
 			}
+			resources = append(resources, management.Resource{ID: "original-network-id", Name: "recovery-network", Kind: "network"})
 			_ = json.NewEncoder(w).Encode(management.Inventory{Containers: []management.Container{{ID: strings.Repeat("a", 64), Name: name, State: "running", Project: "web", ComposeAvailable: true}}, Resources: resources})
 		case r.URL.Path == "/v1/jobs" && r.Method == "POST":
 			var action management.Action

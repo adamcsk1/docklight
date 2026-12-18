@@ -24,11 +24,15 @@ hosts:
 
 Secrets in this YAML are literal; environment substitution is not performed. Mount it read-only and restart the UI after changing hosts. Host configuration intentionally stays in an administrator-owned file rather than exposing credentials through the browser.
 
-Selecting a Docker host connects automatically when JavaScript is enabled. **Reconnect** reloads the selected host on demand; without JavaScript, use it to apply your selection. Submission, waiting-for-output, reconnecting and inventory-refresh status appear above the lists even when the operation output is hidden. Submission controls are locked while navigating so repeated clicks do not submit duplicate actions.
+With JavaScript enabled, changing the Docker host connects immediately and clears confirmations. **Reconnect** reloads the selected host on demand. Without JavaScript, follow **Load the server-rendered dashboard** and use **Reconnect** to apply your selection.
 
-Maintenance is available only on the configured master host. Its header shows the coordinator name and build commits instead of a host picker or Reconnect button. Use the **Selected hosts** checkboxes to choose maintenance targets and **Refresh maintenance status** to reload the page; the refresh link remains available during an ownership conflict.
+Review **Target** before acting on a container. **Service** targets all replicas of one service. **Whole stack** targets existing services in the project: **Build** applies only to services with a `build:` definition and **Upgrade** only to those without one. **This container** supports only Start, Stop and Delete stopped. For management containers, **Update** always targets all replicas of the Compose service. Use Space to toggle a confirmation checkbox, then activate the intended button. With JavaScript enabled, changing the target or detecting a replaced replica during refresh clears the affected confirmation.
 
-Build commits appear in the page header: **Agent** identifies the selected remote host's agent, and **UI** identifies the UI server. Hover or focus either short commit to see its full value. Agent updates appear after the next successful inventory refresh or Reconnect. Maintenance uses the coordinator's cached agent metadata and updates the label through status polling without fetching inventory. Failed connections show `unavailable`; older agents and builds without revision metadata show `unknown`.
+Progress appears above the lists even when output is hidden or inventory is unavailable. While a request is pending, the target and confirmation are locked. You can still change hosts. A late response identifies the original host and links back to it while the current host's job status remains visible. If you move focus while waiting for acceptance or the result fails to load, use **View accepted operation and refresh controls** to open the accepted job without resubmitting it. If the outcome is uncertain, reconnect after the warning appears and check host state before retrying.
+
+Maintenance is available only on the configured master host. Its header shows the coordinator name and build commits instead of a host picker or Reconnect button. Use **Selected hosts** to choose maintenance targets. The host selection and **Skip offline devices** setting are locked during a run and its recovery. Each step identifies the host, role and Compose project/service. Older agents supply a container name instead; older saved runs may show a short container ID. **Refresh maintenance status** reloads the page and remains available during an ownership conflict.
+
+Expand **Builds** in the page header to read or copy both full commit hashes. **Agent** identifies the selected host's agent, and **UI** identifies the UI server. Agent updates appear after the next successful inventory refresh or Reconnect. Maintenance uses the coordinator's cached agent metadata and updates the label through status polling without fetching inventory. Failed connections show `unavailable`; older agents and builds without revision metadata show `unknown`.
 
 Save `/srv/compose/docklight/compose.yml`:
 
@@ -99,6 +103,8 @@ If coordinated maintenance reports `update target unavailable or unhealthy`, the
 ## Removing unused resources
 
 Open **Cleanup** to manage Images, Volumes and Networks. Each provides **Remove all unused**, with a required confirmation checkbox. The count excludes protected resources and anything referenced by a container, including stopped containers. Empty cleanup controls are disabled. Cleanup applies only to the selected host and resource type; individual deletion remains available.
+
+An inventory refresh clears both individual and bulk volume confirmations. Docker can reuse a volume name, so review the refreshed list and confirm again before deleting volumes.
 
 The agent takes a fresh candidate snapshot when the job starts, then rechecks each resource immediately before non-force removal. Resources created after that snapshot are excluded. External Docker clients can still race cleanup; Docker may refuse a removal. A stored Compose file without an existing container does not count as a reference. **Unused volumes may contain valuable data: deleting them permanently destroys that data. Back up anything you need first.** Images may need to be pulled or rebuilt, and removed networks may need to be recreated before a future deployment.
 
@@ -321,7 +327,9 @@ The UI adds an `image_updates` table. Back up the UI database before upgrading; 
 
 There is no Activity menu or operation-history list. After submitting an action, its result page shows progress, output and errors. Keep that URL to revisit the result. Agents retain bounded job records for result retrieval, restart recovery and management-update safety; removing the history UI does not remove these safeguards or delete existing records. Login failures and submitted-operation receipts are written to UI container logs.
 
-With JavaScript enabled, running operations refresh their status and output every three seconds. The output box starts at the end and scrolls to new output automatically. Temporary agent disconnects are retried without reloading or resubmitting the operation. On success or failure, container/resource lists refresh in place, with three checks spaced three seconds apart to catch delayed Docker state changes. Failed inventory requests keep the existing lists visible and show a retry/error message in the output panel. Accordion choices and hidden-output state are preserved. Without JavaScript, reload manually to see progress or current inventory.
+With JavaScript enabled, Docklight checks running operations every three seconds. **Follow output** starts on. Scroll up in the log or uncheck it to pause the display while status checks continue. Turn it back on to see the latest lines, including any final errors. Pausing does not acknowledge the output or stop the operation.
+
+Temporary agent disconnects are retried without reloading or resubmitting the operation. On success or failure, container and resource lists refresh in place, with three checks spaced three seconds apart to catch delayed Docker state changes. Failed inventory requests keep the existing lists visible and show a retry/error message. If the targets change, review and confirm the new selection. Without JavaScript, reload manually to see progress or current inventory.
 
 The history-list API (`GET /v1/jobs`) has also been removed. Update the UI and agents together: older UIs still request that endpoint. Submitting operations (`POST /v1/jobs`) and retrieving a specific result (`GET /v1/jobs/{id}`) remain supported.
 

@@ -225,6 +225,7 @@ func TestMaintenanceAuthValidationAndPersistenceFailure(t *testing.T) {
 func TestMaintenanceDiscoveryAndCorruptState(t *testing.T) {
 	f, s := newMaintenanceServer(t)
 	f.containers[0].Config.Labels[RoleLabel] = "ui"
+	f.containers[0].Config.Labels[ProjectLabel] = "fleet"
 	base := f.e.Run
 	f.e.Run = func(ctx context.Context, dir string, out io.Writer, args ...string) error {
 		if args[0] == "info" {
@@ -235,7 +236,7 @@ func TestMaintenanceDiscoveryAndCorruptState(t *testing.T) {
 	}
 	w := agentRequest(s, "GET", "/v1/maintenance?discovery=true", "", testToken)
 	var info MaintenanceInfo
-	if err := json.Unmarshal(w.Body.Bytes(), &info); err != nil || w.Code != 200 || info.Version != 1 || info.HostID != "docker-host" || len(info.Targets) != 1 || info.Targets[0].Service == "" {
+	if err := json.Unmarshal(w.Body.Bytes(), &info); err != nil || w.Code != 200 || info.Version != 1 || info.HostID != "docker-host" || len(info.Targets) != 1 || len(info.Targets[0].Service) != 64 || info.Targets[0].ServiceName != "fleet/web" {
 		t.Fatalf("bad discovery: %s %v", w.Body.String(), err)
 	}
 	f.failConfig = true

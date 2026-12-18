@@ -18,6 +18,29 @@ const assert = require("node:assert/strict");
       const button = page.getByRole("button", { name: "Check image updates now", exact: true });
       const confirmation = page.getByRole("checkbox", { name: /I confirm updating all agents and UIs/ });
       assert.equal(await confirmation.isChecked(), false);
+      const selected = page.locator('input[type="checkbox"][name="selected"]').first();
+      const writes = [];
+      page.on("request", r => { if (r.method() === "POST") writes.push(new URL(r.url()).pathname); });
+      for (const field of [selected, confirmation, page.getByLabel("Skip offline devices")]) {
+        await field.press("Enter");
+        await field.press("Space");
+        await field.press("Enter");
+        await field.press("Space");
+      }
+      if (javaScriptEnabled) {
+        await selected.uncheck();
+        await button.press("Enter");
+        assert(await page.locator('[name="selected"][aria-describedby~="field-error"]:focus').isVisible());
+        await selected.check();
+        assert.equal(await page.locator("#field-error").count(), 0);
+        // A sibling host can be offline while the selected master accepts the check.
+        await page.route(`${base}/?host=nas&view=maintenance`, async route => {
+          const response = await route.fetch();
+          const body = (await response.text()).replace("<div data-maintenance-error>", '<div data-maintenance-error><p role="alert">remote: agent offline or unavailable</p>');
+          await route.fulfill({ response, body });
+        }, { times: 1 });
+      }
+      assert.deepEqual(writes, [], "a checkbox or empty selection invoked a maintenance action");
       const [response] = await Promise.all([
         page.waitForResponse(response => response.url() === `${base}/image-updates/check` && response.request().method() === "POST"),
         button.click(),
@@ -27,13 +50,16 @@ const assert = require("node:assert/strict");
       await page.waitForFunction(() => !document.querySelector("#main").hasAttribute("data-navigating") && !document.querySelector(".cleanup-actions").hasAttribute("aria-busy"));
       assert.equal(await confirmation.isChecked(), false, "image check must not confirm upgrades");
       if (javaScriptEnabled) {
-        const selected = page.locator('input[type="checkbox"][name="selected"]').first();
+        assert(await page.getByText("remote: agent offline or unavailable", { exact: true }).isVisible());
+        assert(await selected.isEnabled() && await confirmation.isEnabled(), "offline sibling locked maintenance controls");
         await selected.uncheck();
         await selected.focus();
         await page.waitForFunction(() => document.querySelector("[data-image-check-status]")?.textContent.includes("2 current"), null, { timeout: 20_000 });
         assert.equal(await selected.isChecked(), false, "status polling reset selection");
         assert.equal(await selected.evaluate(input => input === document.activeElement), true, "status polling stole focus");
         assert.equal(await button.isEnabled(), true, "button did not recover after completion");
+        assert.equal(await page.locator(".cleanup-actions :disabled, .cleanup-actions [aria-disabled=true]").count(), 0);
+        assert.equal(await page.locator("[data-maintenance-error] [role=alert]").count(), 0);
       } else {
         // Native submissions still work; status refresh is manual without JavaScript.
         for (let attempt = 0; attempt < 15; attempt++) {

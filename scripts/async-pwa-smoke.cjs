@@ -220,7 +220,7 @@ const assert = require("node:assert/strict");
       await page.locator("[data-operation-loading]").waitFor();
       await page.locator("[data-inventory]").waitFor();
       const imagesLink = page.getByRole("navigation", { name: "Cleanup sections" }).getByRole("link", { name: "Images", exact: true });
-      const buildLabel = page.locator('[data-build-component="ui"]');
+      const buildLabel = page.locator(".build-info summary");
       await (key === "Tab" ? buildLabel : imagesLink).focus();
       await page.keyboard.press(key);
       const focused = key === "Tab" ? imagesLink : buildLabel;
@@ -326,6 +326,8 @@ const assert = require("node:assert/strict");
     assert.equal(await page.evaluate(() => window.staleInventorySignal.aborted), true, "host switch did not cancel old section loads");
     assert.equal(await page.getByLabel("Docker host").inputValue(), "local");
     assert.equal(await page.locator('[data-build-component="agent"]').textContent(), "aaaaaaa", "late inventory changed the current host");
+    await page.locator(".build-info summary").press("Enter");
+    assert.equal(await page.locator('[data-full-commit="agent"]:visible').textContent(), "a".repeat(40));
 
     await page.route(`${base}/operation-panel?**`, route => route.abort("failed"));
     await page.getByRole("button", { name: "Reconnect", exact: true }).click();
@@ -346,6 +348,18 @@ const assert = require("node:assert/strict");
     const stack = page.locator('details[data-project="web"]');
     await stack.locator(":scope > summary").click();
     const form = page.getByRole("form", { name: "Actions for web-running", exact: true });
+    const localPanel = `${base}/operation-panel?host=local`;
+    const localPoll = `${base}/operation?host=local&job=live-failed`;
+    const runningJob = await context.request.get(`${localPanel}&job=live-failed&output=hidden`);
+    assert(runningJob.ok());
+    await page.route(localPanel, route => route.fulfill({ response: runningJob }));
+    await page.route(localPoll, route => route.fulfill({ json: { Status: "failed", Output: "Local build failed" } }));
+    const assertLocalFailure = async () => {
+      await page.waitForFunction(() => document.querySelector("[data-operation-status]")?.textContent === "failed");
+      assert(await page.locator("[data-operation-url]").isHidden());
+      assert(await page.locator("[data-ui-status]").isVisible());
+      assert.match(await page.locator("[data-ui-status]").textContent(), /Operation failed/);
+    };
     let releaseAction;
     let submissions = 0;
     const actionGate = new Promise(resolve => { releaseAction = resolve; });
@@ -359,7 +373,7 @@ const assert = require("node:assert/strict");
       await actionGate;
       await route.continue();
     });
-    await form.getByRole("button", { name: "Upgrade", exact: true }).click();
+    await form.getByRole("button", { name: "Upgrade web-running", exact: true }).click();
     await form.evaluate(node => node.requestSubmit());
     assert.equal(await form.getAttribute("aria-busy"), "true");
     assert.equal(await page.getByLabel("Docker host").isEnabled(), true);
@@ -371,16 +385,161 @@ const assert = require("node:assert/strict");
     await page.waitForFunction(() => document.querySelector('.container-actions button[value="start"]')?.disabled === false);
     assert.equal(submissions, 1, "duplicate mutation sent");
     assert.equal(page.url(), `${base}/?host=local`, "late acceptance hijacked a newer host selection");
+    await assertLocalFailure();
+    assert.match(await page.locator("[data-submission-status]").textContent(), /Operation accepted on pi/);
+    assert.equal(await page.getByRole("link", { name: "View accepted operation on pi" }).getAttribute("href"), `${base}/?host=pi&job=presentation-job`);
     await page.unroute(`${base}/action`);
     await marker();
 
     await page.getByLabel("Docker host").selectOption("pi");
     await page.waitForURL(`${base}/?host=pi`);
     if (!(await stack.evaluate(node => node.open))) await stack.locator(":scope > summary").click();
+    const upgrade = form.getByRole("button", { name: "Upgrade web-running", exact: true });
+    const holdUpgrade = async () => {
+      let respond;
+      const response = new Promise(resolve => { respond = resolve; });
+      await page.route(`${base}/action`, async route => route.fulfill(await response), { times: 1 });
+      const request = page.waitForRequest(`${base}/action`);
+      await upgrade.click();
+      return { respond, id: new URLSearchParams((await request).postData()).get("request_id") };
+    };
+    const pending = await holdUpgrade();
+    const oldForm = await form.elementHandle();
+    await page.getByRole("button", { name: "Reconnect", exact: true }).click();
+    await page.waitForFunction(old => !old.isConnected && !document.querySelector("[data-navigating]"), oldForm);
+    assert.match(await page.locator("[data-submission-status]").textContent(), /Waiting for agent acceptance on pi/);
+    assert.notEqual(await form.locator("[name=request_id]").inputValue(), pending.id);
+    assert(await upgrade.isDisabled());
+    pending.respond({ json: { location: `${base}/?host=pi&job=late` } });
+    const result = page.getByRole("link", { name: "View accepted operation and refresh controls" });
+    await result.waitFor();
+    assert(await upgrade.isDisabled(), "earlier reconnect unlocked a fresh request ID on acceptance");
+    assert(await page.locator("#host:focus").isVisible(), "late acceptance moved focus away from the host picker");
+    const lateURL = `${base}/?host=pi&job=late`;
+    const writes = [];
+    const recordWrite = request => { if (request.method() === "POST") writes.push(request.url()); };
+    page.on("request", recordWrite);
+    for (const failedRead of [lateURL, `${base}/operation-panel?**`]) {
+      await page.route(failedRead, route => route.fulfill({ status: 503 }), { times: 1 });
+      await result.press("Enter");
+      if (failedRead !== lateURL) await page.locator('[data-operation-loading][aria-busy="false"]').waitFor();
+      await page.locator('[data-request-error="connection"]').waitFor();
+      await page.waitForFunction(() => !document.querySelector("[data-navigating]"));
+      assert.equal(await result.count(), 1, "manual recovery lost or duplicated the accepted job link");
+      assert.equal(await result.getAttribute("href"), lateURL);
+      assert.match(await page.locator("[data-submission-status]").textContent(), /^Operation accepted\./);
+      assert(await upgrade.isDisabled(), "failed manual result load allowed resubmission");
+    }
+    await result.click();
+    await page.waitForURL(lateURL);
+    await page.locator('[data-operation-url$="job=late"]').waitFor();
+    await page.waitForFunction(() => !document.querySelector("[data-navigating]"));
+    page.off("request", recordWrite);
+    assert.deepEqual(writes, [], "opening an accepted result replayed the action");
+    assert.equal(await result.count(), 0);
+    assert(await upgrade.isEnabled(), "loading the accepted result did not unlock the host");
+
+    await page.getByRole("button", { name: "Acknowledge output", exact: true }).click();
+    await page.waitForURL(url => url.searchParams.get("output") === "hidden");
+    for (const failure of ["dashboard", "operation-panel"]) {
+      const location = `${base}/?host=pi&job=accepted-${failure}`;
+      await page.route(failure === "dashboard" ? location : `${base}/operation-panel?**`, route => route.fulfill({ status: 503 }), { times: 1 });
+      const action = await holdUpgrade();
+      action.respond({ json: { location } });
+      await page.locator('[data-request-error="connection"]').waitFor();
+      await result.waitFor();
+      assert.equal(await result.getAttribute("href"), location, "failed read lost the accepted job URL");
+      assert.match(await page.locator("[data-submission-status]").textContent(), /^Operation accepted\./);
+      assert.equal(await page.locator("[data-ui-status]").textContent(), "", "the previous job announced success");
+      assert(await upgrade.isDisabled(), "failed result load allowed resubmission");
+      await result.click();
+      await page.waitForURL(location);
+      await page.waitForFunction(() => !document.querySelector("[data-navigating]"));
+      assert(await upgrade.isEnabled());
+    }
+
+    for (const status of [409, 502]) {
+      const action = await holdUpgrade();
+      await page.getByLabel("Docker host").focus();
+      // Exercise both orders: the next dashboard arrives before or after the error.
+      if (status === 502) await page.evaluate(() => {
+        const nativeFetch = window.fetch;
+        window.fetch = async (...args) => {
+          window.fetch = nativeFetch;
+          const response = await nativeFetch(...args);
+          await new Promise(resolve => { window.showHost = resolve; });
+          return response;
+        };
+      });
+      await page.getByLabel("Docker host").selectOption("local");
+      if (status === 409) await assertLocalFailure();
+      else await page.waitForFunction(() => !!window.showHost);
+      action.respond({ status, body: '<p role="alert">Agent unavailable.</p>' });
+      if (status === 502) {
+        await page.waitForFunction(() => !document.querySelector('form[aria-busy="true"]'));
+        await page.evaluate(() => window.showHost());
+      }
+      const notice = page.locator("[data-request-error]");
+      await notice.waitFor();
+      await page.waitForFunction(() => !document.querySelector("[data-navigating]"));
+      await assertLocalFailure();
+      assert.equal(page.url(), `${base}/?host=local`);
+      assert.match(await notice.textContent(), /Request on pi: Agent unavailable/);
+      assert.equal((await notice.textContent()).includes("Check host state before retrying"), status === 502);
+      assert(await page.locator("#host:focus").isVisible(), "late failure stole focus");
+      assert.equal(await page.locator('.container-actions button[value="start"]:disabled').count(), 0, "another host inherited the lock");
+      await notice.getByRole("link", { name: "Open dashboard for pi" }).click();
+      await page.waitForURL(`${base}/?host=pi`);
+      await page.waitForFunction(() => !document.querySelector("[data-navigating]"));
+      assert(await upgrade.isEnabled());
+    }
+    for (const rejectFirst of [true, false]) {
+      let finish;
+      const completion = new Promise(resolve => { finish = resolve; });
+      await page.route(localPoll, async route => route.fulfill(await completion), { times: 1 });
+      if (rejectFirst) await page.getByLabel("Docker host").selectOption("local");
+      else await page.getByRole("button", { name: "Reconnect", exact: true }).click();
+      await page.locator('[data-operation-url][data-status="running"][hidden]').waitFor({ state: "attached" });
+      if (!(await stack.evaluate(node => node.open))) await stack.locator(":scope > summary").click();
+      const action = await holdUpgrade();
+      const failed = { json: { Status: "failed", Output: "Local build failed" } };
+      if (!rejectFirst) {
+        finish(failed);
+        await page.locator('[data-operation-url][data-status="failed"]').waitFor({ state: "attached" });
+      }
+      action.respond({ status: 502, headers: { "X-Docklight-Outcome": "rejected" }, body: '<p role="alert">Another operation is running.</p>' });
+      const error = page.locator('[data-request-error="submission"]:focus');
+      await error.waitFor();
+      if (rejectFirst) finish(failed);
+      await page.waitForFunction(() => document.querySelector("[data-operation-message]").textContent.includes("Inventory refreshed."));
+      await assertLocalFailure();
+      assert.match(await error.textContent(), /Another operation is running/);
+      assert(await upgrade.isEnabled());
+    }
+    await page.route(`${base}/inventory?**`, route => route.abort("failed"), { times: 1 });
+    await page.getByRole("button", { name: "Reconnect", exact: true }).click();
+    await page.locator('[data-inventory-loading][aria-busy="false"]').waitFor();
+    await assertLocalFailure();
+    assert.match(await page.locator("[data-operation-message]").textContent(), /Operation failed\. Inventory unavailable/);
+    assert(await page.locator('[data-request-error="connection"]').isVisible());
+    await page.unroute(localPanel);
+    await page.unroute(localPoll);
+    await page.getByLabel("Docker host").selectOption("pi");
+    await page.waitForURL(`${base}/?host=pi`);
+    await page.waitForFunction(() => !document.querySelector("[data-navigating]"));
+    await page.route(`${base}/action`, route => route.fulfill({
+      status: 502, headers: { "X-Docklight-Outcome": "rejected" }, body: '<p role="alert">Agent rejected the action.</p>',
+    }), { times: 1 });
+    await form.getByRole("button", { name: "Upgrade web-running", exact: true }).press("Enter");
+    const rejection = page.locator("[data-request-error]:focus");
+    await rejection.waitFor();
+    assert.equal(await rejection.locator("p").textContent(), "Agent rejected the action.");
+    assert(await form.getByRole("button", { name: "Upgrade web-running", exact: true }).isEnabled());
     await page.route(`${base}/action`, route => route.abort("failed"));
-    await form.getByRole("button", { name: "Upgrade", exact: true }).click();
+    await form.getByRole("button", { name: "Upgrade web-running", exact: true }).click();
     await page.getByText(/Check host state before retrying/).waitFor();
-    assert.equal(await form.getByRole("button", { name: "Upgrade", exact: true }).isDisabled(), true, "uncertain submission can be replayed");
+    assert.equal(await form.getByRole("button", { name: "Upgrade web-running", exact: true }).isDisabled(), true, "uncertain submission can be replayed");
+    assert(await page.locator("[data-request-error]:focus").isVisible(), "uncertain submission left the error out of reach");
     await page.unroute(`${base}/action`);
     await page.getByRole("button", { name: "Reconnect", exact: true }).click();
     await page.waitForFunction(() => document.querySelector('.container-actions button[value="upgrade"]')?.disabled === false);
@@ -402,6 +561,10 @@ const assert = require("node:assert/strict");
     });
     assert.equal(cached.length, 7);
     assert(cached.every(url => url.startsWith(`${base}/static/`)), "private data entered service worker cache");
+    for (const url of await page.evaluate(() => [document.querySelector('script[src*="/app.js"]').src, document.querySelector('link[rel="stylesheet"]').href])) {
+      assert.match(new URL(url).search, /^\?v=[a-f0-9]{64}$/, "an old worker can serve unversioned dashboard assets");
+      assert(cached.includes(url), "service worker and document disagree on the current dashboard version");
+    }
     await context.setOffline(true);
     await page.reload();
     await page.getByRole("heading", { name: "Docklight is offline", exact: true }).waitFor();
@@ -411,6 +574,25 @@ const assert = require("node:assert/strict");
     await page.waitForFunction(() => window.initialHeld);
     await page.evaluate(() => window.releaseInitial());
     await page.locator("[data-inventory]").waitFor();
+    // Simulate a tab whose script predates the full-commit disclosure.
+    await page.evaluate(() => {
+      const nativeFetch = window.fetch;
+      window.fetch = (url, options) => {
+        delete options.headers["X-Docklight-Build-Details"];
+        return nativeFetch(url, options);
+      };
+    });
+    await page.getByLabel("Docker host").selectOption("pi");
+    await page.waitForURL(`${base}/?host=pi`);
+    await page.locator(".build-info summary").press("Enter");
+    assert.equal(await page.locator("[data-full-commit]").count(), 0, "legacy tab exposed unsynchronized hashes");
+    await page.getByRole("link", { name: "Reload to view full build commits" }).click();
+    await page.locator("[data-loading]").waitFor();
+    await page.waitForFunction(() => window.initialHeld);
+    await page.evaluate(() => window.releaseInitial());
+    await page.locator("[data-inventory]").waitFor();
+    await page.locator(".build-info summary").press("Enter");
+    assert.equal(await page.locator('[data-full-commit="agent"]:visible').textContent(), "b".repeat(40));
     assert.deepEqual(errors, []);
     await context.close();
 
@@ -419,6 +601,7 @@ const assert = require("node:assert/strict");
     await fallback.goto(`${base}/login`);
     await fallback.getByLabel("Admin password").fill("pw");
     await fallback.getByRole("button", { name: "Login", exact: true }).click();
+    assert.equal(await fallback.getByRole("button", { name: "Retry connection" }).count(), 0, "inert Retry exposed without JS");
     await fallback.getByRole("link", { name: "Load the server-rendered dashboard", exact: true }).click();
     await fallback.locator("[data-inventory]").waitFor();
     await noJS.close();

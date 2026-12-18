@@ -60,6 +60,11 @@ func TestBrowserShellDoesNotWaitForAgents(t *testing.T) {
 				if w.Code != 200 {
 					t.Fatalf("%s: %d %s", mode, w.Code, w.Body.String())
 				}
+				if mode == "ajax" || mode == "legacy-ajax" {
+					if strings.Contains(w.Body.String(), "data-full-commit") || !strings.Contains(w.Body.String(), `target="_self">Reload to view full build commits`) {
+						t.Fatal("an already-open older client could show stale expanded commits")
+					}
+				}
 				if mode == "shell" || mode == "worker" {
 					if calls.Load() != 0 || !strings.Contains(w.Body.String(), "data-loading") || !strings.Contains(w.Body.String(), "full=1") || strings.Contains(w.Body.String(), "data-inventory ") {
 						t.Fatal("shell must not read an agent; must provide a no-JavaScript link")

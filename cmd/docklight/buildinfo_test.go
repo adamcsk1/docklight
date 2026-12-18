@@ -67,8 +67,8 @@ func TestBuildCommitsFollowSelectedHost(t *testing.T) {
 				if w.Code != 200 || !strings.Contains(body, `data-ui-commit="`+buildinfo.Commit+`"`) || strings.Contains(body, "<script>") {
 					t.Fatalf("unsafe/missing build metadata for %s: %s", id, body)
 				}
-				if path == "/" && (!strings.Contains(body, ">"+want+"</span>") || !strings.Contains(body, `title="`+buildinfo.Commit+`"`)) {
-					t.Fatalf("wrong build display for %s: %s", id, body)
+				if path == "/" && (!strings.Contains(body, `data-build-component="agent">`+want+`</span>`) || !strings.Contains(body, `data-full-commit="ui">`+buildinfo.Commit+`</code>`)) {
+					t.Fatalf("wrong build display for %s", id)
 				}
 				if id == "a" || id == "b" {
 					if !strings.Contains(body, `data-agent-commit="`+strings.Repeat(id, 40)+`"`) {

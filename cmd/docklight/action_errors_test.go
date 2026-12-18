@@ -24,6 +24,9 @@ func TestActionRejectionsAndUncertainOutcomes(t *testing.T) {
 			a.routes().ServeHTTP(w, formRequest(a, cookie, "/action", values))
 			body := w.Body.String()
 			requireDocklightError(t, w, 502, "")
+			if (w.Header().Get("X-Docklight-Outcome") == "rejected") != (status >= 400 && status < 500) {
+				t.Fatal("only definite agent rejections may unlock the UI without reconnecting")
+			}
 			if w.Code != 502 || strings.Contains(body, "private-token") || strings.Contains(body, "outcome may be unknown") != (status >= 500 || status == 202) {
 				t.Fatalf("misleading rejection: %d %s", w.Code, body)
 			}
@@ -54,5 +57,19 @@ func TestActionValidationExplainsMissingConfirmation(t *testing.T) {
 	a.routes().ServeHTTP(w, formRequest(a, session(t, a), "/action", url.Values{"host": {"local"}, "kind": {"volume"}, "id": {"data"}, "operation": {"delete"}}))
 	if w.Code != 400 || !strings.Contains(w.Body.String(), "explicit confirmation required") || strings.Contains(w.Body.String(), "unknown") {
 		t.Fatalf("missing validation: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestComposeActionRequiresScopeBeforeSubmission(t *testing.T) {
+	a, actions := presentationApp(t)
+	cookie := session(t, a)
+	for _, operation := range []string{"build", "upgrade", "recreate"} {
+		w := httptest.NewRecorder()
+		values := url.Values{"host": {"pi"}, "kind": {"container"}, "id": {"stopped-id"}, "operation": {operation}, "scope": {""}}
+		a.routes().ServeHTTP(w, formRequest(a, cookie, "/action", values))
+		requireDocklightError(t, w, http.StatusBadRequest, "requires service or stack scope")
+	}
+	if len(actions) != 0 {
+		t.Fatal("single-container Compose action reached the agent")
 	}
 }
