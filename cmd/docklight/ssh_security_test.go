@@ -240,6 +240,52 @@ func TestSSHVerificationCannotBeSkippedAsOffline(t *testing.T) {
 	}
 }
 
+func TestSSHTrustRotationStopsMaintenanceBeforeReconnect(t *testing.T) {
+	a, _, _ := maintenanceApp(t)
+	h := &a.cfg.Hosts[1]
+	f := newSSHFixture(t, strings.TrimPrefix(h.URL, "http://"), "")
+	h.SSH = f.config
+	configure := func() {
+		t.Helper()
+		if err := configureHosts(a.cfg.Hosts); err != nil {
+			t.Fatal(err)
+		}
+		for _, host := range a.cfg.Hosts {
+			t.Cleanup(host.client.CloseIdleConnections)
+		}
+	}
+	configure()
+	run := &maintenanceRun{Status: "running", Config: a.configurationDigest(), Hosts: []maintenanceHost{{ID: h.ID, Locked: true}}}
+	if !a.saveRun(run) {
+		t.Fatal("cannot persist run")
+	}
+	// Allow a second key at the same path. The current server remains trusted.
+	other, _ := sshTestKey(t)
+	path := f.config.KnownHostsFile
+	keys, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys = append(keys, knownhosts.Line([]string{f.listener.Addr().String()}, other.PublicKey())+"\n"...)
+	if err := os.WriteFile(path, keys, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if a.configurationDigest() != run.Config {
+		t.Fatal("running transport did not retain its startup trust snapshot")
+	}
+	configure()
+	a.maintenanceTick(context.Background())
+	saved, err := a.loadMaintenance()
+	if err != nil || saved.Status != "attention" || saved.Message != maintenanceConfigChanged {
+		t.Fatal("trust change did not stop maintenance", err)
+	}
+	w := submitMaintenance(t, a, session(t, a), false)
+	requireDocklightError(t, w, http.StatusConflict, "Configuration changed")
+	if f.keyAttempts.Load() != 0 {
+		t.Fatal("contacted changed SSH host during renewal or recovery")
+	}
+}
+
 func TestSSHConfigurationDigestIncludesTransport(t *testing.T) {
 	a, agents, _ := maintenanceApp(t)
 	// Preserve the exact legacy representation for hosts without SSH.
@@ -294,7 +340,7 @@ func TestSSHConfigurationDigestIncludesTransport(t *testing.T) {
 				t.Fatal("maintenance continued after SSH transport change", err)
 			}
 			if agents[1].posts != 0 {
-				t.Fatal("lease renewed through changed transport before fingerprint check")
+				t.Fatal("job submitted through changed SSH transport")
 			}
 		})
 	}

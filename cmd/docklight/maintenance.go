@@ -763,6 +763,10 @@ func (app *App) maintenanceStart(w http.ResponseWriter, r *http.Request) {
 	}
 	var previous *maintenanceRun
 	if old != nil && old.Status != "success" {
+		if old.Config != app.configurationDigest() {
+			http.Error(w, maintenanceConfigChanged, http.StatusConflict)
+			return
+		}
 		previous = old
 	}
 	selected := r.PostForm["selected"]
@@ -839,6 +843,8 @@ func (run *maintenanceRun) stall(message string) {
 	}
 }
 
+const maintenanceConfigChanged = "Configuration changed; verify the original host configuration and SSH trust files before recovery"
+
 func (app *App) maintenanceTick(parent context.Context) {
 	app.maintenanceMu.Lock()
 	defer app.maintenanceMu.Unlock()
@@ -854,7 +860,7 @@ func (app *App) maintenanceTick(parent context.Context) {
 	}
 	if run.Config != app.configurationDigest() {
 		run.Status = "attention"
-		run.Message = "Configuration changed; restore original hosts.yml before recovery"
+		run.Message = maintenanceConfigChanged
 		app.saveRun(run)
 		return
 	}

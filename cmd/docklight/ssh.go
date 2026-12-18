@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"net"
@@ -21,6 +22,7 @@ type SSHConfig struct {
 	KeyFile        string `yaml:"key_file,omitempty"`
 	PasswordFile   string `yaml:"password_file,omitempty"`
 	KnownHostsFile string `yaml:"known_hosts_file"`
+	TrustDigest    string `yaml:"-"`
 }
 
 var errSSHVerification = errors.New("SSH handshake, authentication or host-key verification failed")
@@ -115,10 +117,20 @@ func (s *SSHConfig) dialer(agent *url.URL) (func(context.Context, string, string
 		}
 		auth = ssh.Password(string(password))
 	}
+	trust, err := os.ReadFile(s.KnownHostsFile)
+	if err != nil {
+		return nil, errors.New("cannot read SSH known_hosts_file")
+	}
 	verify, err := knownhosts.New(s.KnownHostsFile)
 	if err != nil {
 		return nil, errors.New("cannot load SSH known_hosts_file")
 	}
+	// knownhosts.New opens the path itself. Reject rotation during startup.
+	digest := sha256.Sum256(trust)
+	if current, err := os.ReadFile(s.KnownHostsFile); err != nil || sha256.Sum256(current) != digest {
+		return nil, errors.New("SSH known_hosts_file changed while loading")
+	}
+	s.TrustDigest = fmt.Sprintf("%x", digest)
 	address := net.JoinHostPort(u.Hostname(), port)
 	algos := ssh.SupportedAlgorithms()
 	config := &ssh.ClientConfig{
