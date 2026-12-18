@@ -25,6 +25,36 @@ type SSHConfig struct {
 
 var errSSHVerification = errors.New("SSH handshake, authentication or host-key verification failed")
 
+// A nonmatching key lets knownhosts resolve hashed names, wildcards and ports
+// before negotiation. The real server key still has to pass the same callback.
+type hostKeyProbe struct{ ssh.PublicKey }
+
+func (hostKeyProbe) Marshal() []byte { return nil }
+
+func preferredHostKeys(verify ssh.HostKeyCallback, address string, supported []string) []string {
+	var mismatch *knownhosts.KeyError
+	if !errors.As(verify(address, &net.TCPAddr{}, hostKeyProbe{}), &mismatch) {
+		return supported
+	}
+	pinned := make(map[string]bool)
+	for _, entry := range mismatch.Want {
+		if entry.Key.Type() == ssh.KeyAlgoRSA {
+			pinned[ssh.KeyAlgoRSASHA256], pinned[ssh.KeyAlgoRSASHA512] = true, true
+		} else {
+			pinned[entry.Key.Type()] = true
+		}
+	}
+	var preferred, other []string
+	for _, algo := range supported {
+		if pinned[algo] {
+			preferred = append(preferred, algo)
+		} else {
+			other = append(other, algo)
+		}
+	}
+	return append(preferred, other...)
+}
+
 func (s *SSHConfig) dialer(agent *url.URL) (func(context.Context, string, string) (net.Conn, error), error) {
 	u, err := url.Parse(s.URL)
 	if err != nil || u.Scheme != "ssh" || u.Hostname() == "" || u.User == nil || u.User.Username() == "" || u.Path != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.Opaque != "" || strings.ContainsAny(u.User.Username(), "\x00\r\n\t ") {
@@ -54,6 +84,16 @@ func (s *SSHConfig) dialer(agent *url.URL) (func(context.Context, string, string
 		if err != nil {
 			return nil, errors.New("SSH key_file must contain a valid, unencrypted private key")
 		}
+		if signer.PublicKey().Type() == ssh.KeyAlgoRSA {
+			rsa, ok := signer.(ssh.AlgorithmSigner)
+			if !ok {
+				return nil, errors.New("SSH RSA key requires SHA-2 support")
+			}
+			signer, err = ssh.NewSignerWithAlgorithms(rsa, []string{ssh.KeyAlgoRSASHA256, ssh.KeyAlgoRSASHA512})
+			if err != nil {
+				return nil, err
+			}
+		}
 		auth = ssh.PublicKeys(signer)
 	} else {
 		password, err := os.ReadFile(s.PasswordFile)
@@ -69,8 +109,15 @@ func (s *SSHConfig) dialer(agent *url.URL) (func(context.Context, string, string
 	if err != nil {
 		return nil, errors.New("cannot load SSH known_hosts_file")
 	}
-	config := &ssh.ClientConfig{User: u.User.Username(), Auth: []ssh.AuthMethod{auth}, HostKeyCallback: verify}
 	address := net.JoinHostPort(u.Hostname(), port)
+	algos := ssh.SupportedAlgorithms()
+	config := &ssh.ClientConfig{
+		Config:            ssh.Config{KeyExchanges: algos.KeyExchanges, Ciphers: algos.Ciphers, MACs: algos.MACs},
+		User:              u.User.Username(),
+		Auth:              []ssh.AuthMethod{auth},
+		HostKeyCallback:   verify,
+		HostKeyAlgorithms: preferredHostKeys(verify, address, algos.HostKeys),
+	}
 	agentPort := agent.Port()
 	if agentPort == "" {
 		agentPort = "80"

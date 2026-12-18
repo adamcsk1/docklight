@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
 	"encoding/json"
 	"encoding/pem"
@@ -96,6 +98,20 @@ func newSSHFixture(t *testing.T, target, mode string) *sshFixture {
 			}
 			return nil, nil
 		}
+	}
+	if mode == "multi-key" {
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		other, err := ssh.NewSignerFromKey(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		serverConfig.AddHostKey(other)
+	}
+	if mode == "legacy-kex" {
+		serverConfig.KeyExchanges = []string{ssh.InsecureKeyExchangeDH14SHA1}
 	}
 	serverConfig.AddHostKey(host)
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -199,7 +215,7 @@ func TestSSHAgentRequestsReuseAndReconnect(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]bool{"ok": true})
 	}))
 	defer agent.Close()
-	f := newSSHFixture(t, strings.TrimPrefix(agent.URL, "http://"), "")
+	f := newSSHFixture(t, strings.TrimPrefix(agent.URL, "http://"), "multi-key")
 	hosts := []Host{{ID: "vps", Name: "VPS", URL: agent.URL, Token: token, SSH: f.config}}
 	if err := configureHosts(hosts); err != nil {
 		t.Fatal(err)
@@ -243,7 +259,7 @@ func TestSSHAgentRequestsReuseAndReconnect(t *testing.T) {
 }
 
 func TestSSHRejectsUntrustedServerAndWrongKey(t *testing.T) {
-	for _, failure := range []string{"unknown-host", "changed-host", "wrong-key", "denied-target"} {
+	for _, failure := range []string{"unknown-host", "changed-host", "wrong-key", "denied-target", "legacy-kex"} {
 		t.Run(failure, func(t *testing.T) {
 			var reached atomic.Bool
 			agent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { reached.Store(true) }))
@@ -252,7 +268,7 @@ func TestSSHRejectsUntrustedServerAndWrongKey(t *testing.T) {
 			if failure == "denied-target" {
 				target = "127.0.0.1:1"
 			}
-			f := newSSHFixture(t, target, "")
+			f := newSSHFixture(t, target, failure)
 			switch failure {
 			case "unknown-host":
 				if err := os.WriteFile(f.config.KnownHostsFile, nil, 0600); err != nil {
