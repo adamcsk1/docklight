@@ -15,8 +15,10 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"golang.org/x/crypto/ssh/knownhosts"
 )
@@ -121,6 +123,41 @@ func TestSSHPasswordAuthentication(t *testing.T) {
 				t.Fatal("password authentication fell back to a key")
 			}
 		})
+	}
+}
+
+func TestSSHBackoffLimitsConcurrentLogins(t *testing.T) {
+	f := newSSHFixture(t, "127.0.0.1:8081", "password")
+	setSSHTestPassword(t, f.config, "wrong-test-password")
+	hosts := []Host{{ID: "vps", Name: "VPS", URL: "http://127.0.0.1:8081", Token: strings.Repeat("t", 32), SSH: f.config}}
+	if err := configureHosts(hosts); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(hosts[0].client.CloseIdleConnections)
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			err := hosts[0].maintenanceCall(context.Background(), "GET", "/v1/maintenance", nil, nil, nil)
+			if !errors.Is(err, errMaintenanceSSH) {
+				t.Errorf("authentication cooldown treated as offline: %v", err)
+			}
+		})
+	}
+	wg.Wait()
+	if n := f.passwordAttempts.Load(); n != 1 {
+		t.Fatalf("got %d password attempts during cooldown", n)
+	}
+}
+
+func TestSSHBackoffCapsDelay(t *testing.T) {
+	var b sshBackoff
+	now := time.Now()
+	for _, minutes := range []time.Duration{1, 2, 4, 8, 15, 15} {
+		b.failed(now)
+		if got := b.until.Sub(now); got != minutes*time.Minute {
+			t.Fatalf("retry delay = %v, want %v", got, minutes*time.Minute)
+		}
+		now = b.until
 	}
 }
 

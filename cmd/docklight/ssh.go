@@ -25,6 +25,16 @@ type SSHConfig struct {
 
 var errSSHVerification = errors.New("SSH handshake, authentication or host-key verification failed")
 
+type sshBackoff struct {
+	delay time.Duration
+	until time.Time
+}
+
+func (b *sshBackoff) failed(now time.Time) {
+	b.delay = min(15*time.Minute, max(time.Minute, 2*b.delay))
+	b.until = now.Add(b.delay)
+}
+
 // A nonmatching key lets knownhosts resolve hashed names, wildcards and ports
 // before negotiation. The real server key still has to pass the same callback.
 type hostKeyProbe struct{ ssh.PublicKey }
@@ -126,12 +136,24 @@ func (s *SSHConfig) dialer(agent *url.URL) (func(context.Context, string, string
 		}
 	}
 	target := net.JoinHostPort(agent.Hostname(), agentPort)
+	// Serialize setup per host so simultaneous polls cannot exhaust login attempts.
+	setup := make(chan struct{}, 1)
+	var backoff sshBackoff
 	return func(ctx context.Context, network, destination string) (net.Conn, error) {
 		if network != "tcp" || destination != target {
 			return nil, errors.New("SSH transport refused unexpected agent destination")
 		}
 		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
+		select {
+		case setup <- struct{}{}:
+			defer func() { <-setup }()
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		if time.Now().Before(backoff.until) {
+			return nil, fmt.Errorf("%w: retry delayed", errSSHVerification)
+		}
 		raw, err := (&net.Dialer{KeepAlive: 30 * time.Second}).DialContext(ctx, "tcp", address)
 		if err != nil {
 			return nil, fmt.Errorf("SSH connection failed: %w", err)
@@ -147,9 +169,13 @@ func (s *SSHConfig) dialer(agent *url.URL) (func(context.Context, string, string
 		conn, channels, requests, err := ssh.NewClientConn(raw, address, config)
 		if err != nil {
 			raw.Close()
+			if ctx.Err() == nil {
+				backoff.failed(time.Now())
+			}
 			// Fail closed for all handshake errors; none qualify for offline-skipping.
 			return nil, fmt.Errorf("%w: %w", errSSHVerification, err)
 		}
+		backoff = sshBackoff{}
 		client := ssh.NewClient(conn, channels, requests)
 		channel, err := client.DialContext(ctx, "tcp", target)
 		if err != nil {
