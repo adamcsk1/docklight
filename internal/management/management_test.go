@@ -58,8 +58,12 @@ func (f *fixture) run(ctx context.Context, dir string, out io.Writer, args ...st
 	f.calls = append(f.calls, append([]string{}, args...))
 	write := func(v any) error { return json.NewEncoder(out).Encode(v) }
 	if reflect.DeepEqual(args[:min(2, len(args))], []string{"container", "ls"}) {
-		_, err := io.WriteString(out, testID)
-		return err
+		for _, c := range f.containers {
+			if _, err := fmt.Fprintln(out, c.ID); err != nil {
+				return err
+			}
+		}
+		return nil
 	}
 	if reflect.DeepEqual(args[:min(2, len(args))], []string{"container", "inspect"}) {
 		if len(args) == 5 && args[2] == "--format" {
@@ -461,6 +465,32 @@ func TestRestartTargetsRunningContainersOnly(t *testing.T) {
 		if !slices.Equal(got, tc.want) {
 			t.Fatalf("restart %s %s: %v", tc.id, tc.scope, got)
 		}
+	}
+}
+
+func TestRestartRejectsStaleInventoryBeforeMutation(t *testing.T) {
+	for _, change := range []string{"missing", "id-as-name"} {
+		t.Run(change, func(t *testing.T) {
+			f := newFixture(t)
+			removed := strings.Repeat("c", 64)
+			f.containers[0].Name = "/" + removed
+			f.e.Run = func(ctx context.Context, dir string, out io.Writer, args ...string) error {
+				if args[1] == "ls" {
+					_, err := fmt.Fprintln(out, testID, removed)
+					return err
+				}
+				if args[1] == "inspect" && args[2] != "--format" && change == "id-as-name" {
+					return json.NewEncoder(out).Encode([]inspectContainer{f.containers[0], f.containers[0]})
+				}
+				if args[1] == "restart" {
+					t.Fatal("restart dispatched from a stale inventory")
+				}
+				return f.run(ctx, dir, out, args...)
+			}
+			if err := f.e.Execute(t.Context(), Action{Kind: "container", Operation: "restart", ID: testID, Scope: "service"}, io.Discard); err == nil {
+				t.Fatal("accepted inconsistent container IDs")
+			}
+		})
 	}
 }
 
