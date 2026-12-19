@@ -14,7 +14,8 @@
 {{define "csrf"}}<input type="hidden" name="csrf_token" value="{{.CSRF}}">{{end}}
 {{/* Chrome can skip disabled submitters. A dialog submission outside a dialog sends nothing.
      Point older scripts that ignore formmethod at a GET-only route. */}}
-{{define "mutation_fields"}}<input type="submit" hidden formmethod="dialog" formnovalidate formaction="{{.Base}}/">{{template "csrf" .}}{{end}}
+{{define "full_field"}}{{if .Full}}<input type="hidden" name="full" value="1">{{end}}{{end}}
+{{define "mutation_fields"}}<input type="submit" hidden formmethod="dialog" formnovalidate formaction="{{.Base}}/">{{template "csrf" .}}{{template "full_field" .}}{{end}}
 {{define "request_id"}}<input type="hidden" name="request_id" value="{{newRequestID}}">{{end}}
 
 {{define "layout_start"}}
@@ -24,11 +25,11 @@
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
   <header class="topbar">
-    <a class="brand" href="{{.Base}}/?host={{.HostID}}">Docklight</a>
+    <a class="brand" href="{{.Base}}/?host={{.HostID}}{{if .Full}}&amp;full=1{{end}}">Docklight</a>
     <nav class="nav" aria-label="Main navigation">
-      <a href="{{.Base}}/?host={{.HostID}}" {{if not .View}}aria-current="page"{{end}}>containers</a>
-      <a href="{{.Base}}/?host={{.HostID}}&amp;view=cleanup" {{if eq .View "cleanup"}}aria-current="page"{{end}}>cleanup</a>
-      {{if and .Master (not .Blocked)}}<a href="{{.Base}}/?host={{.HostID}}&amp;view=maintenance" {{if eq .View "maintenance"}}aria-current="page"{{end}}>maintenance</a>{{end}}
+      <a href="{{.Base}}/?host={{.HostID}}{{if .Full}}&amp;full=1{{end}}" {{if not .View}}aria-current="page"{{end}}>containers</a>
+      <a href="{{.Base}}/?host={{.HostID}}&amp;view=cleanup{{if .Full}}&amp;full=1{{end}}" {{if eq .View "cleanup"}}aria-current="page"{{end}}>cleanup</a>
+      {{if and .Master (not .Blocked)}}<a href="{{.Base}}/?host={{.HostID}}&amp;view=maintenance{{if .Full}}&amp;full=1{{end}}" {{if eq .View "maintenance"}}aria-current="page"{{end}}>maintenance</a>{{end}}
     </nav>
     <form method="post" action="{{.Base}}/logout">
       {{template "csrf" .}}
@@ -39,8 +40,9 @@
     <section class="page-head">
       <div><p class="eyebrow">docker host management</p><h1 tabindex="-1">{{.Title}}</h1><p class="metric-line">{{if eq .View "maintenance"}}Fleet maintenance{{else if or .Loading .Deferred}}Loading host inventory…{{else}}{{len .Inventory.Containers}} containers · {{len .Inventory.Resources}} resources{{end}}</p></div>
       <form class="host-form" method="get" action="{{.Base}}/">
+        {{template "full_field" .}}
         {{if eq .View "maintenance"}}<p class="form-hint">Coordinator: <span data-coordinator>{{range .Hosts}}{{if eq $.HostID .ID}}{{.Name}}{{end}}{{end}}</span></p>
-        <p><a class="button button-ghost" href="{{.Base}}/?host={{.HostID}}&amp;view=maintenance">Refresh maintenance status</a></p>{{end}}
+        <p><a class="button button-ghost" href="{{.Base}}/?host={{.HostID}}&amp;view=maintenance{{if .Full}}&amp;full=1{{end}}">Refresh maintenance status</a></p>{{end}}
         {{/* Keep hidden host controls as navigation context for current and cached PWA clients. */}}
         <label for="host" {{if eq .View "maintenance"}}hidden{{end}}>Docker host</label>
         {{if .View}}<input type="hidden" name="view" value="{{.View}}">{{end}}

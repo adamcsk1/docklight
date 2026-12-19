@@ -43,7 +43,7 @@ func imageUpdateApp(t *testing.T, extra ...management.Container) (*App, *atomic.
 		case "/v1/inventory":
 			_ = json.NewEncoder(w).Encode(management.Inventory{Containers: containers, Resources: []management.Resource{{ID: old, Name: "registry.example/web:latest", Kind: "image", UsedBy: []string{"web-1", "web-2"}}}})
 		case "/v1/jobs/update-view":
-			_ = json.NewEncoder(w).Encode(management.Job{ID: "update-view", Status: "success", Action: management.Action{Kind: "container", Operation: "upgrade"}})
+			_ = json.NewEncoder(w).Encode(management.Job{ID: "update-view", Status: "running", Action: management.Action{Kind: "container", Operation: "upgrade"}})
 		default:
 			maintenance.serve(w, r)
 		}

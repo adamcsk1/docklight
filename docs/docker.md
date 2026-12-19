@@ -24,7 +24,9 @@ hosts:
 
 Secrets in this YAML are literal; environment substitution is not performed. Mount it read-only and restart the UI after changing hosts. Host configuration intentionally stays in an administrator-owned file rather than exposing credentials through the browser.
 
-With JavaScript enabled, changing the Docker host connects immediately and clears confirmations. **Reconnect** reloads the selected host on demand. Without JavaScript, follow **Load the server-rendered dashboard** and use **Reconnect** to apply your selection.
+With JavaScript enabled, changing the Docker host connects immediately and clears confirmations. **Reconnect** reloads the selected host on demand. Without JavaScript, follow **Load the server-rendered dashboard** and use **Reconnect** to apply your selection. Dashboard links and form submissions keep you in the server-rendered view.
+
+If Docklight cannot verify operation status, you can still inspect available inventory. Use **Reconnect** before making changes. If an older tab prompts you to reload after an upgrade, reload the tab to view the result without submitting the action again.
 
 Review **Target** before acting on a container. **Service** targets all replicas of one service. **Whole stack** targets existing services in the project: **Build** applies only to services with a `build:` definition and **Upgrade** only to those without one. **This container** supports only Start, Stop and Delete stopped. For management containers, **Update** always targets all replicas of the Compose service. Use Space to toggle a confirmation checkbox, then activate the intended button. With JavaScript enabled, changing the target or detecting a replaced replica during refresh clears the affected confirmation.
 
@@ -406,19 +408,25 @@ The UI adds an `image_updates` table. Back up the UI database before upgrading; 
 
 ## Storage and recovery
 
-- UI `/data`: `sessions.db` for maintenance, output acknowledgements and image-check/delivery state; host configuration, optional notification configuration and CA certificates.
+- UI `/data`: `sessions.db` for maintenance and image-check/delivery state; host configuration, optional notification configuration and CA certificates.
 - Agent `/data`: persisted jobs/results (latest 100 completed operations), temporary image overrides and Buildx state when `BUILDX_CONFIG=/data/buildx`.
 - Original Compose files and application volumes are never edited/deleted by Docklight.
 
 There is no Activity menu or operation-history list. After submitting an action, its result page shows progress, output and errors. Keep that URL to revisit the result. Agents retain bounded job records for result retrieval, restart recovery and management-update safety; removing the history UI does not remove these safeguards or delete existing records. Login failures and submitted-operation receipts are written to UI container logs.
 
-With JavaScript enabled, Docklight checks running operations every three seconds. **Follow output** starts on. Scroll up in the log or uncheck it to pause the display while status checks continue. Turn it back on to see the latest lines, including any final errors. Pausing does not acknowledge the output or stop the operation.
+The **Operation** bar shows the selected host's active or latest operation. A new submission opens its log. Switching hosts, reconnecting or returning to the dashboard shows the compact summary. Click the summary or press Enter or Space to toggle the log. Completion and failure update the status without changing your choice.
+
+With JavaScript enabled, Docklight checks running operations every three seconds even when the log is closed. Scroll up or select **Pause output** to freeze the displayed log while status checks continue. Select **Jump to latest** to catch up, including any final errors. Pausing or collapsing the log does not stop the operation.
+
+If an automatic status check fails, Docklight disables actions until polling recovers. If **Reconnect** fails for the same host, the previous log remains available and actions stay disabled until a successful reconnect. If the agent no longer has the job, polling stops and the bar shows **unavailable**. Use **Reconnect** to verify host state before making changes.
+
+If you lose the response to an action, use **Reconnect** on **Containers** or **Cleanup** and check the result before retrying. Opening an older result or visiting **Maintenance** does not verify the action. Docklight never resubmits it automatically.
 
 Temporary agent disconnects are retried without reloading or resubmitting the operation. On success or failure, container and resource lists refresh in place, with three checks spaced three seconds apart to catch delayed Docker state changes. Failed inventory requests keep the existing lists visible and show a retry/error message. If the targets change, review and confirm the new selection. Without JavaScript, reload manually to see progress or current inventory.
 
 The history-list API (`GET /v1/jobs`) has also been removed. Update the UI and agents together: older UIs still request that endpoint. Submitting operations (`POST /v1/jobs`) and retrieving a specific result (`GET /v1/jobs/{id}`) remain supported.
 
-The UI keeps the historical filename `/data/sessions.db` for compatibility. It ignores legacy session rows and never writes new sessions to disk. The database contains no usernames, stack configuration or notification credentials. Known schemas receive additive migrations; unknown schemas are refused. Backups are not automatic. Changing databases loses acknowledgement/notification history and changes coordinator identity; do not replace a coordinating UI's database without reviewing its agent registrations and interrupted maintenance first.
+The UI keeps the historical filename `/data/sessions.db` for compatibility. It ignores legacy session and output acknowledgement rows and never writes new sessions to disk. The database contains no usernames, stack configuration or notification credentials. Known schemas receive additive migrations; unknown schemas are refused. Backups are not automatic. Changing databases loses notification history and changes coordinator identity; do not replace a coordinating UI's database without reviewing its agent registrations and interrupted maintenance first.
 
 Operations continue after a browser/UI disconnect. Agent restart marks unfinished ordinary jobs failed with an **unknown outcome** warning; it does not retry destructive operations. Update jobs reconnect to their detached helper. While a management update is unresolved, further mutations are blocked. If a helper was manually removed or an agent died before launching it, inspect Docker manually; stop the agent, back up its data, remove the affected `job-<uuid>.json`, then restart. Do not clear uncertain jobs without checking the host.
 

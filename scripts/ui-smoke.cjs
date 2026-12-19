@@ -105,9 +105,6 @@ const path = require("node:path");
         await result.waitFor();
         assert(await moved.evaluate(el => el !== document.body && el === document.activeElement), "late acceptance stole focus");
         await result.focus();
-        const previous = await page.locator("[data-inventory]").elementHandle();
-        await page.waitForFunction(node => !node.isConnected, previous);
-        assert.match(await page.locator("[data-operation-message]").textContent(), /Inventory refreshed/);
         assert.match(await page.locator("[data-submission-status]").textContent(), /^Operation accepted\./, "old job replaced acceptance feedback");
         assert.equal(await page.locator("[data-ui-status]").textContent(), "", "old job announced success over a newer acceptance");
         assert(await remove.isDisabled(), "old inventory refresh unlocked the accepted action");
@@ -129,9 +126,8 @@ const path = require("node:path");
           await form.getByRole("button", { name: "Start web-stopped", exact: true }).press("Enter");
           const alert = page.locator("[data-request-error]:focus");
           await alert.waitFor();
-          await page.waitForFunction(node => !node.isConnected, await page.locator("[data-inventory]").elementHandle());
-          assert(await page.locator("[data-operation-url]").isHidden());
-          assert.match(await page.locator("[data-operation-message]").textContent(), /Operation success\. Inventory refreshed/);
+          assert(await page.locator(".operation-summary").isVisible());
+          assert(await page.locator("#operation-output").isHidden());
           assert.equal(await page.locator("[data-ui-status]").textContent(), "", "old job announced success over a newer failure");
           assert.match(await alert.textContent(), rejected ? /New action failed/ : /Check host state before retrying/);
           assert.equal(await scope.isEnabled(), rejected);
@@ -262,20 +258,25 @@ const path = require("node:path");
       await waitForJob();
       await assertLayout();
       assert((await page.getByLabel("Operation output").textContent()).includes("<script>not executable</script>"));
-      const title = await page.locator("#operation-title").boundingBox();
+      const summary = page.locator(".operation-summary");
+      assert.match(await summary.textContent(), /start service via\s+web-stopped/);
+      assert.equal(await summary.locator("time").textContent(), "Started 2026-03-01 10:42 UTC");
+      const title = await summary.locator("[data-operation-container]").boundingBox();
       const status = await page.locator("[data-operation-status]").boundingBox();
-      const close = await page.getByRole("button", { name: "Acknowledge output", exact: true }).boundingBox();
+      assert((await summary.boundingBox()).height >= 44, "operation summary has a small hit target");
       if (width >= 900) {
         assert(Math.abs(title.y + title.height / 2 - status.y - status.height / 2) <= 2, "operation title/status not vertically aligned");
-        assert(status.x - title.x - title.width <= 25, "status pill separated from operation title");
-        assert(close.x > status.x + status.width, "Close output not right of title/status");
-      } else {
-        assert(close.y >= Math.max(title.y + title.height, status.y + status.height), "mobile close control overlaps operation heading");
+        assert(status.x - title.x - title.width <= 25, "status pill separated from operation target");
       }
-      await page.getByRole("button", { name: "Acknowledge output", exact: true }).click();
-      await page.waitForURL(url => url.searchParams.get("job") === jobID && url.searchParams.get("output") === "hidden");
+      const jobURL = page.url();
+      await summary.press("Space");
       assert.equal(await page.getByLabel("Operation output").isVisible(), false);
-      assert.equal(await page.getByRole("link", { name: "Show output", exact: true }).isVisible(), true);
+      assert(await summary.evaluate(el => document.activeElement === el && getComputedStyle(el).outlineStyle !== "none"));
+      assert(await page.locator("[data-operation-status]").isVisible());
+      await summary.press("Enter");
+      assert(await page.getByLabel("Operation output").isVisible());
+      await summary.press("Enter");
+      assert.equal(page.url(), jobURL);
       await webGroup.locator(":scope > summary").click();
       await row("web-stopped").locator(".secondary-actions > summary").click();
       await row("web-stopped").getByRole("button", { name: "Build web-stopped", exact: true }).click();
@@ -561,12 +562,13 @@ const path = require("node:path");
         return true;
       };
       assert.equal(await atEnd(), true, "initial log not scrolled to end");
-      const follow = page.getByRole("checkbox", { name: "Follow output", exact: true });
-      await follow.focus();
+      const summary = page.locator(".operation-summary");
+      const follow = page.getByRole("button", { name: "Jump to latest", exact: true });
+      await page.getByRole("button", { name: "Pause output", exact: true }).focus();
       await page.keyboard.press("Tab");
       assert(await page.locator("pre:focus").isVisible());
       await page.keyboard.press("Home");
-      await page.waitForFunction(() => !document.querySelector("[data-follow] input").checked);
+      await follow.waitFor();
       const original = await output.textContent();
       await page.evaluate(() => {
         window.repeatedStatus = 0;
@@ -581,37 +583,44 @@ const path = require("node:path");
         assert.equal(await output.evaluate(log => log.scrollTop), 0, "poll forced reader to end");
       }
       assert.equal(await page.evaluate(() => window.repeatedStatus), 0, "unchanged status announced again");
-      assert((await page.locator("[data-operation-message]").textContent()).includes("two hours"), "poll discarded build timeout notice");
+      assert((await page.locator("[data-ui-status]").textContent()).includes("two hours"), "poll discarded build timeout notice");
       await follow.press("Space");
       await page.waitForFunction(() => document.querySelector(".operation-output").textContent.endsWith("running output"));
       assert.equal(await atEnd(), true, "resuming did not catch up to the latest output");
       assert.equal(await page.evaluate(() => window.operationPageMarker), "unchanged", "poll reloaded page");
-      await page.getByRole("button", { name: "Acknowledge output", exact: true }).click();
-      await page.waitForURL(url => url.searchParams.get("output") === "hidden");
-      await page.waitForFunction(() => document.querySelector("[data-operation-message]").textContent.includes("Retrying automatically"));
+      await summary.press("Enter");
+      await page.waitForFunction(() => document.querySelector("[data-ui-status]").textContent.includes("Retrying automatically"));
       assert.equal(await page.locator("[data-ui-status]").isVisible(), true, "hidden output concealed connection feedback");
       assert((await page.locator("[data-ui-status]").textContent()).includes("Reconnecting to agent"));
-      await page.getByRole("link", { name: "Show output", exact: true }).click();
+      assert.equal(await page.locator(".container-actions button:enabled").count(), 0, "failed poll left actions enabled");
+      if (terminal === "failed") {
+        await page.route(`${base}/?**`, route => route.abort(), { times: 1 });
+        await page.getByRole("button", { name: "Reconnect", exact: true }).click();
+        await page.locator('[data-request-error="connection"]').waitFor();
+        assert.match(await page.locator("[data-ui-status]").textContent(), /Reconnecting to agent/);
+        assert.equal(await page.locator(".container-actions button:enabled").count(), 0);
+      }
+      await summary.press("Space");
       assert.equal(navigations, 0, "transient disconnect reloaded page");
       await page.waitForFunction(() => document.querySelector("[data-operation-status]").textContent === "updating");
+      assert.equal(await web.getByRole("button", { name: "Upgrade web-running", exact: true }).isEnabled(), terminal === "success",
+        "poll recovery should clear only the automatic connection lock");
       assert.equal(await atEnd(), true);
       assert.equal(await output.locator("script").count(), 0, "polled output executed as markup");
       assert((await output.textContent()).includes("<script>not executable</script>"));
       assert.equal(navigations, 0, "running operation navigated page");
-      await page.getByRole("button", { name: "Acknowledge output", exact: true }).click();
-      await page.waitForURL(url => url.searchParams.get("output") === "hidden");
+      await summary.click();
       assert.equal(await output.isVisible(), false, "Close output did not hide panel");
       assert.equal(navigations, 0, "closing output navigated page");
-      await page.getByRole("link", { name: "Show output", exact: true }).click();
-      assert.equal(await output.isVisible(), true, "Show output did not restore panel");
+      await summary.click();
+      assert.equal(await output.isVisible(), true, "disclosure did not restore output");
       assert.equal(await atEnd(), true, "reopened output lost auto-scroll");
       assert.equal(navigations, 0, "reopening output navigated page");
       if (terminal === "failed") {
         await output.press("PageUp");
-        await page.waitForFunction(() => !document.querySelector("[data-follow] input").checked);
+        await follow.waitFor();
       }
-      await page.getByRole("button", { name: "Acknowledge output", exact: true }).click();
-      await page.waitForURL(url => url.searchParams.get("output") === "hidden");
+      await summary.press("Enter");
       await page.waitForFunction(status => document.querySelector("[data-operation-status]").textContent === status, terminal);
       assert.equal(navigations, 0, "completion must update inventory without page navigation");
       assert.equal(await output.isVisible(), false, "completion reopened dismissed panel");
@@ -626,14 +635,24 @@ const path = require("node:path");
       }
       await ui.check();
       await agent.check();
+      if (terminal === "success") {
+        await page.route(`${base}/action`, route => route.fulfill({
+          status: 409, body: '<p role="alert">New action rejected</p>',
+        }), { times: 1 });
+        await web.getByRole("button", { name: "Upgrade web-running", exact: true }).click();
+        await page.getByText("New action rejected", { exact: true }).waitFor();
+      }
       releaseInventory();
-      await page.waitForFunction(() => document.querySelector("[data-operation-message]").textContent.includes("inventory temporarily unavailable"));
-      assert((await page.locator("[data-ui-status]").textContent()).includes(`Operation ${terminal}`), "inventory failure obscured the job result");
+      await page.waitForFunction(() => document.querySelector("[data-ui-status]").textContent.includes("Inventory temporarily unavailable"));
+      const warning = await page.locator("[data-ui-status]").textContent();
+      if (terminal === "success") assert.doesNotMatch(warning, /Operation success/);
+      else assert.match(warning, /Operation failed/);
       assert.equal(await page.locator('[data-build-component="agent"]').textContent(), "unavailable", "failed refresh retained stale agent commit");
       assert.equal(await page.getByRole("row").filter({ has: page.getByText("standalone", { exact: true }) }).count(), 0, "standalone group should remain collapsed");
       assert.equal(await page.locator('details.stack-group[data-project=""]').count(), 1, "inventory failure wiped existing rows");
       await page.locator('details.stack-group[data-project=""] > summary').focus();
       await page.locator("#containers-title:focus").waitFor();
+      assert.doesNotMatch(await page.locator("[data-ui-status]").textContent(), /Retrying automatically/);
       assert(await ui.isChecked(), "unchanged management service lost confirmation");
       await page.waitForFunction(() => document.querySelector("[data-inventory]").textContent.includes("web-updated"));
       assert(await page.locator("#containers-title:focus").isVisible(), "subsequent inventory refresh lost heading focus");
@@ -652,16 +671,20 @@ const path = require("node:path");
       assert.equal(await web.getByRole("row").filter({ has: page.getByText("web-running", { exact: true }) }).locator(".badge-exited").count(), 1, "stop left stale running state");
       assert.equal(await page.locator('details.stack-group[data-project=""]').count(), 0, "deleted container remained listed");
       assert.equal(await page.locator('[name="id"][value="unused-volume"]').count(), 0, "deleted resource remained listed");
-      await page.getByRole("link", { name: "Show output", exact: true }).click();
+      await summary.press("Enter");
       if (terminal === "failed") {
-        assert(!(await follow.isChecked()), "completion silently resumed a paused log");
+        assert(await follow.isVisible(), "completion silently resumed a paused log");
         assert((await output.textContent()).endsWith("updating output"), "completion replaced paused output");
-        await page.route(`${base}/?host=pi`, route => route.fulfill({ status: 503 }), { times: 1 });
+        await page.route(`${base}/?full=1&host=pi`, route => route.fulfill({
+          status: 503, body: '<p role="alert">Reconnect unavailable</p>',
+        }), { times: 1 });
         await page.getByRole("button", { name: "Reconnect", exact: true }).press("Enter");
-        await page.locator("[data-request-error]").waitFor();
-        assert(!(await follow.isChecked()), "failed reconnect resumed paused output");
+        await page.locator("[data-request-error]").filter({ hasText: "Reconnect unavailable" }).waitFor();
+        assert.equal(await page.locator(".container-actions button:enabled").count(), 0, "failed dashboard reconnect unlocked stale controls");
+        assert(await follow.isVisible(), "failed reconnect resumed paused output");
         assert((await output.textContent()).endsWith("updating output"), "failed reconnect replaced paused output");
         await follow.press("Space");
+        assert(await output.evaluate(el => el === document.activeElement), "final jump lost keyboard focus");
         assert((await output.textContent()).endsWith("failed output"), "failed reconnect lost the terminal error");
       }
       assert.equal(await atEnd(), true, "completed log not scrolled to end");
@@ -678,7 +701,7 @@ const path = require("node:path");
         const log = document.querySelector(".operation-output");
         return log.scrollHeight - log.clientHeight - log.scrollTop <= 2;
       }, null, { timeout: 1000 });
-      assert(await follow.isChecked(), "resizing the log paused automatic following");
+      assert(await follow.isHidden(), "resizing the log paused automatic following");
       assert.deepEqual(errors, [], "operation polling caused JavaScript errors");
       console.log(`PASS ${base}: async log/status/inventory, delayed Docker state, preserved accordions/output and reconnect (${terminal})`);
       await context.close();
@@ -696,19 +719,18 @@ const path = require("node:path");
       await page.route(`${base}/?host=pi`, route => route.fulfill({ status: 503 }), { times: 2 });
       await page.goto(`${base}/?host=pi&job=live-expired`);
       await page.locator("[data-operation-url]").waitFor();
+      await page.locator(".operation-summary").press("Enter");
       assert((await page.locator("[data-ui-status]").textContent()).includes("Waiting for output"), "empty logs have no waiting feedback");
       const reconnect = page.getByRole("button", { name: "Reconnect", exact: true });
       await reconnect.click();
       await page.locator("[data-request-error]").waitFor();
-      assert.equal((await page.locator("[data-operation-message]").textContent()).match(/Waiting for output/g)?.length, 1);
+      assert.equal((await page.locator("[data-ui-status]").textContent()).match(/Waiting for output/g)?.length, 1);
       await page.waitForFunction(() => document.querySelector("[data-ui-status]").textContent.includes("Reconnecting to agent"));
       await reconnect.click();
       await page.getByText("Recovered build output", { exact: true }).waitFor();
-      for (const selector of ["[data-ui-status]", "[data-operation-message]"]) {
-        const text = await page.locator(selector).textContent();
-        assert.match(text, /Build running;.*two hours/);
-        assert.doesNotMatch(text, /Reconnecting|Waiting for output/);
-      }
+      const text = await page.locator("[data-ui-status]").textContent();
+      assert.match(text, /Build running;.*two hours/);
+      assert.doesNotMatch(text, /Reconnecting|Waiting for output/);
       await context.clearCookies();
       await page.waitForURL(`${base}/login?expired=1`);
       assert(await page.getByText(/Your session has ended/).isVisible());

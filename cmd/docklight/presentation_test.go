@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -38,6 +39,7 @@ func presentationApp(t *testing.T, uniqueJobs ...bool) (*App, chan management.Ac
 	var successPolls, failedPolls, expiredPolls atomic.Int32
 	var completed atomic.Bool
 	var inventoryChecks atomic.Int32
+	var submitted sync.Map
 	agent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
@@ -80,6 +82,7 @@ func presentationApp(t *testing.T, uniqueJobs ...bool) (*App, chan management.Ac
 			if len(uniqueJobs) > 0 && uniqueJobs[0] {
 				id = r.Header.Get("X-Docklight-Request")
 			}
+			submitted.Store(id, action)
 			_ = json.NewEncoder(w).Encode(management.Job{ID: id})
 		case r.URL.Path == "/v1/jobs/current":
 			_ = json.NewEncoder(w).Encode(nil)
@@ -123,7 +126,10 @@ func presentationApp(t *testing.T, uniqueJobs ...bool) (*App, chan management.Ac
 			}
 			_ = json.NewEncoder(w).Encode(management.Job{ID: strings.TrimPrefix(r.URL.Path, "/v1/jobs/"), Status: status, Action: management.Action{Kind: "container", Operation: "build"}, Output: output})
 		default:
-			_ = json.NewEncoder(w).Encode(management.Job{ID: strings.TrimPrefix(r.URL.Path, "/v1/jobs/"), Status: "success", Output: strings.Repeat("long-output-without-spaces", 30) + "\n<script>not executable</script>"})
+			id := strings.TrimPrefix(r.URL.Path, "/v1/jobs/")
+			value, _ := submitted.Load(id)
+			action, _ := value.(management.Action)
+			_ = json.NewEncoder(w).Encode(management.Job{ID: id, Action: action, Started: "2026-03-01T10:42:11Z", Status: "success", Output: strings.Repeat("long-output-without-spaces", 30) + "\n<script>not executable</script>"})
 		}
 	}))
 	t.Cleanup(agent.Close)

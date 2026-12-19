@@ -90,6 +90,18 @@ func TestBrowserErrorMiddlewarePreservesStatusAndEscapesFutureErrors(t *testing.
 	}
 }
 
+func TestErrorLinksKeepServerRenderedDashboard(t *testing.T) {
+	a := newTestApp(t)
+	a.cfg.Hosts = []Host{{ID: "main", Name: "Main"}}
+	r := formRequest(a, session(t, a), "/action", url.Values{"host": {"main"}, "full": {"1"}})
+	w := httptest.NewRecorder()
+	a.routes().ServeHTTP(w, r)
+	requireDocklightError(t, w, http.StatusBadRequest, "")
+	if strings.Count(w.Body.String(), `href="/docklight/?host=main&amp;full=1"`) != 2 {
+		t.Fatal("both the logo and return link must preserve the host and server-rendered mode")
+	}
+}
+
 func TestBrowserErrorMiddlewareLeavesSuccessfulResponsesUntouched(t *testing.T) {
 	a := newTestApp(t)
 	handler := a.browserErrors(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

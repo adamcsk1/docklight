@@ -140,6 +140,7 @@ func TestOperationPanelLoadsWithoutInventory(t *testing.T) {
 		{"?host=local&view=cleanup&job=job-one&output=shown", true, http.StatusOK},
 	} {
 		r := httptest.NewRequest("GET", "https://docklight.local/docklight/operation-panel"+tc.query, nil)
+		r.Header.Set("X-Docklight-Operation-Bar", "1")
 		if tc.auth {
 			r.AddCookie(cookie)
 		}
@@ -154,8 +155,8 @@ func TestOperationPanelLoadsWithoutInventory(t *testing.T) {
 				t.Fatal("operation fragment missing output or includes inventory")
 			}
 			shown := strings.Contains(tc.query, "output=shown")
-			if strings.Contains(body, "data-operation-reopen hidden") != shown {
-				t.Fatal("operation fragment lost output acknowledgement preference")
+			if strings.Contains(body, `data-status="running" open>`) != shown {
+				t.Fatal("operation fragment lost explicit output preference")
 			}
 		}
 	}

@@ -23,7 +23,10 @@ import (
 
 type hostView struct{ ID, Name string }
 
-type agentRejection struct{ message string }
+type agentRejection struct {
+	status  int
+	message string
+}
 
 func (e *agentRejection) Error() string { return e.message }
 
@@ -49,11 +52,12 @@ type PageData struct {
 	ContainerGroups                  []containerGroup
 	ResourceSections                 []resourceSection
 	Job                              *management.Job
-	HideOutput                       bool
+	OpenOutput                       bool
 	NoScript                         bool
 	Loading                          bool
 	Deferred                         bool
 	FullURL                          string
+	Full                             bool
 	OperationPanelURL                string
 	Master                           bool
 	Maintenance                      *maintenanceRun
@@ -190,17 +194,18 @@ func (app *App) browserErrors(next http.Handler) http.Handler {
 		if message == "" {
 			message = http.StatusText(response.status)
 		}
-		hostID := r.URL.Query().Get("host")
+		values := r.URL.Query()
 		if r.Method != http.MethodGet {
-			hostID = r.PostForm.Get("host")
+			values = r.PostForm
 		}
+		hostID := values.Get("host")
 		if hostID != "" {
 			if _, err := app.host(hostID); err != nil {
 				hostID = ""
 			}
 		}
 		w.Header().Del("Content-Length")
-		app.renderStatus(w, r, "error", PageData{Title: "Request failed", Error: message, HostID: hostID, NoScript: true}, response.status)
+		app.renderStatus(w, r, "error", PageData{Title: "Request failed", Error: message, HostID: hostID, NoScript: true, Full: values.Get("full") == "1"}, response.status)
 	})
 }
 
@@ -228,7 +233,6 @@ func (app *App) routes() http.Handler {
 	mux.Handle("GET "+app.withBase("/{$}"), app.requireAuth(http.HandlerFunc(app.dashboard)))
 	mux.Handle("GET "+app.withBase("/operation"), app.requireAuth(http.HandlerFunc(app.operation)))
 	mux.Handle("GET "+app.withBase("/operation-panel"), app.requireAuth(http.HandlerFunc(app.operationPanel)))
-	mux.Handle("POST "+app.withBase("/operation/acknowledge"), app.requireAuth(http.HandlerFunc(app.acknowledgeOutput)))
 	mux.Handle("GET "+app.withBase("/inventory"), app.requireAuth(http.HandlerFunc(app.inventory)))
 	mux.Handle("POST "+app.withBase("/action"), app.requireAuth(http.HandlerFunc(app.action)))
 	mux.Handle("POST "+app.withBase("/maintenance"), app.requireAuth(http.HandlerFunc(app.maintenanceStart)))
@@ -293,14 +297,20 @@ func (h *Host) request(r *http.Request, method, path string, body any, result an
 	}
 	defer res.Body.Close()
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
+		if method == http.MethodGet && res.StatusCode == http.StatusNotFound && strings.HasPrefix(path, "/v1/jobs/") {
+			return &agentRejection{res.StatusCode, "Operation result unavailable or expired."}
+		}
+		if method == http.MethodGet && res.StatusCode != 401 && res.StatusCode != 403 {
+			return fmt.Errorf("agent request failed (HTTP %d)", res.StatusCode)
+		}
 		// Only fixed API rejections prove that submission did not start a job.
 		switch res.StatusCode {
 		case 400, 404, 405, 413:
-			return &agentRejection{"agent rejected the action; no operation was submitted"}
+			return &agentRejection{res.StatusCode, "agent rejected the action; no operation was submitted"}
 		case 401, 403:
-			return &agentRejection{"agent authentication rejected; check the server-side host token"}
+			return &agentRejection{res.StatusCode, "agent authentication rejected; check the server-side host token"}
 		case 409:
-			return &agentRejection{"another operation or update is running on this host"}
+			return &agentRejection{res.StatusCode, "another operation or update is running on this host"}
 		}
 		return fmt.Errorf("agent request failed (HTTP %d)", res.StatusCode)
 	}
@@ -328,13 +338,18 @@ func (app *App) dashboard(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid job ID", http.StatusBadRequest)
 		return
 	}
+	full := r.URL.Query().Get("full") == "1"
 	if view == "maintenance" {
 		if master := app.masterHost(); master == nil || master.ID != h.ID {
-			http.Redirect(w, r, app.withBase("/")+"?host="+url.QueryEscape(h.ID), http.StatusSeeOther)
+			destination := app.withBase("/") + "?host=" + url.QueryEscape(h.ID)
+			if full {
+				destination += "&full=1"
+			}
+			http.Redirect(w, r, destination, http.StatusSeeOther)
 			return
 		}
 	}
-	d := PageData{Title: "Containers", HostID: h.ID, View: view, HideOutput: r.URL.Query().Get("output") == "hidden"}
+	d := PageData{Title: "Containers", HostID: h.ID, View: view, Full: full}
 	// Tabs open across an upgrade may still run a script that updates only the short hashes.
 	d.LegacyBuilds = r.Header.Get("X-Docklight-Page") == "1" && r.Header.Get("X-Docklight-Build-Details") != "1"
 	if view == "cleanup" {
@@ -363,15 +378,18 @@ func (app *App) dashboard(w http.ResponseWriter, r *http.Request) {
 	// clients and the explicit no-JavaScript link retain server-rendered pages.
 	// Service-worker navigation can reach the server with Sec-Fetch-Dest: empty.
 	document := r.Header.Get("Sec-Fetch-Dest") == "document" || strings.Contains(r.Header.Get("Accept"), "text/html")
-	if document && r.Header.Get("X-Docklight-Page") != "1" && r.Header.Get("X-Docklight-Full") != "1" && r.URL.Query().Get("full") != "1" {
+	if document && r.Header.Get("X-Docklight-Page") != "1" && r.Header.Get("X-Docklight-Full") != "1" && !full {
 		query := r.URL.Query()
 		query.Set("full", "1")
 		d.Loading, d.FullURL = true, r.URL.Path+"?"+query.Encode()
 		app.render(w, r, "manage.html", d)
 		return
 	}
-	if err := app.loadOperation(r, h, &d); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+	// Native form redirects land on a specific result. Host navigation has no job ID.
+	d.OpenOutput = r.URL.Query().Get("job") != "" && r.URL.Query().Get("output") != "hidden"
+	loadOperation(r, h, &d)
+	async := r.Header.Get("X-Docklight-Page") == "1" || r.Header.Get("X-Docklight-Fetch") == "1"
+	if async && !operationBarCompatible(w, r, d.Job) {
 		return
 	}
 	// Read inventory after job status so a completed job cannot describe an earlier snapshot.
@@ -381,7 +399,7 @@ func (app *App) dashboard(w http.ResponseWriter, r *http.Request) {
 	app.render(w, r, "manage.html", d)
 }
 
-func (app *App) loadOperation(r *http.Request, h *Host, d *PageData) error {
+func loadOperation(r *http.Request, h *Host, d *PageData) {
 	if id := r.URL.Query().Get("job"); id != "" {
 		var job management.Job
 		if err := h.request(r, "GET", "/v1/jobs/"+url.PathEscape(id), nil, &job); err != nil {
@@ -393,19 +411,38 @@ func (app *App) loadOperation(r *http.Request, h *Host, d *PageData) error {
 		// Older agents return 404; their explicit job links remain usable.
 		if err := h.request(r, "GET", "/v1/jobs/current", nil, &d.Job); err != nil {
 			var rejection *agentRejection
-			if !errors.As(err, &rejection) {
+			if !errors.As(err, &rejection) || rejection.status != http.StatusNotFound {
 				d.Error = "Operation status unavailable; reconnect before submitting another action"
 			}
 		}
 	}
-	if d.Job != nil && r.URL.Query().Get("output") != "shown" {
-		var acknowledged bool
-		if err := app.db.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM output_acknowledgements WHERE host=? AND endpoint=? AND job=?)`, h.ID, h.URL, d.Job.ID).Scan(&acknowledged); err != nil {
-			return errors.New("cannot read output acknowledgement")
-		}
-		d.HideOutput = d.HideOutput || acknowledged
+}
+
+// An already-open tab may still require the removed acknowledgement controls.
+func operationBarCompatible(w http.ResponseWriter, r *http.Request, job *management.Job) bool {
+	if job != nil && r.Header.Get("X-Docklight-Operation-Bar") != "1" {
+		http.Error(w, "Docklight was updated. Reload this tab to view the operation", http.StatusConflict)
+		return false
 	}
-	return nil
+	return true
+}
+
+func (d PageData) OperationStarted() string {
+	started, err := time.Parse(time.RFC3339Nano, d.Job.Started)
+	if err != nil {
+		return d.Job.Started
+	}
+	return started.UTC().Format("2006-01-02 15:04 UTC")
+}
+
+func (d PageData) OperationContainer() string {
+	id := d.Job.Action.ID
+	for _, container := range d.Inventory.Containers {
+		if container.ID == id && container.Name != "" {
+			return container.Name
+		}
+	}
+	return fmt.Sprintf("%.12s", id)
 }
 
 func (app *App) operationPanel(w http.ResponseWriter, r *http.Request) {
@@ -418,38 +455,16 @@ func (app *App) operationPanel(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 	r = r.WithContext(ctx)
-	d := PageData{HostID: h.ID, View: view, HideOutput: r.URL.Query().Get("output") == "hidden"}
-	if err := app.loadOperation(r, h, &d); err != nil {
-		http.Error(w, err.Error(), http.StatusBadGateway)
-		return
-	}
+	d := PageData{HostID: h.ID, View: view, OpenOutput: id != "" && r.URL.Query().Get("output") == "shown"}
+	loadOperation(r, h, &d)
 	if d.Error != "" {
 		http.Error(w, d.Error, http.StatusBadGateway)
 		return
 	}
+	if !operationBarCompatible(w, r, d.Job) {
+		return
+	}
 	app.render(w, r, "operation_panel", d)
-}
-
-func (app *App) acknowledgeOutput(w http.ResponseWriter, r *http.Request) {
-	h, err := app.host(r.FormValue("host"))
-	id, view := r.FormValue("job"), r.FormValue("view")
-	if err != nil || !validID(id) || (view != "" && view != "cleanup" && view != "maintenance") {
-		http.Error(w, "invalid output acknowledgement", http.StatusBadRequest)
-		return
-	}
-	if _, err := app.db.ExecContext(r.Context(), `INSERT OR IGNORE INTO output_acknowledgements(host,endpoint,job) VALUES(?,?,?)`, h.ID, h.URL, id); err != nil {
-		http.Error(w, "cannot save output acknowledgement", http.StatusInternalServerError)
-		return
-	}
-	if r.Header.Get("Accept") == "application/json" {
-		w.WriteHeader(http.StatusNoContent)
-		return
-	}
-	query := url.Values{"host": {h.ID}, "job": {id}, "output": {"hidden"}}
-	if view != "" {
-		query.Set("view", view)
-	}
-	http.Redirect(w, r, app.withBase("/")+"?"+query.Encode(), http.StatusSeeOther)
 }
 
 func (app *App) loadInventory(r *http.Request, h *Host, d *PageData) error {
@@ -516,6 +531,11 @@ func (app *App) operation(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	var job management.Job
 	if err = h.request(r.WithContext(ctx), "GET", "/v1/jobs/"+url.PathEscape(id), nil, &job); err != nil {
+		var rejection *agentRejection
+		if errors.As(err, &rejection) && rejection.status == http.StatusNotFound {
+			http.Error(w, err.Error(), http.StatusGone)
+			return
+		}
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}
@@ -598,6 +618,9 @@ func (app *App) redirectDashboard(w http.ResponseWriter, r *http.Request, destin
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]string{"location": destination})
 		return
+	}
+	if r.PostForm.Get("full") == "1" {
+		destination += "&full=1"
 	}
 	http.Redirect(w, r, destination, http.StatusSeeOther)
 }
