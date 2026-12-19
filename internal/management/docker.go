@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -158,8 +159,14 @@ func (e *Engine) containers(ctx context.Context) ([]inspectContainer, error) {
 		return nil, err
 	}
 	var result []inspectContainer
-	err = json.Unmarshal([]byte(text), &result)
-	return result, err
+	if err := json.Unmarshal([]byte(text), &result); err != nil {
+		return nil, err
+	}
+	// Inspect follows argument order but can resolve a removed ID as another container's name.
+	if !slices.EqualFunc(ids, result, func(id string, c inspectContainer) bool { return id == c.ID }) {
+		return nil, errors.New("container IDs changed during inspection; refresh and retry")
+	}
+	return result, nil
 }
 
 func protected(c inspectContainer) bool {
