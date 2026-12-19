@@ -131,6 +131,8 @@ The UI refuses agent redirects, preventing credentials from being forwarded else
 
 ### Remote hosts over SSH
 
+For a complete Ubuntu example, including account creation and tests for allowed and denied connections, follow the [SSH setup guide](ssh-setup.md).
+
 The UI can carry agent HTTP or HTTPS directly through SSH. No SSH sidecar, local forwarded port, Docker bridge IP, VPN route or external SSH executable is needed. The SSH endpoint is the VPS's reachable address; the agent URL is resolved and connected **from the SSH server**, so `127.0.0.1` below means the VPS, not the UI container.
 
 The UI needs outbound network access to the VPS SSH port. If using the internal management network from the local Compose example, also attach the UI to its existing `outbound` network with `networks: [management, outbound]`; do not expose the agent's HTTP port publicly.
