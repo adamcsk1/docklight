@@ -11,6 +11,7 @@ type Container struct {
 	State            string
 	Project          string
 	Service          string
+	OneOff           bool `json:",omitempty"`
 	Protected        bool
 	ComposeAvailable bool
 	Buildable        bool
@@ -103,6 +104,7 @@ type MaintenanceInfo struct {
 const (
 	ProjectLabel         = "com.docker.compose.project"
 	ServiceLabel         = "com.docker.compose.service"
+	OneOffLabel          = "com.docker.compose.oneoff"
 	WorkingDirLabel      = "com.docker.compose.project.working_dir"
 	FilesLabel           = "com.docker.compose.project.config_files"
 	EnvironmentFileLabel = "com.docker.compose.project.environment_file"

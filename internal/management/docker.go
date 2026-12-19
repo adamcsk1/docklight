@@ -82,6 +82,10 @@ type inspectContainer struct {
 	}
 }
 
+func (c *inspectContainer) oneOff() bool {
+	return strings.EqualFold(c.Config.Labels[OneOffLabel], "true")
+}
+
 func (c *inspectContainer) ports() map[string][]string {
 	if c.HostConfig.NetworkMode == "host" {
 		return nil
@@ -170,7 +174,7 @@ func (e *Engine) Inventory(ctx context.Context) (Inventory, error) {
 	// Capability discovery must not consume the Docker snapshot's deadline.
 	discoveryCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	e.enrichCompose(discoveryCtx, containers, &inv)
+	e.enrichContainers(discoveryCtx, containers, &inv)
 	sort.Slice(inv.Containers, func(i, j int) bool {
 		a, b := inv.Containers[i], inv.Containers[j]
 		return a.Project+"/"+a.Name < b.Project+"/"+b.Name
@@ -178,7 +182,7 @@ func (e *Engine) Inventory(ctx context.Context) (Inventory, error) {
 	return inv, nil
 }
 
-func (e *Engine) enrichCompose(ctx context.Context, containers []inspectContainer, inv *Inventory) {
+func (e *Engine) enrichContainers(ctx context.Context, containers []inspectContainer, inv *Inventory) {
 	type discovery struct {
 		services map[string]composeService
 		err      error
@@ -186,6 +190,10 @@ func (e *Engine) enrichCompose(ctx context.Context, containers []inspectContaine
 	projects := map[string]discovery{}
 	for i, c := range containers {
 		view := &inv.Containers[i]
+		view.Diagnostics = c.diagnostics()
+		view.HostNetwork = c.HostConfig.NetworkMode == "host"
+		view.Ports = c.ports()
+		view.OneOff = c.oneOff()
 		t, err := e.composeTarget(c)
 		view.ComposeAvailable = err == nil
 		if err != nil {
@@ -219,8 +227,7 @@ func (e *Engine) inventory(ctx context.Context, containers []inspectContainer) (
 		inv.Containers = append(inv.Containers, Container{
 			ID: c.ID, Name: name, Image: c.Config.Image, ImageID: c.Image, State: c.State.Status,
 			Project: c.Config.Labels[ProjectLabel], Service: c.Config.Labels[ServiceLabel],
-			Protected: protected(c), Diagnostics: c.diagnostics(),
-			HostNetwork: c.HostConfig.NetworkMode == "host", Ports: c.ports(),
+			Protected: protected(c),
 		})
 		images[c.Image] = append(images[c.Image], name)
 		for _, m := range c.Mounts {

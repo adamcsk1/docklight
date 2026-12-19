@@ -73,6 +73,11 @@ func presentationApp(t *testing.T, uniqueJobs ...bool) (*App, chan management.Ac
 					snapshot.Resources = append([]management.Resource(nil), inv.Resources[:3]...)
 				}
 			}
+			if snapshot.Capabilities.Restart {
+				snapshot.Containers = append(snapshot.Containers, management.Container{
+					ID: "task-id", Name: "web-task", State: "running", Project: "web", Service: "web", ComposeAvailable: true, OneOff: true,
+				})
+			}
 			_ = json.NewEncoder(w).Encode(snapshot)
 		case r.URL.Path == "/v1/jobs" && r.Method == "POST":
 			var action management.Action
@@ -157,7 +162,7 @@ func TestContainerDiagnosticsPresentation(t *testing.T) {
 		t.Fatalf("inventory: HTTP %d", w.Code)
 	}
 	body := w.Body.String()
-	for _, want := range []string{"1/2 running", "1 unhealthy", "badge-healthy", "badge-starting", "Health unknown", "Up 1d 1h · 8 restarts", "Exit 137", "OOM killed", "Finished 2026-01-02 03:30:00 UTC", "Exit 0"} {
+	for _, want := range []string{"2/3 running", "1 unhealthy", "badge-healthy", "badge-starting", "Health unknown", "Up 1d 1h · 8 restarts", "Exit 137", "OOM killed", "Finished 2026-01-02 03:30:00 UTC", "Exit 0"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("inventory missing %q", want)
 		}
@@ -195,7 +200,7 @@ func TestRestoredPresentationAndEmbeddedAssets(t *testing.T) {
 				t.Fatalf("obsolete/inline content: %s", forbidden)
 			}
 		}
-		for _, label := range []string{`aria-label="Compose stack docklight"`, `aria-label="Compose stack web"`, `aria-label="Standalone containers"`, `1/2 running`} {
+		for _, label := range []string{`aria-label="Compose stack docklight"`, `aria-label="Compose stack web"`, `aria-label="Standalone containers"`, `2/3 running`} {
 			if !strings.Contains(body, label) {
 				t.Fatalf("missing stack grouping: %s", label)
 			}

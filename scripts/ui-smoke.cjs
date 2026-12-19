@@ -116,7 +116,13 @@ const path = require("node:path");
       await page.goto(`${base}/?host=pi&full=1`);
       const web = page.locator('details[data-project="web"]');
       if (!(await web.evaluate(el => el.open))) await web.locator(":scope > summary").click();
-      assert.equal(await page.locator('button[value="restart"]').count(), 1, "restart offered on stopped or protected containers");
+      assert.equal(await page.locator('button[value="restart"]').count(), 2, "restart offered on stopped or protected containers");
+      const taskRestart = web.locator('button[aria-label="Restart web-task"]');
+      for (const target of ["service", "stack", ""]) {
+        await web.getByLabel("Target for web-task").selectOption(target);
+        assert.equal(await taskRestart.isVisible(), !target, "one-off task restart needs This container");
+        if (javaScriptEnabled) assert.equal(await taskRestart.isEnabled(), !target);
+      }
       await web.getByLabel("Target for web-running").selectOption("stack");
       assert.match(await web.getByRole("form", { name: "Actions for web-running" }).innerText(), /Restart affects running containers only/);
       const restart = page.waitForRequest(`${base}/action`);

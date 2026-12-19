@@ -248,6 +248,7 @@ a { color: inherit; }
 .scope-label:has(option:not(:checked)[value="service"]) + .scope-summary [data-scope="service"],
 .scope-label:has(option:not(:checked)[value="stack"]) + .scope-summary [data-scope="stack"],
 .scope-label:has(option:not(:checked)[value=""]) + .scope-summary [data-scope=""] { display: none; }
+.container-actions:has(option:checked:not([value=""])) [data-container-only],
 .container-actions:has(option:checked[value=""]) [data-compose],
 .container-actions:has(option:checked[value="service"]) [data-compose="stack"] { display: none; }
 .secondary-actions > summary { cursor: pointer; padding-block: var(--space-2); color: var(--color-muted); }

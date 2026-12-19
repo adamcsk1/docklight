@@ -353,6 +353,7 @@ func TestProtectedAndUnsafeActionsNeverMutate(t *testing.T) {
 		{"running deletion", Action{Kind: "container", ID: testID, Operation: "delete", Confirmed: true}, nil},
 		{"restart stopped", Action{Kind: "container", ID: testID, Operation: "restart"}, func(f *fixture) { f.containers[0].State.Status = "exited" }},
 		{"restart without service label", Action{Kind: "container", ID: testID, Operation: "restart", Scope: "service"}, func(f *fixture) { delete(f.containers[0].Config.Labels, ServiceLabel) }},
+		{"restart stack via one-off task", Action{Kind: "container", ID: testID, Operation: "restart", Scope: "stack"}, func(f *fixture) { f.containers[0].Config.Labels[OneOffLabel] = "true" }},
 		{"partial ID", Action{Kind: "container", ID: testID[:12], Operation: "stop"}, nil},
 		{"protected UI", Action{Kind: "container", ID: testID, Operation: "stop"}, func(f *fixture) { f.containers[0].Config.Labels[RoleLabel] = "ui" }},
 		{"protected agent", Action{Kind: "container", ID: testID, Operation: "recreate", Scope: "stack"}, func(f *fixture) { f.containers[0].Config.Labels[RoleLabel] = "agent" }},
@@ -416,11 +417,24 @@ func TestRestartTargetsRunningContainersOnly(t *testing.T) {
 	add("worker", "web", "worker", "running")
 	add("other", "other", "web", "running")
 	add("solo", "", "", "running")
+	add("task", "web", "web", "running")
+	f.containers[len(f.containers)-1].Config.Labels["com.docker.compose.oneoff"] = "True"
+	add("no-service", "web", "", "running")
+	inv, err := f.e.Inventory(t.Context())
+	if err != nil || !inv.Capabilities.Restart {
+		t.Fatalf("restart capability missing: %v", err)
+	}
+	for _, c := range inv.Containers {
+		if c.OneOff != (c.ID == "task") {
+			t.Fatalf("wrong one-off status for %s", c.ID)
+		}
+	}
 	for _, tc := range []struct {
 		id, scope string
 		want      []string
 	}{
 		{"solo", "", []string{"solo"}},
+		{"task", "", []string{"task"}},
 		{testID, "", []string{testID}},
 		{testID, "service", []string{testID, "replica"}},
 		{testID, "stack", []string{testID, "replica", "worker"}},

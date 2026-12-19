@@ -147,6 +147,7 @@ function fieldError(field, text) {
   error.scrollIntoView({ block: "center" });
 }
 const incompatibleScope = button => {
+  if (button.hasAttribute("data-container-only")) return Boolean(button.form.elements.scope?.value);
   if (!button.hasAttribute("data-compose")) return false;
   const scope = button.form.elements.scope?.value;
   return !scope || (button.dataset.compose === "stack" && scope !== "stack");
