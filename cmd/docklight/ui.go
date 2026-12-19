@@ -229,7 +229,8 @@ func (app *App) browserErrors(next http.Handler) http.Handler {
 			}
 		}
 		w.Header().Del("Content-Length")
-		app.renderStatus(w, r, "error", PageData{Title: "Request failed", Error: message, HostID: hostID, NoScript: true, Full: values.Get("full") == "1"}, response.status)
+		full := values.Get("full") == "1" || r.URL.Path == app.withBase("/logs")
+		app.renderStatus(w, r, "error", PageData{Title: "Request failed", Error: message, HostID: hostID, NoScript: true, Full: full}, response.status)
 	})
 }
 

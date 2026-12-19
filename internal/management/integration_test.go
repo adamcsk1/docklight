@@ -139,6 +139,14 @@ func TestDockerIntegration(t *testing.T) {
 		if w.Code != 200 || !strings.Contains(w.Body.String(), "Z log-stdout") || !strings.Contains(w.Body.String(), "Z log-stderr") {
 			t.Fatalf("stopped container logs: HTTP %d %q", w.Code, w.Body.String())
 		}
+		// The original container is gone, but Docker still resolves its ID as a name.
+		alias := docker("run", "-d", "--name", id, "alpine:3.23", "echo", "different container")
+		t.Cleanup(func() { _ = run(ctx, "", io.Discard, "container", "rm", "-f", alias) })
+		docker("wait", alias)
+		w = agentRequest(server, "GET", "/v1/containers/"+id+"/logs", "", testToken)
+		if w.Code == 200 || strings.Contains(w.Body.String(), "different container") {
+			t.Fatal("returned logs from a different container named after the removed ID")
+		}
 	})
 	inv, err = e.Inventory(ctx)
 	if err != nil {

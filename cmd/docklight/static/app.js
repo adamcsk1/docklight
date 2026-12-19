@@ -147,6 +147,7 @@ function fieldError(field, text) {
   error.scrollIntoView({ block: "center" });
 }
 const incompatibleScope = button => {
+  if (button.hasAttribute("data-container-only")) return Boolean(button.form.elements.scope?.value);
   if (!button.hasAttribute("data-compose")) return false;
   const scope = button.form.elements.scope?.value;
   return !scope || (button.dataset.compose === "stack" && scope !== "stack");
@@ -456,35 +457,44 @@ function initLogs(signal) {
   if (!panel) return;
   const output = panel.querySelector("pre");
   const status = panel.querySelector("[data-log-status]");
+  const copyStatus = panel.querySelector("[data-copy-status]");
   const tail = panel.querySelector("[name=tail]");
   const timestamps = panel.querySelector("[name=timestamps]");
   const filter = panel.querySelector("[type=search]");
   const follow = panel.querySelector("[data-log-follow]");
   const copy = panel.querySelector("[data-log-copy]");
   const download = panel.querySelector("[data-log-download]");
-  let url, snapshot, request, timer, paused, failed;
+  let url, snapshot, applied, request, timer, paused, failed, loading;
   const stop = () => {
     window.clearTimeout(timer);
     request?.abort();
+    loading = false;
   };
   const render = () => {
     const term = filter.value.toLowerCase();
-    const text = term ? snapshot.split("\n").filter(line => line.toLowerCase().includes(term)).join("\n") : snapshot;
+    const text = term && snapshot ? snapshot.split("\n").filter(line => line.toLowerCase().includes(term)).join("\n") : snapshot || "";
+    if (output.textContent !== text) setText(copyStatus, "");
     setText(output, text);
     copy.disabled = download.disabled = !text;
     setText(follow, paused ? "Jump to latest" : "Pause logs");
     let message = paused ? "Paused." : "Following every 3 seconds.";
-    if (failed) {
+    if (loading) {
+      message = snapshot ? "Refreshing logs. Showing the last successful snapshot." : "Loading logs…";
+    } else if (failed) {
       message = "Logs unavailable. Check the agent, container and Docker logging driver. Jump to latest to retry.";
       if (snapshot) message += " Showing the last successful snapshot.";
-    } else if (!text) {
+    } else if (!text && snapshot !== null) {
       message += snapshot ? " No matching lines." : " No log output.";
     }
     setText(status, message);
     if (!paused) output.scrollTop = output.scrollHeight;
   };
-  const refresh = async () => {
+  const refresh = async (manual = false) => {
     stop();
+    if (manual) {
+      loading = true;
+      render();
+    }
     request = new AbortController();
     const { signal } = request;
     const target = new URL(url);
@@ -493,19 +503,25 @@ function initLogs(signal) {
     try {
       const response = await fetch(target, { headers: readHeaders, cache: "no-store", signal });
       if (signal.aborted || loginRedirect(response)) return;
-      if (!response.ok || !response.headers.get("Content-Type")?.startsWith("text/plain")) throw new Error();
+      if (response.status !== 200 || !/^text\/plain(?:;|$)/i.test(response.headers.get("Content-Type"))) throw new Error();
       const text = await response.text();
       if (signal.aborted) return;
       snapshot = text;
+      applied = target.searchParams;
       failed = false;
       if (!paused) timer = window.setTimeout(refresh, 3000);
     } catch {
       if (signal.aborted) return;
       failed = paused = true;
     }
+    loading = false;
     render();
   };
   const pause = () => {
+    if (loading && applied) {
+      tail.value = applied.get("tail");
+      timestamps.checked = applied.get("timestamps") === "true";
+    }
     stop();
     paused = true;
     render();
@@ -513,8 +529,8 @@ function initLogs(signal) {
   const close = () => {
     stop();
     panel.hidden = true;
-    url = null;
-    snapshot = output.textContent = filter.value = "";
+    url = snapshot = applied = null;
+    output.textContent = copyStatus.textContent = filter.value = "";
   };
   const dismiss = () => {
     // Completing a job may have replaced the original link or removed its row.
@@ -536,35 +552,36 @@ function initLogs(signal) {
     tail.value = "500";
     timestamps.checked = failed = paused = false;
     panel.hidden = false;
-    render();
-    setText(status, "Loading logs…");
+    refresh(true);
     panel.querySelector("h2").focus({ preventScroll: true });
     panel.scrollIntoView({ block: "start" });
-    refresh();
   }, { signal });
   panel.querySelector("[data-log-close]").addEventListener("click", dismiss, { signal });
   panel.addEventListener("keydown", event => {
     if (event.key === "Escape" && !(event.target === filter && filter.value)) dismiss();
   }, { signal });
-  for (const field of [tail, timestamps]) field.addEventListener("change", refresh, { signal });
+  for (const field of [tail, timestamps]) field.addEventListener("change", () => refresh(true), { signal });
   filter.addEventListener("input", render, { signal });
   output.addEventListener("scroll", () => {
     if (!paused && !panel.hidden && output.scrollHeight - output.clientHeight - output.scrollTop > 2) pause();
   }, { signal });
   follow.addEventListener("click", () => {
     if (!paused) return pause();
-    failed = paused = false;
-    render();
-    refresh();
+    paused = false;
+    refresh(true);
   }, { signal });
   copy.addEventListener("click", async () => {
     const source = url;
+    const text = output.textContent;
+    setText(copyStatus, "");
+    let message;
     try {
-      await navigator.clipboard.writeText(output.textContent);
-      if (source === url) setText(status, "Visible logs copied.");
+      await navigator.clipboard.writeText(text);
+      message = "Visible logs copied.";
     } catch {
-      if (source === url) setText(status, "Clipboard unavailable. Select and copy the text manually.");
+      message = "Clipboard unavailable. Select and copy the text manually.";
     }
+    if (source === url && text === output.textContent) setText(copyStatus, message);
   }, { signal });
   download.addEventListener("click", () => {
     const link = document.createElement("a");

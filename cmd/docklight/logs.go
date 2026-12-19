@@ -36,7 +36,8 @@ func (app *App) containerLogs(w http.ResponseWriter, r *http.Request) {
 	path := "/v1/containers/" + req.ID + "/logs?" + query.Encode()
 	var data []byte
 	err = h.requestWith(r.WithContext(ctx), http.MethodGet, path, nil, func(res *http.Response) error {
-		if typ, _, _ := mime.ParseMediaType(res.Header.Get("Content-Type")); typ != "text/plain" {
+		typ, _, err := mime.ParseMediaType(res.Header.Get("Content-Type"))
+		if res.StatusCode != http.StatusOK || err != nil || typ != "text/plain" {
 			return errors.New("unexpected agent log response")
 		}
 		var readErr error

@@ -72,9 +72,6 @@ func (e *Engine) Execute(ctx context.Context, a Action, out io.Writer) error {
 	if a.Operation == "update" {
 		return errors.New("use dedicated update helper")
 	}
-	if a.Operation == "restart" && a.Scope == "service" && target.Config.Labels[ServiceLabel] == "" {
-		return errors.New("missing Compose service label")
-	}
 	var selected []inspectContainer
 	for _, c := range containers {
 		match := c.ID == target.ID
@@ -105,6 +102,14 @@ func (e *Engine) Execute(ctx context.Context, a Action, out io.Writer) error {
 		}
 		args := []string{"container", op}
 		for _, c := range selected {
+			// Compose run tasks share the service labels but are not replicas.
+			if op == "restart" && a.Scope != "" && (c.Config.Labels[ServiceLabel] == "" || c.oneOff()) {
+				if c.ID == a.ID {
+					return errors.New("select This container to restart a container that is not a service replica")
+				}
+				fmt.Fprintf(out, "Skipped %s: not a service replica\n", c.ID)
+				continue
+			}
 			// Docker restart also starts stopped containers.
 			if op == "restart" && c.State.Status != "running" {
 				fmt.Fprintf(out, "Skipped %s: %s\n", c.ID, c.State.Status)

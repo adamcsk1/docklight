@@ -81,7 +81,7 @@ The agent needs outbound access to pull images. The internal management network 
 
 Run `docker compose up -d` from the project directory. No automatic pulling/building occurs during start, stop, restart or recreate actions. Newly created stacks must be deployed using the CLI first: Docklight manages existing containers, not unstarted Compose folders. A deleted container disappears from Docklight; deploy it again from the CLI if needed.
 
-**Restart** uses `docker container restart` and preserves the container ID, image and configuration. Choose a running container and check the target: **Service** is the default for available Compose projects. The agent checks the selected scope before execution, rejects it if it includes a protected container and skips members that are not running. The operation fails if nothing is running. Older agents do not advertise Restart, so update the agent if the button is missing.
+**Restart** uses `docker container restart` and preserves the container ID, image and configuration. Choose a running container and check the target: **Service** is the default for available Compose projects. The agent rejects any scope that includes a protected container. Service and stack restarts include only running service replicas. To restart a one-off `docker compose run` task, choose **This container**. The operation fails if no eligible container is running. Older agents do not advertise Restart, so update the agent if the button is missing.
 
 ## Container health
 

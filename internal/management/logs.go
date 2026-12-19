@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strings"
 	"time"
 )
 
@@ -88,6 +89,12 @@ func (s *Server) containerLogs(w http.ResponseWriter, r *http.Request) {
 	var tail logTail
 	if err := s.Engine.Run(ctx, "", &tail, append(args, req.ID)...); err != nil {
 		http.Error(w, "Logs unavailable. Check the container and its Docker logging driver.", http.StatusBadGateway)
+		return
+	}
+	// Docker accepts names that look like IDs. Verify after reading, before releasing any bytes.
+	id, err := s.Engine.capture(ctx, "container", "inspect", "--format", "{{.Id}}", req.ID)
+	if err != nil || strings.TrimSpace(id) != req.ID {
+		http.Error(w, "Cannot verify the requested container.", http.StatusBadGateway)
 		return
 	}
 	data := tail.buf.Bytes()

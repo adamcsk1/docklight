@@ -12,7 +12,7 @@
       <button class="button button-primary" type="submit">Refresh logs</button>
     </form>
     {{if not .LogOutput}}<p class="form-hint">No log output.</p>{{end}}
-    <pre class="container-output" role="region" tabindex="0" aria-label="Container log output">{{.LogOutput}}</pre>
+    <pre class="container-output" role="region" tabindex="0" aria-label="Container log output"><span>{{.LogOutput}}</span></pre>
   </main>
 </body>
 </html>
@@ -42,7 +42,7 @@
     <button class="button" type="button" data-log-copy>Copy</button>
     <button class="button" type="button" data-log-download>Download</button>
   </div>
-  <p class="form-hint" role="status" data-log-status></p>
+  <p class="form-hint" role="status"><span data-log-status></span> <span data-copy-status></span></p>
   <pre class="container-output" id="container-output" role="region" tabindex="0" aria-label="Container log output"></pre>
 </section>
 {{end}}

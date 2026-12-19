@@ -48,6 +48,10 @@ func TestContainerLogs(t *testing.T) {
 		"?tail=1000&timestamps=true": "--tail 1000 --timestamps",
 	} {
 		f.e.Run = func(ctx context.Context, dir string, out io.Writer, args ...string) error {
+			if args[1] == "inspect" {
+				_, err := io.WriteString(out, testID+"\n")
+				return err
+			}
 			if dir != "" || strings.Join(args, " ") != "container logs "+options+" "+testID {
 				t.Fatalf("unexpected Docker command: %v", args)
 			}
@@ -74,7 +78,11 @@ func TestContainerLogsRetainNewestBytesAndHideDockerErrors(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := "/v1/containers/" + testID + "/logs"
-	f.e.Run = func(_ context.Context, _ string, out io.Writer, _ ...string) error {
+	f.e.Run = func(_ context.Context, _ string, out io.Writer, args ...string) error {
+		if args[1] == "inspect" {
+			_, err := io.WriteString(out, testID+"\n")
+			return err
+		}
 		for _, chunk := range []string{"oldest", strings.Repeat("x", MaxLogBytes+1), "\xffnewest\n"} {
 			if n, err := io.WriteString(out, chunk); err != nil || n != len(chunk) {
 				t.Fatal("log writer rejected a large line")
@@ -94,5 +102,25 @@ func TestContainerLogsRetainNewestBytesAndHideDockerErrors(t *testing.T) {
 	w = agentRequest(s, "GET", path, "", testToken)
 	if w.Code != 502 || strings.Contains(w.Body.String(), "private") || !strings.Contains(w.Body.String(), "logging driver") {
 		t.Fatalf("unsafe or unclear log error: HTTP %d", w.Code)
+	}
+}
+
+func TestContainerLogsRejectNameMatchingAnID(t *testing.T) {
+	f := newFixture(t)
+	s, err := NewServer(f.e, testToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.e.Run = func(_ context.Context, _ string, out io.Writer, args ...string) error {
+		if args[1] == "inspect" {
+			_, err := io.WriteString(out, strings.Repeat("b", 64)+"\n")
+			return err
+		}
+		_, err := io.WriteString(out, "wrong container")
+		return err
+	}
+	w := agentRequest(s, "GET", "/v1/containers/"+testID+"/logs", "", testToken)
+	if w.Code == 200 || strings.Contains(w.Body.String(), "wrong container") {
+		t.Fatal("returned logs from a container named after the requested ID")
 	}
 }

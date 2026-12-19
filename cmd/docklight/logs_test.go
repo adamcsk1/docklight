@@ -62,6 +62,9 @@ func TestContainerLogsRequireExplicitTargetAndSession(t *testing.T) {
 	if calls.Load() != 0 {
 		t.Fatal("invalid log requests contacted an agent")
 	}
+	if w := get("host=pi&id=invalid", true, false); !strings.Contains(w.Body.String(), `href="/docklight/?host=pi&amp;full=1"`) {
+		t.Fatal("manual log error lost the server-rendered dashboard link")
+	}
 	query := target + "&timestamps=true&tail=100"
 	w := get(query, true, true)
 	if w.Code != 200 || w.Body.String() != text || w.Header().Get("Content-Type") != "text/plain; charset=utf-8" {
@@ -87,19 +90,23 @@ func TestContainerLogsRejectInvalidAgentResponses(t *testing.T) {
 		case "1000":
 			w.Header().Set("Content-Type", "text/plain")
 			_, _ = w.Write([]byte("private" + strings.Repeat("x", management.MaxLogBytes)))
+		default:
+			w.Header().Set("Content-Type", "text/plain")
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = w.Write([]byte("private partial snapshot"))
 		}
 	}))
 	defer agent.Close()
 	a.cfg.Hosts = []Host{{ID: "pi", URL: agent.URL, client: agent.Client()}}
 	cookie := session(t, a)
-	for _, tail := range []string{"100", "500", "1000"} {
-		r := httptest.NewRequest("GET", a.withBase("/logs?host=pi&id=")+strings.Repeat("a", 64)+"&tail="+tail, nil)
+	for _, options := range []string{"&tail=100", "&tail=500", "&tail=1000", ""} {
+		r := httptest.NewRequest("GET", a.withBase("/logs?host=pi&id=")+strings.Repeat("a", 64)+options, nil)
 		r.AddCookie(cookie)
 		r.Header.Set("X-Docklight-Fetch", "1")
 		w := httptest.NewRecorder()
 		a.routes().ServeHTTP(w, r)
 		if w.Code != 502 || strings.Contains(w.Body.String(), "private") || !strings.Contains(w.Body.String(), "logging driver") {
-			t.Errorf("invalid agent log response not contained for tail=%s: HTTP %d", tail, w.Code)
+			t.Errorf("invalid agent log response not contained for %q: HTTP %d", options, w.Code)
 		}
 	}
 }
