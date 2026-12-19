@@ -242,7 +242,10 @@ const path = require("node:path");
       const ports = row("web-running").locator(".container-ports");
       assert.equal(await ports.evaluate(item => item.open), false);
       await ports.locator("summary").press("Enter");
-      assert.deepEqual(await ports.locator("p").allTextContents(), ["53/udp · No host binding", "0.0.0.0:8080 → 80/tcp", "[2001:db8::1]:8080 → 80/tcp"]);
+      assert.deepEqual(await ports.locator("p").allTextContents(), [
+        "53/udp · No host binding", "0.0.0.0:8080 → 80/tcp", "[2001:db8::1]:8080 → 80/tcp",
+        "0.0.0.0:8081 → 81/tcp", "IPv6 routed (no host port) → 81/tcp",
+      ]);
       assert.equal(await ports.locator("a").count(), 0);
       assert(await row("standalone").getByText("Host network", { exact: true }).isVisible());
       await assertLayout();

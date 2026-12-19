@@ -94,6 +94,16 @@ func (c *inspectContainer) ports() map[string][]string {
 	for port, bindings := range c.NetworkSettings.Ports {
 		var hosts []string
 		for _, b := range bindings {
+			// Docker uses a wildcard address without a host port for routed publications.
+			if b.HostPort == "" {
+				switch b.HostIP {
+				case "0.0.0.0":
+					hosts = append(hosts, "IPv4 routed (no host port)")
+				case "::":
+					hosts = append(hosts, "IPv6 routed (no host port)")
+				}
+				continue
+			}
 			if n, err := strconv.ParseUint(b.HostPort, 10, 16); err != nil || n == 0 {
 				continue
 			}

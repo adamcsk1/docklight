@@ -113,7 +113,9 @@ If coordinated maintenance reports `update target unavailable or unhealthy`, the
 
 Expand **Ports** under a container name to see the host address and port followed by the container port and protocol. For example, `[::]:8080 → 80/tcp` shows a binding on all IPv6 interfaces of the Docker host. These are Docker's current bindings, including dynamically assigned ports. They are not links or reachability checks.
 
-**No host binding** means Docker reports an exposed port without an allocated host port. This can happen when a container is stopped. **Host network** means the container shares the host's network namespace. Docker does not provide per-container port mappings in that mode.
+**IPv4 routed (no host port)** and **IPv6 routed (no host port)** mean Docker publishes the port directly on the container's address for that IP family. A port can have an IPv4 host binding and a routed IPv6 publication at the same time.
+
+**No host binding** means Docker reports an exposed port without a host binding or routed publication. This can happen when a container is stopped. **Host network** means the container shares the host's network namespace. Docker does not provide per-container port mappings in that mode.
 
 ## Removing unused resources
 
