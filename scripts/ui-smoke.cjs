@@ -63,9 +63,13 @@ async function checkContainerLogs(page, base, javaScriptEnabled) {
   assert.equal(reads.length, count, "paused or filtered logs triggered a request");
   assert.doesNotMatch(await page.evaluate(() => JSON.stringify([localStorage, sessionStorage])), /container message/i);
   await filter.clear();
-  await page.route(`${base}/logs?**`, route => route.fulfill({ status: 502, body: "private diagnostic" }), { times: 1 });
+  await page.route(`${base}/logs?**`, route => route.fulfill({ status: 502, body: "private diagnostic" }), { times: 2 });
   await lines.selectOption("1000");
   await panel.getByRole("status").filter({ hasText: "Logs unavailable" }).waitFor();
+  assert.equal(await lines.inputValue(), "100", "failed line change left the wrong limit selected");
+  await page.getByLabel("Timestamps").press("Space");
+  await panel.getByRole("status").filter({ hasText: "Logs unavailable" }).waitFor();
+  assert(await page.getByLabel("Timestamps").isChecked(), "failed timestamp change disagrees with visible logs");
   assert.match(await output.textContent(), /container message/);
   assert.doesNotMatch(await panel.textContent(), /private diagnostic/);
   await panel.getByRole("button", { name: "Copy" }).click();
@@ -99,6 +103,9 @@ async function checkContainerLogs(page, base, javaScriptEnabled) {
   assert.equal(await page.evaluate(() => window.logReads.length), 1, "overlapping log polls");
   await page.getByLabel("Timestamps").uncheck();
   await page.waitForFunction(() => window.logReads.length === 2);
+  for (const name of ["Copy", "Download"]) {
+    assert(await panel.getByRole("button", { name }).isDisabled(), `${name} exported logs before new options applied`);
+  }
   await panel.getByRole("button", { name: "Pause logs" }).click();
   assert(await page.getByLabel("Timestamps").isChecked(), "cancelled change left controls out of sync with displayed logs");
   await jump.click();

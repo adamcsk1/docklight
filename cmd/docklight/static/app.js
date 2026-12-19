@@ -475,7 +475,7 @@ function initLogs(signal) {
     const text = term && snapshot ? snapshot.split("\n").filter(line => line.toLowerCase().includes(term)).join("\n") : snapshot || "";
     if (output.textContent !== text) setText(copyStatus, "");
     setText(output, text);
-    copy.disabled = download.disabled = !text;
+    copy.disabled = download.disabled = loading || !text;
     setText(follow, paused ? "Jump to latest" : "Pause logs");
     let message = paused ? "Paused." : "Following every 3 seconds.";
     if (loading) {
@@ -512,7 +512,8 @@ function initLogs(signal) {
       if (!paused) timer = window.setTimeout(refresh, 3000);
     } catch {
       if (signal.aborted) return;
-      failed = paused = true;
+      failed = true;
+      return pause();
     }
     loading = false;
     render();

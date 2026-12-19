@@ -129,6 +129,8 @@ Choose the last 100, 500 (default) or 1,000 lines of standard output and standar
 
 **Filter lines** matches text in the browser, ignoring case. **Copy** and **Download** use only the visible lines. Logs may contain sensitive application data. Docklight does not save these snapshots in job history, the database or the offline cache. Docker's logging and retention settings still apply.
 
+While a change to the line limit or timestamps is loading, Copy and Download are disabled. If the read fails or you pause it, the viewer restores the settings of the last successful snapshot and keeps that output visible.
+
 If logs are unavailable, check the selected agent and confirm that `docker logs --tail 100 <container-id>` works on that host. Some logging drivers cannot read logs locally. A recreated container has a new ID; reconnect and open its logs from the new row.
 
 ## Removing unused resources
