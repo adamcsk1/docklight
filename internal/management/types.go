@@ -1,6 +1,8 @@
 // Package management implements Docklight's fixed, authenticated host API.
 package management
 
+import "time"
+
 type Container struct {
 	ID               string
 	Name             string
@@ -13,6 +15,16 @@ type Container struct {
 	ComposeAvailable bool
 	Buildable        bool
 	BuildError       string
+	Diagnostics      *ContainerDiagnostics `json:",omitempty"`
+}
+
+// ContainerDiagnostics is absent on older agents. Docker probe output stays on the host.
+type ContainerDiagnostics struct {
+	Health                string
+	RestartCount          int
+	StartedAt, FinishedAt time.Time `json:",omitzero"`
+	ExitCode              *int      `json:",omitempty"`
+	OOMKilled             bool
 }
 
 type Resource struct {

@@ -59,7 +59,7 @@ const path = require("node:path");
           assert.equal(headings.find(item => item.project === "a").badges.length, 1);
           assert.equal(headings.find(item => item.project === "medium-stack-name").badges.length, 2);
           const mixed = headings.find(item => item.project === "stack-with-mixed-update-states");
-          assert.deepEqual(mixed.badges.map(badge => badge.text), ["1/2 running", "↑ 1 update", "1 unknown"]);
+          assert.deepEqual(mixed.badges.map(badge => badge.text), ["1/2 running", "1 unhealthy", "↑ 1 update", "1 unknown"]);
           assert.equal(mixed.statusGap, 0, "status segments must have no scattered gaps");
           assert(mixed.badges.every(badge => badge.height <= 24), "status segments must stay compact");
           assert.deepEqual(headings.find(item => item.project === "").badges.map(badge => badge.text), ["1/1 running"]);

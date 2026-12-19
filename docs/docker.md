@@ -83,6 +83,12 @@ Run `docker compose up -d` from the project directory. No automatic pulling/buil
 
 ## Container health
 
+On **Containers**, a stack can show `4/4 running` and `1 unhealthy` at the same time. The running count describes processes. The unhealthy count includes only running containers whose Docker health check reports `unhealthy`. Expand a group to see each container's status. **Starting** means Docker is still checking, **No health check** means the check is absent or disabled, and **Health unknown** means the result is unavailable, including on older agents.
+
+Uptime and Docker's restart count reflect the most recent inventory refresh. Select **Reconnect** to refresh them. Start and finish times are shown in UTC when available. Exited, dead or restarting containers can show an exit code, including zero. **OOM killed** appears only when Docker reports an out-of-memory kill. Exit code 137 alone does not establish the cause. The agent does not send health check commands or probe output to the UI.
+
+### Docklight's own health checks
+
 Both Docklight images include a Docker `HEALTHCHECK`, so the Compose examples inherit it without a service-level `healthcheck:` block. The UI probe requests its unauthenticated `GET <BASE_URL>/healthz` endpoint and succeeds when it returns a successful HTTP response; this verifies HTTP responsiveness, including the configured listen address and normalized base path. The endpoint itself returns only `ok`. The agent probe requests `GET /healthz` on its effective listen address and runs `docker info`, verifying both its HTTP API and access to the mounted Docker daemon. The health endpoints return no inventory, tokens, host configuration or maintenance state. These checks do not prove that every application managed by Docklight is healthy.
 
 Existing containers do not gain health checks until their new images are pulled and the containers are recreated. Using the service names from the example above, update only the agent with:
