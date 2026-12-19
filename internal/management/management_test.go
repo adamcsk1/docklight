@@ -351,6 +351,8 @@ func TestProtectedAndUnsafeActionsNeverMutate(t *testing.T) {
 		{"unknown action", Action{Kind: "container", ID: testID, Operation: "exec"}, nil},
 		{"delete without confirmation", Action{Kind: "container", ID: testID, Operation: "delete"}, nil},
 		{"running deletion", Action{Kind: "container", ID: testID, Operation: "delete", Confirmed: true}, nil},
+		{"restart stopped", Action{Kind: "container", ID: testID, Operation: "restart"}, func(f *fixture) { f.containers[0].State.Status = "exited" }},
+		{"restart without service label", Action{Kind: "container", ID: testID, Operation: "restart", Scope: "service"}, func(f *fixture) { delete(f.containers[0].Config.Labels, ServiceLabel) }},
 		{"partial ID", Action{Kind: "container", ID: testID[:12], Operation: "stop"}, nil},
 		{"protected UI", Action{Kind: "container", ID: testID, Operation: "stop"}, func(f *fixture) { f.containers[0].Config.Labels[RoleLabel] = "ui" }},
 		{"protected agent", Action{Kind: "container", ID: testID, Operation: "recreate", Scope: "stack"}, func(f *fixture) { f.containers[0].Config.Labels[RoleLabel] = "agent" }},
@@ -375,7 +377,7 @@ func TestProtectedAndUnsafeActionsNeverMutate(t *testing.T) {
 				t.Fatal("unsafe action accepted")
 			}
 			for _, call := range f.calls {
-				if call[0] == "compose" && !slices.Contains(call, "config") || len(call) > 1 && (call[1] == "rm" || call[1] == "stop") {
+				if call[0] == "compose" && !slices.Contains(call, "config") || len(call) > 1 && (call[1] == "rm" || call[1] == "stop" || call[1] == "restart") {
 					t.Fatalf("mutation before validation: %v", call)
 				}
 			}
@@ -400,6 +402,38 @@ func TestUnusedDeletionAndStoppedContainerPreserveVolumes(t *testing.T) {
 	}
 }
 
+func TestRestartTargetsRunningContainersOnly(t *testing.T) {
+	f := newFixture(t)
+	add := func(id, project, service, state string) {
+		c := inspectContainer{ID: id}
+		c.Config.Labels = map[string]string{ProjectLabel: project, ServiceLabel: service}
+		c.State.Status = state
+		f.containers = append(f.containers, c)
+	}
+	add("replica", "web", "web", "running")
+	add("stopped", "web", "web", "exited")
+	add("paused", "web", "worker", "paused")
+	add("worker", "web", "worker", "running")
+	add("other", "other", "web", "running")
+	add("solo", "", "", "running")
+	for _, tc := range []struct {
+		id, scope string
+		want      []string
+	}{
+		{"solo", "", []string{"solo"}},
+		{testID, "", []string{testID}},
+		{testID, "service", []string{testID, "replica"}},
+		{testID, "stack", []string{testID, "replica", "worker"}},
+	} {
+		if err := f.e.Execute(t.Context(), Action{Kind: "container", Operation: "restart", ID: tc.id, Scope: tc.scope}, io.Discard); err != nil {
+			t.Fatal(err)
+		}
+		if got := f.calls[len(f.calls)-1]; !slices.Equal(got, append([]string{"container", "restart"}, tc.want...)) {
+			t.Fatalf("restart %s %s: %v", tc.id, tc.scope, got)
+		}
+	}
+}
+
 func TestServiceAndStackScopeProtectionAndReplicaImages(t *testing.T) {
 	f := newFixture(t)
 	other := f.containers[0]
@@ -420,6 +454,11 @@ func TestServiceAndStackScopeProtectionAndReplicaImages(t *testing.T) {
 	if err := f.e.Execute(context.Background(), Action{Kind: "container", ID: testID, Operation: "stop", Scope: "stack"}, io.Discard); err == nil {
 		t.Fatal("stack protection bypassed")
 	}
+	f.containers[1].State.Status = "exited"
+	if err := f.e.Execute(t.Context(), Action{Kind: "container", ID: testID, Operation: "restart", Scope: "stack"}, io.Discard); err == nil || slices.Contains(f.calls[len(f.calls)-1], "restart") {
+		t.Fatal("restart skipped a protected target instead of rejecting the whole scope")
+	}
+	f.containers[1].State.Status = "running"
 	delete(f.containers[1].Config.Labels, RoleLabel)
 	f.containers[1].Config.Labels[ServiceLabel] = "web"
 	f.containers[1].Image = "different-image"

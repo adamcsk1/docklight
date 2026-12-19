@@ -23,7 +23,7 @@ func ValidateAction(a Action) error {
 	switch a.Kind {
 	case "container":
 		switch a.Operation {
-		case "start", "stop", "delete", "update":
+		case "start", "stop", "restart", "delete", "update":
 		case "recreate", "upgrade", "build":
 			// Compose always redeploys every replica of a selected service.
 			if a.Scope == "" {
@@ -72,6 +72,9 @@ func (e *Engine) Execute(ctx context.Context, a Action, out io.Writer) error {
 	if a.Operation == "update" {
 		return errors.New("use dedicated update helper")
 	}
+	if a.Operation == "restart" && a.Scope == "service" && target.Config.Labels[ServiceLabel] == "" {
+		return errors.New("missing Compose service label")
+	}
 	var selected []inspectContainer
 	for _, c := range containers {
 		match := c.ID == target.ID
@@ -95,14 +98,22 @@ func (e *Engine) Execute(ctx context.Context, a Action, out io.Writer) error {
 		}
 	}
 	switch a.Operation {
-	case "start", "stop", "delete":
+	case "start", "stop", "restart", "delete":
 		op := a.Operation
 		if op == "delete" {
 			op = "rm"
 		}
 		args := []string{"container", op}
 		for _, c := range selected {
+			// Docker restart also starts stopped containers.
+			if op == "restart" && c.State.Status != "running" {
+				fmt.Fprintf(out, "Skipped %s: %s\n", c.ID, c.State.Status)
+				continue
+			}
 			args = append(args, c.ID)
+		}
+		if len(args) == 2 {
+			return errors.New("no running containers to restart")
 		}
 		return e.Run(ctx, "", out, args...)
 	case "recreate", "upgrade", "build":

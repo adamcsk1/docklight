@@ -38,9 +38,15 @@ type Resource struct {
 }
 
 type Inventory struct {
-	Commit     string
-	Containers []Container
-	Resources  []Resource
+	Commit       string
+	Capabilities Capabilities `json:",omitzero"`
+	Containers   []Container
+	Resources    []Resource
+}
+
+// Capabilities advertises optional agent operations. Older agents omit it.
+type Capabilities struct {
+	Restart bool
 }
 
 type Action struct {

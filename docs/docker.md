@@ -79,7 +79,9 @@ networks:
 
 The agent needs outbound access to pull images. The internal management network keeps its HTTP endpoint private. The UI has no Docker socket or Compose mount. For local HTTP testing only, set `COOKIE_SECURE: "false"`; otherwise use HTTPS at your reverse proxy.
 
-Run `docker compose up -d` from the project directory. No automatic pulling/building occurs during start, stop or recreate actions. Newly created stacks must be deployed using the CLI first: Docklight manages existing containers, not unstarted Compose folders. A deleted container disappears from Docklight; deploy it again from the CLI if needed.
+Run `docker compose up -d` from the project directory. No automatic pulling/building occurs during start, stop, restart or recreate actions. Newly created stacks must be deployed using the CLI first: Docklight manages existing containers, not unstarted Compose folders. A deleted container disappears from Docklight; deploy it again from the CLI if needed.
+
+**Restart** uses `docker container restart` and preserves the container ID, image and configuration. Choose a running container and check the target: **Service** is the default for available Compose projects. The agent checks the selected scope before execution, rejects it if it includes a protected container and skips members that are not running. The operation fails if nothing is running. Older agents do not advertise Restart, so update the agent if the button is missing.
 
 ## Container health
 

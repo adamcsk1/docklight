@@ -52,6 +52,7 @@ func presentationApp(t *testing.T, uniqueJobs ...bool) (*App, chan management.Ac
 			snapshot.Commit = strings.Repeat("a", 40)
 			if r.Header.Get("Authorization") == "Bearer "+strings.Repeat("p", 32) {
 				snapshot.Commit = strings.Repeat("b", 40)
+				snapshot.Capabilities.Restart = true
 			}
 			if completed.Load() {
 				n := inventoryChecks.Add(1)

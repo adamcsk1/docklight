@@ -80,6 +80,13 @@ func TestDockerIntegration(t *testing.T) {
 		t.Fatal("deployed container missing from image update snapshot")
 	}
 	var output bytes.Buffer
+	started := docker("inspect", "--format", "{{.State.StartedAt}}", id)
+	if err := e.Execute(ctx, Action{Kind: "container", ID: id, Operation: "restart", Scope: "service"}, &output); err != nil {
+		t.Fatalf("restart: %v\n%s", err, output.String())
+	}
+	if docker("inspect", "--format", "{{.State.StartedAt}}", id) == started || docker("inspect", "--format", "{{.Image}}", id) != original {
+		t.Fatal("restart did not restart the same container with its original image")
+	}
 	if err := e.Execute(ctx, Action{Kind: "container", ID: id, Operation: "recreate", Scope: "service"}, &output); err != nil {
 		t.Fatalf("recreate: %v\n%s", err, output.String())
 	}

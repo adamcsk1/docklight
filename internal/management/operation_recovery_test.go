@@ -30,11 +30,18 @@ func ordinaryRequest(s *Server, id, operation string) *httptest.ResponseRecorder
 }
 
 func TestConcurrentOrdinaryRequestsExecuteOnce(t *testing.T) {
+	for _, operation := range []string{"stop", "restart"} {
+		t.Run(operation, func(t *testing.T) { testConcurrentOrdinaryRequests(t, operation) })
+	}
+}
+
+func testConcurrentOrdinaryRequests(t *testing.T, operation string) {
+	t.Helper()
 	f := newFixture(t)
 	run := f.e.Run
 	var executions atomic.Int32
 	f.e.Run = func(ctx context.Context, dir string, out io.Writer, args ...string) error {
-		if len(args) > 1 && args[0] == "container" && args[1] == "stop" {
+		if len(args) > 1 && args[0] == "container" && args[1] == operation {
 			executions.Add(1)
 		}
 		return run(ctx, dir, out, args...)
@@ -47,7 +54,7 @@ func TestConcurrentOrdinaryRequestsExecuteOnce(t *testing.T) {
 	start := make(chan struct{})
 	responses := make(chan *httptest.ResponseRecorder, 16)
 	for range 16 {
-		go func() { <-start; responses <- ordinaryRequest(s, id, "stop") }()
+		go func() { <-start; responses <- ordinaryRequest(s, id, operation) }()
 	}
 	close(start)
 	accepted := 0
