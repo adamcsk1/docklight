@@ -635,7 +635,7 @@ function initPage(states, accepted = false) {
         later(refreshInventory, 3000);
         return;
       }
-      if (current.contains(document.activeElement) && document.activeElement.closest("form, .image-update-detail")) {
+      if (current.contains(document.activeElement) && document.activeElement.closest("form, .image-update-detail, .container-ports")) {
         setMessage(result + ". Inventory refresh paused while controls have focus.");
         later(refreshInventory, 3000);
         return;
@@ -650,7 +650,7 @@ function initPage(states, accepted = false) {
         if (!next) throw new Error("Invalid inventory response");
         if (signal.aborted) return;
         if (submittingHost) { later(refreshInventory, 3000); return; }
-        if (current.contains(document.activeElement) && document.activeElement.closest("form, .image-update-detail")) {
+        if (current.contains(document.activeElement) && document.activeElement.closest("form, .image-update-detail, .container-ports")) {
           later(refreshInventory, 3000);
           return;
         }
@@ -661,6 +661,8 @@ function initPage(states, accepted = false) {
         const imageKey = item => JSON.stringify([item.closest("section").id, item.dataset.imageUpdateKey]);
         const imageDetails = new Set([...current.querySelectorAll(".image-update-detail[open]")].map(imageKey));
         for (const item of next.querySelectorAll(".image-update-detail")) item.open = imageDetails.has(imageKey(item));
+        const ports = new Set([...current.querySelectorAll(".container-ports[open]")].map(item => item.dataset.portsId));
+        for (const item of next.querySelectorAll(".container-ports")) item.open = ports.has(item.dataset.portsId);
         const scopes = new Map([...current.querySelectorAll('select[name="scope"]')].map(select => [select.form.elements.id.value, select.value]));
         for (const select of next.querySelectorAll('select[name="scope"]')) {
           if ([...select.options].some(option => option.value === scopes.get(select.form.elements.id.value))) select.value = scopes.get(select.form.elements.id.value);

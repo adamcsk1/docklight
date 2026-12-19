@@ -78,6 +78,42 @@ func TestInventorySurvivesComposeDiscoveryTimeout(t *testing.T) {
 	}
 }
 
+func TestInventoryUsesAllocatedPorts(t *testing.T) {
+	f := newFixture(t)
+	f.containers = nil
+	err := json.Unmarshal([]byte(`[
+		{"Name":"/app","Config":{"ExposedPorts":{"80/tcp":{},"8080/tcp":{}}},
+		 "HostConfig":{"PortBindings":{"80/tcp":[{"HostIp":"127.0.0.1","HostPort":"0"}]}},
+		 "NetworkSettings":{"Ports":{
+		  "80/tcp":[{"HostIp":"::","HostPort":"49001"},{"HostIp":"0.0.0.0","HostPort":"49001"}],
+		  "53/udp":[{"HostIp":"127.0.0.1","HostPort":"1053"}],
+		  "9/tcp":null,"10/tcp":[{"HostIp":"::","HostPort":""}],
+		  "5000/sctp":[{"HostIp":"2001:db8::1","HostPort":"5001"}]}}},
+		{"Name":"/host","HostConfig":{"NetworkMode":"host"},"Config":{"ExposedPorts":{"80/tcp":{}}}}
+	]`), &f.containers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inv, err := f.e.Inventory(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	app, host := inv.Containers[0], inv.Containers[1]
+	if !slices.Equal(app.Ports["80/tcp"], []string{"0.0.0.0:49001", "[::]:49001"}) ||
+		!slices.Equal(app.Ports["53/udp"], []string{"127.0.0.1:1053"}) ||
+		!slices.Equal(app.Ports["5000/sctp"], []string{"[2001:db8::1]:5001"}) {
+		t.Fatalf("unexpected allocated bindings: %v", app.Ports)
+	}
+	for _, port := range []string{"8080/tcp", "9/tcp", "10/tcp"} {
+		if hosts, ok := app.Ports[port]; !ok || len(hosts) > 0 {
+			t.Fatalf("expected exposed port without host binding: %s in %v", port, app.Ports)
+		}
+	}
+	if app.HostNetwork || !host.HostNetwork || len(host.Ports) > 0 {
+		t.Fatal("host networking must not imply port mappings")
+	}
+}
+
 func TestResourceDeletionNeverDiscoversCompose(t *testing.T) {
 	f := newFixture(t)
 	base := f.e.Run

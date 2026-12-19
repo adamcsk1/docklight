@@ -218,8 +218,8 @@ a { color: inherit; }
 .badge-failed, .badge-danger, .badge-exited, .badge-unhealthy, .badge-dead { color: var(--color-red); border-left-color: var(--color-red); }
 .badge-update-available { color: var(--color-amber); border-left-color: var(--color-amber); }
 .resource-row.has-image-update { border-inline-start: 3px solid var(--color-amber); }
-.image-update-detail { margin-top: var(--space-2); }
-.image-update-detail > summary { cursor: pointer; }
+.image-update-detail, .container-ports { margin-top: var(--space-2); }
+.image-update-detail > summary, .container-ports > summary { cursor: pointer; }
 .image-update-detail p { margin-block: var(--space-2); }
 .resource-row {
   display: grid;
