@@ -4,6 +4,109 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs/promises");
 const path = require("node:path");
 
+async function checkContainerLogs(page, base, javaScriptEnabled) {
+  const reads = [];
+  page.on("request", request => {
+    if (request.url().startsWith(`${base}/logs?`)) reads.push(new URL(request.url()).searchParams);
+  });
+  await page.setViewportSize({ width: 320, height: 700 });
+  await page.goto(`${base}/?host=pi&job=logs-test&full=1`);
+  const web = page.locator('details[data-project="web"]');
+  if (!(await web.evaluate(el => el.open))) await web.locator(":scope > summary").press("Enter");
+  await web.getByLabel("Target for web-running").selectOption("stack");
+  await web.getByLabel("More actions for web-running").press("Enter");
+  const link = web.getByRole("link", { name: "View logs for web-running" });
+  const output = page.getByRole("region", { name: "Container log output" });
+  const job = await page.locator("#operation-output").textContent();
+  assert.equal(reads.length, 0, "inventory fetched container logs without a reader");
+  if (javaScriptEnabled) await page.clock.install();
+  await link.press("Enter");
+  await output.filter({ hasText: "<script>container message</script>" }).waitFor();
+  assert.equal(await output.locator("script").count(), 0);
+  assert.equal(reads[0].get("host"), "pi");
+  assert.equal(reads[0].get("id"), "a".repeat(64));
+  assert.equal(reads[0].has("scope"), false);
+  const lines = page.getByRole("combobox", { name: "Lines", exact: true });
+  assert.equal(await lines.inputValue(), "500");
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "mobile logs overflow");
+  await lines.selectOption("100");
+  await page.getByLabel("Timestamps").check();
+  if (!javaScriptEnabled) await page.getByRole("button", { name: "Refresh logs" }).press("Enter");
+  await output.filter({ hasText: "2026-03-01T10:42:11Z" }).waitFor();
+  assert.equal(reads.at(-1).get("tail"), "100");
+  assert.equal(reads.at(-1).get("timestamps"), "true");
+  if (!javaScriptEnabled) {
+    assert.equal(await lines.inputValue(), "100");
+    assert(await page.getByLabel("Timestamps").isChecked());
+    await page.getByRole("link", { name: "Return to containers" }).press("Enter");
+    await page.waitForURL(`${base}/?host=pi&full=1`);
+    return;
+  }
+  const panel = page.locator("[data-container-logs]");
+  const jump = panel.getByRole("button", { name: "Jump to latest" });
+  assert(await output.evaluate(el => el.scrollTop > 0 && el.scrollHeight - el.clientHeight - el.scrollTop <= 2));
+  await output.evaluate(el => { el.scrollTop = 0; });
+  await jump.waitFor();
+  const count = reads.length;
+  await page.clock.fastForward(3500);
+  const filter = panel.getByLabel("Filter lines");
+  await filter.fill("CONTAINER MESSAGE");
+  const visible = await output.textContent();
+  assert.equal(visible, "2026-03-01T10:42:11Z <script>container message</script>");
+  await page.evaluate(() => { navigator.clipboard.writeText = async text => { window.copied = text; }; });
+  await panel.getByRole("button", { name: "Copy" }).click();
+  assert.equal(await page.evaluate(() => window.copied), visible);
+  const download = page.waitForEvent("download");
+  await panel.getByRole("button", { name: "Download" }).click();
+  assert.equal(await fs.readFile(await (await download).path(), "utf8"), visible);
+  assert.equal(reads.length, count, "paused or filtered logs triggered a request");
+  assert.doesNotMatch(await page.evaluate(() => JSON.stringify([localStorage, sessionStorage])), /container message/i);
+  await filter.clear();
+  await page.route(`${base}/logs?**`, route => route.fulfill({ status: 502, body: "private diagnostic" }), { times: 1 });
+  await lines.selectOption("1000");
+  await panel.getByRole("status").filter({ hasText: "last successful snapshot" }).waitFor();
+  assert.match(await output.textContent(), /container message/);
+  assert.doesNotMatch(await panel.textContent(), /private diagnostic/);
+  const resumed = page.waitForResponse(response => response.url().startsWith(`${base}/logs?`) && response.ok());
+  await jump.press("Enter");
+  await resumed;
+  await page.waitForFunction(() => document.querySelector("#container-output").scrollTop > 0);
+  assert.equal(await page.locator("#operation-output").textContent(), job);
+
+  // Hold response bodies even after abort to exercise stale-result guards.
+  await page.evaluate(() => {
+    const native = window.fetch;
+    window.logReads = [];
+    window.fetch = async (url, options) => {
+      if (!String(url).includes("/logs?")) return native(url, options);
+      const response = new Response("pending");
+      response.text = () => new Promise(resolve => window.logReads.push({ signal: options.signal, resolve }));
+      return response;
+    };
+  });
+  await page.clock.fastForward(3500);
+  await page.waitForFunction(() => window.logReads.length === 1);
+  await page.clock.fastForward(3500);
+  assert.equal(await page.evaluate(() => window.logReads.length), 1, "overlapping log polls");
+  await panel.getByRole("button", { name: "Pause logs" }).click();
+  await jump.click();
+  await page.waitForFunction(() => window.logReads.length === 2);
+  await panel.getByRole("button", { name: "Close logs" }).press("Enter");
+  assert(await link.evaluate(el => el === document.activeElement));
+  assert.equal(await page.locator("#container-output").textContent(), "");
+  await link.press("Enter");
+  await page.waitForFunction(() => window.logReads.length === 3);
+  await page.evaluate(() => window.logReads.slice(0, 2).forEach(read => read.resolve("stale logs")));
+  assert.equal(await output.textContent(), "");
+  await page.getByLabel("Docker host").selectOption("local");
+  await page.waitForURL(url => url.searchParams.get("host") === "local");
+  assert(await page.evaluate(() => window.logReads.every(read => read.signal.aborted)));
+  await page.evaluate(() => window.logReads[2].resolve("wrong host"));
+  await page.locator("[data-inventory]").waitFor();
+  assert.equal(await page.locator("[data-view-logs]").count(), 0, "logs offered on a legacy agent");
+  assert.doesNotMatch(await page.locator("main").textContent(), /wrong host|container message/);
+}
+
 (async () => {
   const base = process.argv[2];
   assert(base, "UI fixture URL required");
@@ -144,6 +247,7 @@ const path = require("node:path");
           assert.equal(await scope.isEnabled(), rejected);
         }
       }
+      await checkContainerLogs(page, base, javaScriptEnabled);
       await page.close();
     }
     for (const [width, height] of [[1440, 1000], [900, 1000], [390, 844], [320, 700]]) {
@@ -535,7 +639,7 @@ const path = require("node:path");
       assert.equal(requests.length, 1, "duplicate submission reached server");
       const payload = requests[0];
       assert.equal(payload.get("host"), "pi");
-      assert.equal(payload.get("id"), "running-id");
+      assert.equal(payload.get("id"), "a".repeat(64));
       assert.equal(payload.get("scope"), "stack");
       assert.deepEqual(payload.getAll("operation"), ["upgrade"], "disabled submitter lost or duplicated action");
       assert(payload.get("csrf_token"), "submission lost CSRF token");

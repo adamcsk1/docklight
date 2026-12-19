@@ -28,7 +28,7 @@ With JavaScript enabled, changing the Docker host connects immediately and clear
 
 If Docklight cannot verify operation status, you can still inspect available inventory. Use **Reconnect** before making changes. If an older tab prompts you to reload after an upgrade, reload the tab to view the result without submitting the action again.
 
-Review **Target** before acting on a container. **Service** targets all replicas of one service. **Whole stack** targets existing services in the project: **Build** applies only to services with a `build:` definition and **Upgrade** only to those without one. **This container** supports only Start, Stop and Delete stopped. For management containers, **Update** always targets all replicas of the Compose service. Use Space to toggle a confirmation checkbox, then activate the intended button. With JavaScript enabled, changing the target or detecting a replaced replica during refresh clears the affected confirmation.
+Review **Target** before acting on a container. **Service** targets all replicas of one service. **Whole stack** targets existing services in the project: **Build** applies only to services with a `build:` definition and **Upgrade** only to those without one. **This container** supports Start, Stop, Restart and Delete stopped. For management containers, **Update** always targets all replicas of the Compose service. Use Space to toggle a confirmation checkbox, then activate the intended button. With JavaScript enabled, changing the target or detecting a replaced replica during refresh clears the affected confirmation.
 
 Progress appears above the lists even when output is hidden or inventory is unavailable. While a request is pending, the target and confirmation are locked. You can still change hosts. A late response identifies the original host and links back to it while the current host's job status remains visible. If you move focus while waiting for acceptance or the result fails to load, use **View accepted operation and refresh controls** to open the accepted job without resubmitting it. If the outcome is uncertain, reconnect after the warning appears and check host state before retrying.
 
@@ -116,6 +116,16 @@ If coordinated maintenance reports `update target unavailable or unhealthy`, the
 Expand **Ports** under a container name to see the host address and port followed by the container port and protocol. For example, `[::]:8080 → 80/tcp` shows a binding on all IPv6 interfaces of the Docker host. These are Docker's current bindings, including dynamically assigned ports. They are not links or reachability checks.
 
 **No host binding** means Docker reports an exposed port without an allocated host port. This can happen when a container is stopped. **Host network** means the container shares the host's network namespace. Docker does not provide per-container port mappings in that mode.
+
+## Container logs
+
+On **Containers**, expand **More actions** and choose **View logs**. Protected and read-only rows show the link directly. Logs always come from the selected container, even when **Target** is set to **Service** or **Whole stack**. The viewer works for stopped containers while Docker retains their logs. If the link is missing, check that the agent is up to date.
+
+Choose the last 100, 500 (default) or 1,000 lines of standard output and standard error. **Timestamps** adds Docker's timestamps. Each snapshot is limited to 256 KiB; a notice marks earlier output dropped to fit. Following fetches a new snapshot three seconds after the last one finishes, so busy containers can produce more lines than the viewer shows between reads. Scroll up or select **Pause logs** to stop polling. **Jump to latest** resumes it. Closing the viewer or changing hosts stops reads. Without JavaScript, choose **Refresh logs** to apply options and read the latest snapshot.
+
+**Filter lines** matches text in the browser, ignoring case. **Copy** and **Download** use only the visible lines. Logs may contain sensitive application data. Docklight does not save these snapshots in job history, the database or the offline cache. Docker's logging and retention settings still apply.
+
+If logs are unavailable, check the selected agent and confirm that `docker logs --tail 100 <container-id>` works on that host. Some logging drivers cannot read logs locally. A recreated container has a new ID; reconnect and open its logs from the new row.
 
 ## Removing unused resources
 

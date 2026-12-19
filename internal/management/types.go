@@ -47,6 +47,7 @@ type Inventory struct {
 // Capabilities advertises optional agent operations. Older agents omit it.
 type Capabilities struct {
 	Restart bool
+	Logs    bool
 }
 
 type Action struct {

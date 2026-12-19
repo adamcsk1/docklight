@@ -41,7 +41,7 @@ func TestDockerIntegration(t *testing.T) {
 	}
 	root := t.TempDir()
 	file := filepath.Join(root, "compose.yml")
-	content := "services:\n  web:\n    image: docklight-test-image:mutable\n    command: [sh, -c, 'sleep 3600']\n    environment:\n      DEPLOYMENT: ${DEPLOYMENT:-wrong}\n    volumes: [data:/data]\nvolumes:\n  data: {}\n"
+	content := "services:\n  web:\n    image: docklight-test-image:mutable\n    command: [sh, -c, 'echo log-stdout; echo log-stderr >&2; exec sleep 3600']\n    environment:\n      DEPLOYMENT: ${DEPLOYMENT:-wrong}\n    volumes: [data:/data]\nvolumes:\n  data: {}\n"
 	envFile := filepath.Join(root, "production.env")
 	if err := os.WriteFile(envFile, []byte("DEPLOYMENT=production\n"), 0600); err != nil {
 		t.Fatal(err)
@@ -130,6 +130,16 @@ func TestDockerIntegration(t *testing.T) {
 	if err = e.Execute(ctx, Action{Kind: "container", ID: newID, Operation: "stop"}, &output); err != nil {
 		t.Fatal(err)
 	}
+	t.Run("container-logs", func(t *testing.T) {
+		server, err := NewServer(e, testToken)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := agentRequest(server, "GET", "/v1/containers/"+newID+"/logs?tail=100&timestamps=true", "", testToken)
+		if w.Code != 200 || !strings.Contains(w.Body.String(), "Z log-stdout") || !strings.Contains(w.Body.String(), "Z log-stderr") {
+			t.Fatalf("stopped container logs: HTTP %d %q", w.Code, w.Body.String())
+		}
+	})
 	inv, err = e.Inventory(ctx)
 	if err != nil {
 		t.Fatal(err)

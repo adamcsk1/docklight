@@ -166,7 +166,7 @@ func (e *Engine) Inventory(ctx context.Context) (Inventory, error) {
 	if err != nil {
 		return inv, err
 	}
-	inv.Capabilities.Restart = true
+	inv.Capabilities = Capabilities{Restart: true, Logs: true}
 	// Capability discovery must not consume the Docker snapshot's deadline.
 	discoveryCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()

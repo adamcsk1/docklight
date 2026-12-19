@@ -8,6 +8,7 @@
 <section class="alert alert-danger" role="alert"><h2>Master conflict — management blocked</h2><p>{{.MaintenanceError}}</p><p>Resolve the registration conflict, then refresh this page. Existing job status remains available.</p></section>
 {{end}}
 
+{{if and (not .View) (or .Deferred .Inventory.Capabilities.Logs)}}{{template "log_viewer" .}}{{end}}
 {{if .Deferred}}
 <div data-operation-loading data-operation-panel-url="{{.OperationPanelURL}}" aria-busy="true"><p role="status">Loading operation status…</p></div>
 <div data-inventory-loading data-inventory-url="{{.Base}}/inventory?host={{.HostID}}&amp;view={{.View}}" aria-busy="true"><p role="status">Loading host inventory…</p></div>
@@ -112,6 +113,9 @@
       <div role="cell" class="resource-break"><span class="cell-label" aria-hidden="true">service</span>{{if .Service}}{{.Service}}{{else}}-{{end}}{{if .Protected}}<p class="muted">protected: management</p>{{end}}</div>
       <div role="cell">
         <span class="cell-label" aria-hidden="true">actions</span>
+        {{if and $.Inventory.Capabilities.Logs (or $readOnly .Protected)}}
+        <a class="button" href="{{$.Base}}/logs?host={{$.HostID}}&amp;id={{.ID}}" data-view-logs="{{.Name}}" aria-label="View logs for {{.Name}}">View logs</a>
+        {{end}}
         {{if $.Blocked}}<p class="muted">Read-only: resolve master conflict before changing containers.</p>{{else if $readOnly}}<p class="muted">Read-only: reconnect to verify operation status.</p>{{else}}
         <form class="container-actions" method="post" action="{{$.Base}}/action" aria-label="Actions for {{.Name}}" data-service="{{.Service}}">
           {{template "mutation_fields" $}}{{template "request_id" $}}
@@ -141,6 +145,7 @@
             </div>
             <details class="secondary-actions"><summary aria-label="More actions for {{.Name}}">More actions</summary>
             <div class="actions">
+              {{if $.Inventory.Capabilities.Logs}}<a class="button" href="{{$.Base}}/logs?host={{$.HostID}}&amp;id={{.ID}}" data-view-logs="{{.Name}}" aria-label="View logs for {{.Name}}">View logs</a>{{end}}
               {{if .ComposeAvailable}}<button class="button" name="operation" value="recreate" data-compose type="submit" formnovalidate aria-label="Recreate {{.Name}}" aria-describedby="scope-{{.ID}}">Recreate</button>{{end}}
               {{if .Buildable}}<button class="button button-secondary" name="operation" value="build" data-compose type="submit" formnovalidate aria-label="Build {{.Name}}" {{if .ComposeAvailable}}aria-describedby="scope-{{.ID}}"{{end}}>Build</button>{{end}}
             </div>

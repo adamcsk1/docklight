@@ -589,6 +589,11 @@ const assert = require("node:assert/strict");
     assert.equal(manifest.scope, dashboard.pathname);
     assert.equal(manifest.start_url, dashboard.pathname);
     assert.equal(manifest.display, "standalone");
+    if (!(await stack.evaluate(node => node.open))) await stack.locator(":scope > summary").click();
+    await form.locator(".secondary-actions summary").click();
+    await form.getByRole("link", { name: "View logs for web-running" }).click();
+    await page.locator("#container-output").filter({ hasText: "container message" }).waitFor();
+    await page.getByRole("button", { name: "Close logs" }).click();
     const cached = await page.evaluate(async () => {
       const result = [];
       for (const key of await caches.keys()) for (const request of await (await caches.open(key)).keys()) result.push(request.url);

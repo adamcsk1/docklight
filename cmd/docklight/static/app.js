@@ -451,6 +451,130 @@ document.addEventListener("submit", async event => {
   }
 });
 
+function initLogs(signal) {
+  const panel = document.querySelector("[data-container-logs]");
+  if (!panel) return;
+  const output = panel.querySelector("pre");
+  const status = panel.querySelector("[data-log-status]");
+  const tail = panel.querySelector("[name=tail]");
+  const timestamps = panel.querySelector("[name=timestamps]");
+  const filter = panel.querySelector("[type=search]");
+  const follow = panel.querySelector("[data-log-follow]");
+  const copy = panel.querySelector("[data-log-copy]");
+  const download = panel.querySelector("[data-log-download]");
+  let url, snapshot, request, timer, paused, failed;
+  const stop = () => {
+    window.clearTimeout(timer);
+    request?.abort();
+  };
+  const render = () => {
+    const term = filter.value.toLowerCase();
+    const text = term ? snapshot.split("\n").filter(line => line.toLowerCase().includes(term)).join("\n") : snapshot;
+    setText(output, text);
+    copy.disabled = download.disabled = !text;
+    setText(follow, paused ? "Jump to latest" : "Pause logs");
+    let message = paused ? "Paused." : "Following every 3 seconds.";
+    if (failed) {
+      message = "Logs unavailable. Check the agent, container and Docker logging driver. Jump to latest to retry.";
+      if (snapshot) message += " Showing the last successful snapshot.";
+    } else if (!text) {
+      message += snapshot ? " No matching lines." : " No log output.";
+    }
+    setText(status, message);
+    if (!paused) output.scrollTop = output.scrollHeight;
+  };
+  const refresh = async () => {
+    stop();
+    request = new AbortController();
+    const { signal } = request;
+    const target = new URL(url);
+    target.searchParams.set("tail", tail.value);
+    target.searchParams.set("timestamps", timestamps.checked);
+    try {
+      const response = await fetch(target, { headers: readHeaders, cache: "no-store", signal });
+      if (signal.aborted || loginRedirect(response)) return;
+      if (!response.ok || !response.headers.get("Content-Type")?.startsWith("text/plain")) throw new Error();
+      const text = await response.text();
+      if (signal.aborted) return;
+      snapshot = text;
+      failed = false;
+      if (!paused) timer = window.setTimeout(refresh, 3000);
+    } catch {
+      if (signal.aborted) return;
+      failed = paused = true;
+    }
+    render();
+  };
+  const pause = () => {
+    stop();
+    paused = true;
+    render();
+  };
+  const close = () => {
+    stop();
+    panel.hidden = true;
+    url = null;
+    snapshot = output.textContent = filter.value = "";
+  };
+  const dismiss = () => {
+    // Completing a job may have replaced the original link or removed its row.
+    const link = [...document.querySelectorAll("[data-view-logs]")].find(item => item.href === url.href);
+    close();
+    link?.focus();
+    if (document.activeElement !== link) document.querySelector("#containers-title")?.focus();
+  };
+  signal.addEventListener("abort", close);
+  window.addEventListener("pagehide", close, { signal });
+  document.addEventListener("click", event => {
+    const link = event.target.closest("[data-view-logs]");
+    if (!link || event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    close();
+    url = new URL(link.href);
+    setText(panel.querySelector("[data-log-name]"), link.dataset.viewLogs);
+    setText(panel.querySelector("[data-log-id]"), url.searchParams.get("id"));
+    tail.value = "500";
+    timestamps.checked = failed = paused = false;
+    panel.hidden = false;
+    render();
+    setText(status, "Loading logs…");
+    panel.querySelector("h2").focus({ preventScroll: true });
+    panel.scrollIntoView({ block: "start" });
+    refresh();
+  }, { signal });
+  panel.querySelector("[data-log-close]").addEventListener("click", dismiss, { signal });
+  panel.addEventListener("keydown", event => {
+    if (event.key === "Escape" && !(event.target === filter && filter.value)) dismiss();
+  }, { signal });
+  for (const field of [tail, timestamps]) field.addEventListener("change", refresh, { signal });
+  filter.addEventListener("input", render, { signal });
+  output.addEventListener("scroll", () => {
+    if (!paused && !panel.hidden && output.scrollHeight - output.clientHeight - output.scrollTop > 2) pause();
+  }, { signal });
+  follow.addEventListener("click", () => {
+    if (!paused) return pause();
+    failed = paused = false;
+    render();
+    refresh();
+  }, { signal });
+  copy.addEventListener("click", async () => {
+    const source = url;
+    try {
+      await navigator.clipboard.writeText(output.textContent);
+      if (source === url) setText(status, "Visible logs copied.");
+    } catch {
+      if (source === url) setText(status, "Clipboard unavailable. Select and copy the text manually.");
+    }
+  }, { signal });
+  download.addEventListener("click", () => {
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(new Blob([output.textContent], { type: "text/plain;charset=utf-8" }));
+    link.download = "docklight-" + url.searchParams.get("id").slice(0, 12) + ".log";
+    link.click();
+    URL.revokeObjectURL(link.href);
+  }, { signal });
+}
+
 function initPage(states, accepted = false) {
   if (submittingHost) showSubmission(submittingHost, "Waiting for agent acceptance on " + submittingHost + "; do not resubmit.");
   deferredOutcome?.();
@@ -479,6 +603,7 @@ function initPage(states, accepted = false) {
     return dispose;
   }
   initGroups(document, states, signal);
+  initLogs(signal);
   const uiStatus = document.querySelector("[data-ui-status]");
   const setBuildCommit = (component, commit) => {
     if (signal.aborted) return;
@@ -685,7 +810,7 @@ function initPage(states, accepted = false) {
         } else if (focused.id === "containers-title") {
           next.querySelector("#containers-title").focus({ preventScroll: true });
         }
-        if (focusedLink) [...next.querySelectorAll("nav a")].find(link => link.getAttribute("href") === focusedLink)?.focus({ preventScroll: true });
+        if (focusedLink) [...next.querySelectorAll("a")].find(link => link.getAttribute("href") === focusedLink)?.focus({ preventScroll: true });
         setMessage(result + ". Inventory refreshed.", reset ? "Targets changed or could not be verified. Review and confirm again." : "");
       } catch {
         if (signal.aborted) return;
