@@ -22,7 +22,11 @@ func presentationApp(t *testing.T, uniqueJobs ...bool) (*App, chan management.Ac
 	inv := management.Inventory{
 		Containers: []management.Container{
 			{ID: strings.Repeat("a", 64), Name: "web-running", Image: "registry.example/web:latest", State: "running", Project: "web", Service: "web", ComposeAvailable: true, BuildError: "Compose config unavailable; check mounted files, .env and required variables on the agent",
-				Ports:       map[string][]string{"80/tcp": {"0.0.0.0:8080", "[2001:db8::1]:8080"}, "53/udp": nil},
+				Ports: map[string][]string{
+					"53/udp": nil,
+					"80/tcp": {"0.0.0.0:8080", "[2001:db8::1]:8080"},
+					"81/tcp": {"0.0.0.0:8081", "IPv6 routed (no host port)"},
+				},
 				Diagnostics: &management.ContainerDiagnostics{Health: "unhealthy", RestartCount: 8, StartedAt: time.Now().Add(-25 * time.Hour)}},
 			{ID: "stopped-id", Name: "web-stopped", Image: "local-worker:latest", State: "exited", Project: "web", Service: "worker", ComposeAvailable: true, Buildable: true,
 				Diagnostics: &management.ContainerDiagnostics{ExitCode: new(137), OOMKilled: true, FinishedAt: time.Date(2026, 1, 2, 3, 30, 0, 0, time.UTC)}},

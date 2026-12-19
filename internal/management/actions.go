@@ -88,6 +88,14 @@ func (e *Engine) Execute(ctx context.Context, a Action, out io.Writer) error {
 			if protected(c) {
 				return errors.New("management containers require dedicated update action")
 			}
+			// Compose run tasks share the service labels but are not replicas.
+			if a.Operation == "restart" && a.Scope != "" && (c.Config.Labels[ServiceLabel] == "" || c.oneOff()) {
+				if c.ID == a.ID {
+					return errors.New("select This container to restart a container that is not a service replica")
+				}
+				fmt.Fprintf(out, "Skipped %s: not a service replica\n", c.ID)
+				continue
+			}
 			if a.Operation == "delete" && c.State.Status != "exited" && c.State.Status != "created" && c.State.Status != "dead" {
 				return errors.New("stop containers before deletion")
 			}
@@ -95,30 +103,16 @@ func (e *Engine) Execute(ctx context.Context, a Action, out io.Writer) error {
 		}
 	}
 	switch a.Operation {
-	case "start", "stop", "restart", "delete":
+	case "restart":
+		return e.restart(ctx, selected, out)
+	case "start", "stop", "delete":
 		op := a.Operation
 		if op == "delete" {
 			op = "rm"
 		}
 		args := []string{"container", op}
 		for _, c := range selected {
-			// Compose run tasks share the service labels but are not replicas.
-			if op == "restart" && a.Scope != "" && (c.Config.Labels[ServiceLabel] == "" || c.oneOff()) {
-				if c.ID == a.ID {
-					return errors.New("select This container to restart a container that is not a service replica")
-				}
-				fmt.Fprintf(out, "Skipped %s: not a service replica\n", c.ID)
-				continue
-			}
-			// Docker restart also starts stopped containers.
-			if op == "restart" && c.State.Status != "running" {
-				fmt.Fprintf(out, "Skipped %s: %s\n", c.ID, c.State.Status)
-				continue
-			}
 			args = append(args, c.ID)
-		}
-		if len(args) == 2 {
-			return errors.New("no running containers to restart")
 		}
 		return e.Run(ctx, "", out, args...)
 	case "recreate", "upgrade", "build":
@@ -208,6 +202,45 @@ func (e *Engine) Execute(ctx context.Context, a Action, out io.Writer) error {
 		return e.Run(ctx, t.Dir, out, append(args, up...)...)
 	}
 	return errors.New("unsupported action")
+}
+
+func (e *Engine) restart(ctx context.Context, selected []inspectContainer, out io.Writer) error {
+	var failures []error
+	attempted := false
+	for _, c := range selected {
+		// Docker processes a batch serially and starts stopped containers. Check each
+		// original target after the previous restart, as close to dispatch as possible.
+		state := c.State.Status
+		if state == "running" {
+			raw, err := e.capture(ctx, "container", "inspect", "--format", "{{.Id}} {{.Name}} {{.State.Status}}", c.ID)
+			if err != nil {
+				failures = append(failures, fmt.Errorf("cannot verify restart target %s: %w", c.ID, err))
+				break
+			}
+			fields := strings.Fields(raw)
+			if len(fields) != 3 || fields[0] != c.ID || fields[1] != c.Name {
+				failures = append(failures, fmt.Errorf("restart target %s changed", c.ID))
+				break
+			}
+			state = fields[2]
+		}
+		if state != "running" {
+			fmt.Fprintf(out, "Skipped %s: %s\n", c.ID, state)
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			failures = append(failures, err)
+			break
+		}
+		attempted = true
+		if err := e.Run(ctx, "", out, "container", "restart", c.ID); err != nil {
+			failures = append(failures, fmt.Errorf("restart %s: %w", c.ID, err))
+		}
+	}
+	if !attempted && len(failures) == 0 {
+		return errors.New("no running containers to restart")
+	}
+	return errors.Join(failures...)
 }
 
 func (e *Engine) deleteResource(ctx context.Context, a Action, out io.Writer) error {

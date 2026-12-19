@@ -83,6 +83,8 @@ Run `docker compose up -d` from the project directory. No automatic pulling/buil
 
 **Restart** uses `docker container restart` and preserves the container ID, image and configuration. Choose a running container and check the target: **Service** is the default for available Compose projects. The agent rejects any scope that includes a protected container. Service and stack restarts include only running service replicas. To restart a one-off `docker compose run` task, choose **This container**. The operation fails if no eligible container is running. Older agents do not advertise Restart, so update the agent if the button is missing.
 
+The agent rechecks each selected running container immediately before restarting it. It skips containers that have stopped or paused and stops the operation if it cannot verify a target's ID and name. Earlier restarts are not rolled back. Docker has no atomic running-only restart: if a process exits between the final check and Docker receiving the restart command, Docker can start it again.
+
 ## Container health
 
 On **Containers**, a stack can show `4/4 running` and `1 unhealthy` at the same time. The running count describes processes. The unhealthy count includes only running containers whose Docker health check reports `unhealthy`. Expand a group to see each container's status. **Starting** means Docker is still checking, **No health check** means the check is absent or disabled, and **Health unknown** means the result is unavailable, including on older agents.
@@ -115,7 +117,9 @@ If coordinated maintenance reports `update target unavailable or unhealthy`, the
 
 Expand **Ports** under a container name to see the host address and port followed by the container port and protocol. For example, `[::]:8080 → 80/tcp` shows a binding on all IPv6 interfaces of the Docker host. These are Docker's current bindings, including dynamically assigned ports. They are not links or reachability checks.
 
-**No host binding** means Docker reports an exposed port without an allocated host port. This can happen when a container is stopped. **Host network** means the container shares the host's network namespace. Docker does not provide per-container port mappings in that mode.
+**IPv4 routed (no host port)** and **IPv6 routed (no host port)** mean Docker publishes the port directly on the container's address for that IP family. A port can have an IPv4 host binding and a routed IPv6 publication at the same time.
+
+**No host binding** means Docker reports an exposed port without a host binding or routed publication. This can happen when a container is stopped. **Host network** means the container shares the host's network namespace. Docker does not provide per-container port mappings in that mode.
 
 ## Container logs
 

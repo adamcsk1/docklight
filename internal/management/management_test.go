@@ -62,6 +62,15 @@ func (f *fixture) run(ctx context.Context, dir string, out io.Writer, args ...st
 		return err
 	}
 	if reflect.DeepEqual(args[:min(2, len(args))], []string{"container", "inspect"}) {
+		if len(args) == 5 && args[2] == "--format" {
+			for _, c := range f.containers {
+				if c.ID == args[4] || c.Name == "/"+args[4] {
+					_, err := fmt.Fprintln(out, c.ID, c.Name, c.State.Status)
+					return err
+				}
+			}
+			return errors.New("container not found")
+		}
 		return write(f.containers)
 	}
 	if len(args) > 1 && args[1] == "ls" {
@@ -406,7 +415,7 @@ func TestUnusedDeletionAndStoppedContainerPreserveVolumes(t *testing.T) {
 func TestRestartTargetsRunningContainersOnly(t *testing.T) {
 	f := newFixture(t)
 	add := func(id, project, service, state string) {
-		c := inspectContainer{ID: id}
+		c := inspectContainer{ID: id, Name: "/" + id}
 		c.Config.Labels = map[string]string{ProjectLabel: project, ServiceLabel: service}
 		c.State.Status = state
 		f.containers = append(f.containers, c)
@@ -439,12 +448,75 @@ func TestRestartTargetsRunningContainersOnly(t *testing.T) {
 		{testID, "service", []string{testID, "replica"}},
 		{testID, "stack", []string{testID, "replica", "worker"}},
 	} {
+		f.calls = nil
 		if err := f.e.Execute(t.Context(), Action{Kind: "container", Operation: "restart", ID: tc.id, Scope: tc.scope}, io.Discard); err != nil {
 			t.Fatal(err)
 		}
-		if got := f.calls[len(f.calls)-1]; !slices.Equal(got, append([]string{"container", "restart"}, tc.want...)) {
+		var got []string
+		for _, call := range f.calls {
+			if call[0] == "container" && call[1] == "restart" {
+				got = append(got, call[2:]...)
+			}
+		}
+		if !slices.Equal(got, tc.want) {
 			t.Fatalf("restart %s %s: %v", tc.id, tc.scope, got)
 		}
+	}
+}
+
+func TestRestartRechecksLaterReplica(t *testing.T) {
+	for _, change := range []string{"exited", "paused", "removed", "id-as-name", "renamed"} {
+		t.Run(change, func(t *testing.T) {
+			f := newFixture(t)
+			second := f.containers[0]
+			second.ID, second.Name = strings.Repeat("c", 64), "/web-2"
+			f.containers = append(f.containers, second)
+			var restarted []string
+			f.e.Run = func(ctx context.Context, dir string, out io.Writer, args ...string) error {
+				if args[1] == "restart" {
+					restarted = append(restarted, args[2:]...)
+					switch change {
+					case "removed":
+						f.containers = f.containers[:1]
+					case "id-as-name":
+						f.containers[1].ID, f.containers[1].Name = strings.Repeat("d", 64), "/"+second.ID
+					case "renamed":
+						f.containers[1].Name = "/docklight"
+					default:
+						f.containers[1].State.Status = change
+					}
+				}
+				return f.run(ctx, dir, out, args...)
+			}
+			var out bytes.Buffer
+			err := f.e.Execute(t.Context(), Action{Kind: "container", Operation: "restart", ID: testID, Scope: "service"}, &out)
+			skip := change == "exited" || change == "paused"
+			if !slices.Equal(restarted, []string{testID}) || (err == nil) != skip {
+				t.Fatalf("restarted %v, error %v, output %q", restarted, err, out.String())
+			}
+			if skip && !strings.Contains(out.String(), "Skipped "+second.ID+": "+change) {
+				t.Fatalf("missing skip reason: %q", out.String())
+			}
+		})
+	}
+}
+
+func TestRestartKeepsEarlierFailureOnVerificationError(t *testing.T) {
+	f := newFixture(t)
+	second := f.containers[0]
+	second.ID, second.Name = strings.Repeat("c", 64), "/web-2"
+	f.containers = append(f.containers, second)
+	refused := errors.New("restart refused")
+	f.e.Run = func(ctx context.Context, dir string, out io.Writer, args ...string) error {
+		if args[1] == "restart" {
+			f.containers = f.containers[:1]
+			return refused
+		}
+		return f.run(ctx, dir, out, args...)
+	}
+	err := f.e.Execute(t.Context(), Action{Kind: "container", Operation: "restart", ID: testID, Scope: "stack"}, io.Discard)
+	if !errors.Is(err, refused) || !strings.Contains(err.Error(), second.ID) {
+		t.Fatalf("lost a restart or verification failure: %v", err)
 	}
 }
 
