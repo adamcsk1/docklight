@@ -452,6 +452,13 @@ document.addEventListener("submit", async event => {
   }
 });
 
+function focusInventoryLink(href, options) {
+  // A refresh can remove the container or move its log link into a closed disclosure.
+  const link = [...document.querySelectorAll("[data-inventory] a")].find(item => item.href === href);
+  link?.focus(options);
+  if (document.activeElement !== link) document.querySelector("#containers-title")?.focus();
+}
+
 function initLogs(signal) {
   const panel = document.querySelector("[data-container-logs]");
   if (!panel) return;
@@ -534,11 +541,9 @@ function initLogs(signal) {
     output.textContent = copyStatus.textContent = filter.value = "";
   };
   const dismiss = () => {
-    // Completing a job may have replaced the original link or removed its row.
-    const link = [...document.querySelectorAll("[data-view-logs]")].find(item => item.href === url.href);
+    const href = url.href;
     close();
-    link?.focus();
-    if (document.activeElement !== link) document.querySelector("#containers-title")?.focus();
+    focusInventoryLink(href);
   };
   signal.addEventListener("abort", close);
   window.addEventListener("pagehide", close, { signal });
@@ -812,7 +817,7 @@ function initPage(states, accepted = false) {
         }
         const focused = document.activeElement;
         const focusedStack = focused.closest("summary.stack-summary")?.parentElement.dataset.project;
-        const focusedLink = current.contains(focused) && focused.getAttribute("href");
+        const focusedLink = current.contains(focused) && focused.href;
         const reset = restoreConfirmations(current, next);
         setBuildCommit("agent", next.dataset.agentCommit);
         setBuildCommit("ui", next.dataset.uiCommit);
@@ -828,7 +833,7 @@ function initPage(states, accepted = false) {
         } else if (focused.id === "containers-title") {
           next.querySelector("#containers-title").focus({ preventScroll: true });
         }
-        if (focusedLink) [...next.querySelectorAll("a")].find(link => link.getAttribute("href") === focusedLink)?.focus({ preventScroll: true });
+        if (focusedLink) focusInventoryLink(focusedLink, { preventScroll: true });
         setMessage(result + ". Inventory refreshed.", reset ? "Targets changed or could not be verified. Review and confirm again." : "");
       } catch {
         if (signal.aborted) return;

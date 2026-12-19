@@ -814,8 +814,13 @@ async function checkContainerLogs(page, base, javaScriptEnabled) {
       await page.locator("#containers-title:focus").waitFor();
       assert.doesNotMatch(await page.locator("[data-ui-status]").textContent(), /Retrying automatically/);
       assert(await ui.isChecked(), "unchanged management service lost confirmation");
+      if (terminal === "success") {
+        const logs = page.getByRole("link", { name: "View logs for docklight-ui-2" });
+        await logs.focus();
+        assert(await logs.evaluate(link => link === document.activeElement));
+      }
       await page.waitForFunction(() => document.querySelector("[data-inventory]").textContent.includes("web-updated"));
-      assert(await page.locator("#containers-title:focus").isVisible(), "subsequent inventory refresh lost heading focus");
+      assert(await page.locator("#containers-title:focus").isVisible(), "inventory refresh lost focus after removing a link or replacing the heading");
       assert(!(await ui.isChecked()), "confirmation survived replacement of another UI replica");
       assert(await agent.isChecked(), "changing UI replicas reset unrelated agent confirmation");
       assert.match(await page.locator("[data-ui-status]").textContent(), /Targets changed/);
