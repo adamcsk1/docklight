@@ -228,7 +228,7 @@ func TestBrowserOperationRecovery(t *testing.T) {
 		}
 	}))
 	defer agent.Close()
-	a.cfg.Hosts = []Host{{ID: "local", Name: "Local", URL: agent.URL, Token: strings.Repeat("s", 32), AllowHTTP: true}}
+	a.cfg.Hosts = []Host{{ID: "local", Name: "Local", URL: agent.URL, Token: strings.Repeat("s", 32), AllowHTTP: true, Master: true}}
 	if err := configureHosts(a.cfg.Hosts); err != nil {
 		t.Fatal(err)
 	}

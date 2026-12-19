@@ -475,15 +475,15 @@ func TestOperationProgressSurvivesHistoryRemoval(t *testing.T) {
 			if strings.Contains(body, "activity") || strings.Contains(body, "Activity") {
 				t.Fatal("activity feature still rendered")
 			}
-			if !strings.Contains(body, `data-operation-reopen hidden`) || !strings.Contains(body, `>Acknowledge output</button>`) {
-				t.Fatal("new operation must show output with close control")
+			if !strings.Contains(body, `data-status="`+status+`" open>`) || !strings.Contains(body, `<summary class="operation-summary">`) {
+				t.Fatal("native result page must show output with a disclosure")
 			}
 			r = httptest.NewRequest("GET", "https://docklight.local/docklight/?host=local&job=test-job&output=hidden", nil)
 			r.AddCookie(cookie)
 			w = httptest.NewRecorder()
 			a.routes().ServeHTTP(w, r)
 			body = w.Body.String()
-			if w.Code != 200 || !strings.Contains(body, `data-status="`+status+`" hidden`) || strings.Contains(body, `data-operation-reopen hidden`) || !strings.Contains(body, `>Show output</a>`) {
+			if w.Code != 200 || !strings.Contains(body, `data-status="`+status+`">`) || !strings.Contains(body, `<summary class="operation-summary">`) {
 				t.Fatalf("dismissed operation must remain reopenable: %s", body)
 			}
 		})

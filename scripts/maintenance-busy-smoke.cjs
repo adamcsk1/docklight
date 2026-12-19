@@ -37,13 +37,12 @@ const assert = require("node:assert/strict");
         if (javaScriptEnabled) {
           await page.request.post(`${base}/test-verification-busy`);
           busy = true;
-          await page.goto(`${base}/?host=pi&job=presentation-job`);
           await page.waitForFunction(() => document.querySelector("[data-ui-status]").textContent.includes("Inventory refreshed."));
           assert.equal(await page.locator("[data-inventory]").count(), 1);
           await page.evaluate(() => window.busyPageMarker = "unchanged");
           await page.request.post(`${base}/test-verification-idle`);
           busy = false;
-          await page.waitForFunction(() => document.querySelector("[data-ui-status]").textContent.includes("Inventory refreshed."));
+          await page.waitForResponse(response => response.url().includes("/inventory?") && response.ok());
           assert.equal(await page.evaluate(() => window.busyPageMarker), "unchanged");
         }
         assert.deepEqual(errors, []);

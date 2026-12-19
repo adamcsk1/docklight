@@ -21,33 +21,37 @@
 
 {{define "operation_panel"}}<div data-operation-region>
 {{with .Job}}
-<p data-operation-reopen {{if not $.HideOutput}}hidden{{end}}><a class="button button-ghost" data-operation-toggle="show" aria-controls="operation-panel" href="{{$.Base}}/?host={{$.HostID}}{{if $.View}}&amp;view={{$.View}}{{end}}&amp;job={{.ID}}&amp;output=shown">Show output</a></p>
-<section id="operation-panel" class="panel" aria-labelledby="operation-title" data-operation-url="{{$.Base}}/operation?host={{$.HostID}}&amp;job={{.ID}}" data-status="{{.Status}}" {{if $.HideOutput}}hidden{{end}}>
-  <div class="operation-head">
-    <div class="operation-heading">
-      <h2 id="operation-title">{{.Action.Kind}} {{.Action.Operation}}</h2>
+<details class="operation-bar" data-operation-url="{{$.Base}}/operation?host={{$.HostID}}&amp;job={{.ID}}" data-action="{{.Action.Operation}}" data-status="{{.Status}}"{{if $.OpenOutput}} open{{end}}>
+  <summary class="operation-summary">
+    <span class="operation-heading">
+      <strong>Operation</strong>
+      {{with .Action}}
+        {{if eq .Operation "delete-unused"}}<span>Remove unused {{.Kind}}s</span>
+        {{else if eq .Kind "container"}}
+          <span>{{.Operation}} {{if eq .Operation "update"}}service via{{else if .Scope}}{{.Scope}} via{{else}}container{{end}}
+            <span data-operation-container="{{.ID}}">{{$.OperationContainer}}</span>
+          </span>
+        {{else}}<span>{{.Operation}} {{.Kind}} {{printf "%.24s" .ID}}{{if gt (len .ID) 24}}…{{end}}</span>{{end}}
+      {{end}}
       <span class="badge badge-{{.Status}}" data-operation-status>{{.Status}}</span>
+      {{if .Started}}<time class="muted" datetime="{{.Started}}">Started {{$.OperationStarted}}</time>{{end}}
+    </span>
+  </summary>
+  <div class="operation-body">
+    <div class="operation-tools">
+      {{if and .Action.ID (ne .Action.Operation "delete-unused")}}<span class="form-hint">Target: {{.Action.ID}}</span>{{end}}
+      <span class="form-hint" role="status" data-output-state></span>
+      <button class="button button-ghost" type="button" data-follow aria-controls="operation-output" hidden>Pause output</button>
     </div>
-    <form method="post" action="{{$.Base}}/operation/acknowledge" data-operation-acknowledge>
-      <input type="hidden" name="csrf_token" value="{{$.CSRF}}">
-      <input type="hidden" name="host" value="{{$.HostID}}">
-      <input type="hidden" name="view" value="{{$.View}}">
-      <input type="hidden" name="job" value="{{.ID}}">
-      <button class="button button-ghost" type="submit" aria-controls="operation-panel" aria-describedby="acknowledgement-error">Acknowledge output</button>
-    </form>
+    <noscript><p class="form-hint">{{if and (eq .Status "running") (eq .Action.Operation "build")}}Builds block other changes on this host and may take up to two hours. {{end}}Reload this page to update operation status and output; automatic updates require JavaScript.</p></noscript>
+    <pre class="operation-output" id="operation-output" role="region" tabindex="0" aria-label="Operation output">{{.Output}}</pre>
   </div>
-  <div id="acknowledgement-error" aria-live="assertive" aria-atomic="true"></div>
-  <p class="muted resource-break">{{.Started}} · target={{.Action.ID}}</p>
-  <p class="form-hint" data-operation-message>{{if eq .Status "running"}}{{if eq .Action.Operation "build"}}Build running; other mutations on this host are blocked. Builds may take up to two hours.{{else}}Operation running.{{end}} Output updates every three seconds; inventory refreshes when finished.{{else if eq .Status "updating"}}Management update running. Reconnecting automatically if the agent briefly disconnects.{{end}}</p>
-  <noscript><p class="form-hint">Reload this page to update operation status and output; automatic updates require JavaScript.</p></noscript>
-  <label class="switch-label" data-follow hidden><input type="checkbox" checked aria-controls="operation-output" aria-describedby="follow-hint">Follow output</label>
-  <p class="form-hint" id="follow-hint" hidden>Scrolling up pauses the display. Turn Follow output on to see the latest lines.</p>
-  <pre class="operation-output" id="operation-output" role="region" tabindex="0" aria-label="Operation output">{{.Output}}</pre>
-</section>
+</details>
 {{end}}
 </div>{{end}}
 
 {{define "inventory"}}
+{{$readOnly := or .Blocked .Error}}
 <div data-inventory data-inventory-url="{{.Base}}/inventory?host={{.HostID}}&amp;view={{.View}}" data-agent-commit="{{.AgentCommit}}" data-ui-commit="{{.UICommit}}" data-containers="{{len .Inventory.Containers}}" data-resources="{{len .Inventory.Resources}}">
 {{if ne .View "maintenance"}}<p class="form-hint" data-image-update-summary>{{.UpdatesSummary}}</p>{{end}}
 <section class="resource-section" id="containers" aria-labelledby="containers-title" {{if .View}}hidden{{end}}>
@@ -72,13 +76,13 @@
     </div>
     {{range .Containers}}
     <article class="resource-row resource-row-containers {{if eq (index $.ImageUpdates .ID).Status "available"}}has-image-update{{end}}" role="row">
-      <div role="cell" class="resource-break"><span class="cell-label" aria-hidden="true">container</span><strong>{{.Name}}</strong><p class="muted resource-id">{{.ID}}</p></div>
+      <div role="cell" class="resource-break"><span class="cell-label" aria-hidden="true">container</span><strong data-container-id="{{.ID}}">{{.Name}}</strong><p class="muted resource-id">{{.ID}}</p></div>
       <div role="cell" class="resource-break"><span class="cell-label" aria-hidden="true">image</span>{{.Image}}{{with index $.ImageUpdates .ID}}{{template "image_update" .}}{{end}}</div>
       <div role="cell"><span class="cell-label" aria-hidden="true">state</span><span class="badge badge-{{.State}}">{{.State}}</span></div>
       <div role="cell" class="resource-break"><span class="cell-label" aria-hidden="true">service</span>{{if .Service}}{{.Service}}{{else}}-{{end}}{{if .Protected}}<p class="muted">protected: management</p>{{end}}</div>
       <div role="cell">
         <span class="cell-label" aria-hidden="true">actions</span>
-        {{if $.Blocked}}<p class="muted">Read-only: resolve master conflict before changing containers.</p>{{else}}
+        {{if $.Blocked}}<p class="muted">Read-only: resolve master conflict before changing containers.</p>{{else if $readOnly}}<p class="muted">Read-only: reconnect to verify operation status.</p>{{else}}
         <form class="container-actions" method="post" action="{{$.Base}}/action" aria-label="Actions for {{.Name}}" data-service="{{.Service}}">
           {{template "mutation_fields" $}}{{template "request_id" $}}
           <input type="hidden" name="host" value="{{$.HostID}}"><input type="hidden" name="id" value="{{.ID}}"><input type="hidden" name="kind" value="container">
@@ -132,7 +136,7 @@
 <section class="resource-section" id="{{.Kind}}s" aria-labelledby="{{.Kind}}s-title" {{if ne $.View "cleanup"}}hidden{{end}}>
   <div class="section-head"><h2 id="{{.Kind}}s-title">{{.Title}}</h2><span class="badge">{{len .Items}} total</span></div>
   <p class="form-hint">Referenced resources are read-only, including references from stopped containers.{{if eq .Kind "volume"}} Deleting an unused volume permanently destroys its data.{{end}}</p>
-  {{if not $.Blocked}}<form class="cleanup-actions" method="post" action="{{$.Base}}/action" aria-label="Remove all unused {{.Title}}">
+  {{if not $readOnly}}<form class="cleanup-actions" method="post" action="{{$.Base}}/action" aria-label="Remove all unused {{.Title}}">
     {{template "mutation_fields" $}}{{template "request_id" $}}
     <input type="hidden" name="host" value="{{$.HostID}}"><input type="hidden" name="kind" value="{{.Kind}}"><input type="hidden" name="id" value="unused"><input type="hidden" name="operation" value="delete-unused">
     <p class="form-hint">{{.Unused}} unused, unprotected · checked again when cleanup runs on this host.</p>
@@ -148,7 +152,7 @@
       <div role="cell" class="resource-break"><span class="cell-label" aria-hidden="true">name</span><strong>{{.Name}}</strong>{{if ne .ID .Name}}<p class="muted resource-id">{{.ID}}</p>{{end}}{{if eq .Kind "image"}}{{range index $.ResourceUpdates .ID}}{{template "image_update" .}}{{end}}{{end}}</div>
       <div role="cell" class="resource-users"><span class="cell-label" aria-hidden="true">used by</span>{{range .UsedBy}}<span class="resource-break">{{.}}</span>{{else}}<span class="badge badge-unused">unused</span>{{end}}{{if .Protected}}<span class="muted">protected resource</span>{{end}}</div>
       <div role="cell"><span class="cell-label" aria-hidden="true">actions</span>
-        {{if or .UsedBy .Protected $.Blocked}}<span class="badge badge-muted">read-only</span>{{else}}
+        {{if or .UsedBy .Protected $readOnly}}<span class="badge badge-muted">read-only</span>{{else}}
         <form class="cleanup-actions" method="post" action="{{$.Base}}/action" aria-label="Delete {{.Kind}} {{.Name}}">
           {{template "mutation_fields" $}}{{template "request_id" $}}
           <input type="hidden" name="host" value="{{$.HostID}}"><input type="hidden" name="kind" value="{{.Kind}}"><input type="hidden" name="id" value="{{.ID}}"><input type="hidden" name="operation" value="delete">

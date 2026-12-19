@@ -88,15 +88,17 @@ const path = require("node:path");
         assert((await detail.innerText()).includes("Checked:"));
         assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), `overflow at ${width}px`);
         if (javaScriptEnabled) {
+          await page.route(`${base}/operation?host=nas&job=update-view`, route =>
+            route.fulfill({ json: { Status: "success", Output: "Updated" } }), { times: 1 });
           await page.goto(`${base}/?host=nas&job=update-view`);
           await page.locator("[data-operation-url]").waitFor();
           if (!(await group.evaluate(node => node.open))) await summary.click();
           await detail.locator("summary").focus();
           await page.keyboard.press("Enter");
-          await page.waitForFunction(() => document.querySelector("[data-operation-message]").textContent.includes("Inventory refresh paused"));
+          await page.waitForFunction(() => document.querySelector("[data-ui-status]").textContent.includes("Inventory refresh paused"));
           assert.equal(await detail.locator("summary").evaluate(node => node === document.activeElement), true, "refresh stole image-detail focus");
           await page.locator('.host-form select').focus();
-          await page.waitForFunction(() => document.querySelector("[data-operation-message]").textContent.includes("Inventory refreshed"));
+          await page.waitForFunction(() => document.querySelector("[data-ui-status]").textContent.includes("Inventory refreshed"));
           assert.equal(await detail.evaluate(node => node.open), true, "refresh collapsed image details");
         }
         await page.goto(`${base}/?host=nas&view=cleanup`);

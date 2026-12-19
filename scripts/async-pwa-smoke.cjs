@@ -337,9 +337,31 @@ const assert = require("node:assert/strict");
     assert.equal(await page.locator(".cleanup-actions button:not([disabled])").count(), 0, "failed status load enabled mutations");
     assert.equal(await page.locator("[data-operation-loading]").getAttribute("aria-busy"), "false");
     await page.unroute(`${base}/operation-panel?**`);
+    await page.route(`${base}/operation-panel?**`, route => route.fulfill({
+      body: '<div data-operation-region><section data-operation-url="/operation" data-status="running"><label data-follow><input type="checkbox"></label></section></div>',
+    }), { times: 1 });
+    await page.getByRole("button", { name: "Reconnect", exact: true }).click();
+    await page.locator("[data-request-error]").filter({ hasText: "Reload this tab" }).waitFor();
+    await page.locator("[data-inventory]").waitFor();
+    assert.equal(await page.locator(".cleanup-actions button:enabled").count(), 0, "legacy panel unlocked actions");
+    assert.equal(await page.locator("[data-operation-url]").count(), 0, "legacy markup replaced the placeholder");
     await page.getByRole("button", { name: "Reconnect", exact: true }).click();
     await page.waitForFunction(() => !document.querySelector("#main").hasAttribute("data-navigating"));
     assert.equal(await page.locator("[data-operation-loading], [data-request-error]").count(), 0, "reconnect did not recover section loading");
+    for (const legacy of [
+      '<p data-submission-status></p><section data-operation-url="/operation" data-status="running"></section>',
+      '<p data-ui-status hidden></p>',
+    ]) {
+      await page.route(`${base}/?**`, route => route.fulfill({
+        body: `<header class="topbar"></header><main id="main" data-dashboard>${legacy}</main>`,
+      }), { times: 1 });
+      await page.getByRole("button", { name: "Reconnect", exact: true }).click();
+      await page.locator("[data-request-error]").filter({ hasText: "Reload this tab" }).waitFor();
+      assert(await page.locator("[data-inventory]").isVisible(), "legacy dashboard replaced current inventory");
+      assert.equal(await page.locator(".cleanup-actions button:enabled").count(), 0);
+      await page.getByRole("button", { name: "Reconnect", exact: true }).click();
+      await page.locator(".cleanup-actions button:enabled").first().waitFor({ state: "attached" });
+    }
 
     await page.getByLabel("Docker host").selectOption("pi");
     await page.waitForURL(url => url.searchParams.get("host") === "pi" && url.searchParams.get("view") === "cleanup");
@@ -350,13 +372,14 @@ const assert = require("node:assert/strict");
     const form = page.getByRole("form", { name: "Actions for web-running", exact: true });
     const localPanel = `${base}/operation-panel?host=local`;
     const localPoll = `${base}/operation?host=local&job=live-failed`;
-    const runningJob = await context.request.get(`${localPanel}&job=live-failed&output=hidden`);
+    const runningJob = await context.request.get(`${localPanel}&job=live-failed`, { headers: { "X-Docklight-Operation-Bar": "1" } });
     assert(runningJob.ok());
     await page.route(localPanel, route => route.fulfill({ response: runningJob }));
     await page.route(localPoll, route => route.fulfill({ json: { Status: "failed", Output: "Local build failed" } }));
     const assertLocalFailure = async () => {
       await page.waitForFunction(() => document.querySelector("[data-operation-status]")?.textContent === "failed");
-      assert(await page.locator("[data-operation-url]").isHidden());
+      assert(await page.locator(".operation-summary").isVisible());
+      assert(await page.locator("#operation-output").isHidden());
       assert(await page.locator("[data-ui-status]").isVisible());
       assert.match(await page.locator("[data-ui-status]").textContent(), /Operation failed/);
     };
@@ -439,8 +462,9 @@ const assert = require("node:assert/strict");
     assert.equal(await result.count(), 0);
     assert(await upgrade.isEnabled(), "loading the accepted result did not unlock the host");
 
-    await page.getByRole("button", { name: "Acknowledge output", exact: true }).click();
-    await page.waitForURL(url => url.searchParams.get("output") === "hidden");
+    assert(await page.locator("#operation-output").isVisible());
+    await page.locator(".operation-summary").press("Enter");
+    assert(await page.locator("#operation-output").isHidden());
     for (const failure of ["dashboard", "operation-panel"]) {
       const location = `${base}/?host=pi&job=accepted-${failure}`;
       await page.route(failure === "dashboard" ? location : `${base}/operation-panel?**`, route => route.fulfill({ status: 503 }), { times: 1 });
@@ -499,7 +523,7 @@ const assert = require("node:assert/strict");
       await page.route(localPoll, async route => route.fulfill(await completion), { times: 1 });
       if (rejectFirst) await page.getByLabel("Docker host").selectOption("local");
       else await page.getByRole("button", { name: "Reconnect", exact: true }).click();
-      await page.locator('[data-operation-url][data-status="running"][hidden]').waitFor({ state: "attached" });
+      await page.locator('[data-operation-url][data-status="running"]:not([open])').waitFor();
       if (!(await stack.evaluate(node => node.open))) await stack.locator(":scope > summary").click();
       const action = await holdUpgrade();
       const failed = { json: { Status: "failed", Output: "Local build failed" } };
@@ -511,7 +535,7 @@ const assert = require("node:assert/strict");
       const error = page.locator('[data-request-error="submission"]:focus');
       await error.waitFor();
       if (rejectFirst) finish(failed);
-      await page.waitForFunction(() => document.querySelector("[data-operation-message]").textContent.includes("Inventory refreshed."));
+      await page.waitForFunction(() => document.querySelector("[data-ui-status]").textContent.includes("Inventory refreshed."));
       await assertLocalFailure();
       assert.match(await error.textContent(), /Another operation is running/);
       assert(await upgrade.isEnabled());
@@ -520,8 +544,19 @@ const assert = require("node:assert/strict");
     await page.getByRole("button", { name: "Reconnect", exact: true }).click();
     await page.locator('[data-inventory-loading][aria-busy="false"]').waitFor();
     await assertLocalFailure();
-    assert.match(await page.locator("[data-operation-message]").textContent(), /Operation failed\. Inventory unavailable/);
+    assert.match(await page.locator("[data-ui-status]").textContent(), /Operation failed\. Inventory unavailable/);
     assert(await page.locator('[data-request-error="connection"]').isVisible());
+    await page.route(localPoll, route => route.fulfill({ status: 410 }), { times: 1 });
+    await page.getByRole("button", { name: "Reconnect", exact: true }).click();
+    await page.locator('[data-operation-url][data-status="unavailable"]').waitFor();
+    const stopped = page.getByRole("form", { name: "Actions for web-stopped", exact: true });
+    await stopped.locator(".secondary-actions summary").click();
+    const consent = stopped.getByLabel("Confirm deletion for web-stopped");
+    await consent.check();
+    await stopped.getByLabel("Target for web-stopped").selectOption("stack");
+    assert(!(await consent.isChecked()));
+    assert.match(await page.locator("[data-ui-status]").textContent(), /Use Reconnect to check host state/);
+    assert(await upgrade.isDisabled());
     await page.unroute(localPanel);
     await page.unroute(localPoll);
     await page.getByLabel("Docker host").selectOption("pi");
@@ -604,6 +639,17 @@ const assert = require("node:assert/strict");
     assert.equal(await fallback.getByRole("button", { name: "Retry connection" }).count(), 0, "inert Retry exposed without JS");
     await fallback.getByRole("link", { name: "Load the server-rendered dashboard", exact: true }).click();
     await fallback.locator("[data-inventory]").waitFor();
+    await fallback.getByRole("link", { name: "cleanup", exact: true }).click();
+    await fallback.locator("#volumes").waitFor();
+    await fallback.getByLabel("Docker host").selectOption("pi");
+    await fallback.getByRole("button", { name: "Reconnect", exact: true }).click();
+    await fallback.locator("#volumes").waitFor();
+    assert.equal(new URL(fallback.url()).searchParams.get("host"), "pi");
+    const cleanup = fallback.getByRole("form", { name: "Remove all unused Volumes" });
+    await cleanup.getByRole("checkbox").check();
+    await cleanup.getByRole("button").click();
+    await fallback.locator(".operation-bar[open]").waitFor();
+    assert.equal(new URL(fallback.url()).searchParams.get("full"), "1");
     await noJS.close();
     console.log("PASS async/PWA: immediate shell, navigation/history/focus, stale host cancellation, duplicate and uncertain submission guards, background acceptance, static-only cache, offline fallback and no-JavaScript fallback");
   } finally { await browser.close(); }

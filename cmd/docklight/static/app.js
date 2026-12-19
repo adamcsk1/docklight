@@ -23,7 +23,12 @@ function initGroups(root, states = new Map(), signal) {
 const setText = (node, text) => {
   if (node.textContent !== text) node.textContent = text;
 };
-const showStatus = text => setText(document.querySelector("[data-ui-status]"), text);
+// Progress and form feedback can change before a recovery warning is resolved.
+const showStatus = (text, warning) => {
+  const status = document.querySelector("[data-ui-status]");
+  if (warning !== undefined) status.dataset.warning = warning;
+  setText(status, [text, status.dataset.warning].filter(Boolean).join(" "));
+};
 const activeJob = status => status === "running" || status === "updating";
 const showSubmission = (host, text) => {
   const status = document.querySelector("[data-submission-status]");
@@ -62,10 +67,24 @@ let navigating = false;
 let pendingScroll;
 let navigation;
 let disposePage = () => {};
-const uncertainHosts = new Set();
+// Ordinary actions carry a request/job ID; coordinator submissions have no job.
+const uncertainHosts = new Map();
 const disabledControls = new Set();
 // A failed navigation rebinds the same log. A replacement log must start fresh.
 const pausedOutput = new WeakMap();
+// Back/Forward can revisit older results while a newer job still needs checks.
+const inventoryChecks = new Map();
+function checksFor(host, id, remaining = 0) {
+  if (!inventoryChecks.has(host)) inventoryChecks.set(host, new Map());
+  const jobs = inventoryChecks.get(host);
+  const checks = jobs.get(id) ?? { remaining };
+  // Keep the most recently viewed results up to the agent's ordinary history limit.
+  jobs.delete(id);
+  jobs.set(id, checks);
+  if (jobs.size > 100) jobs.delete(jobs.keys().next().value);
+  return checks;
+}
+const readHeaders = { "X-Docklight-Fetch": "1", "X-Docklight-Operation-Bar": "1" };
 const dashboardPath = document.querySelector(".host-form")?.getAttribute("action");
 let renderedHost = document.querySelector(".host-form select")?.value;
 // A POST can finish while the destination dashboard is still being fetched.
@@ -133,7 +152,7 @@ const incompatibleScope = button => {
   return !scope || (button.dataset.compose === "stack" && scope !== "stack");
 };
 const mutationsLocked = () => submittingHost || navigating || uncertainHosts.has(renderedHost) ||
-  document.querySelector("[data-operation-loading], [data-inventory-loading]");
+  document.querySelector('[data-reconnect-required], [data-operation-loading], [data-inventory-loading], [data-reconnecting], [data-operation-url][data-status="unavailable"]');
 const updateControls = () => {
   for (const control of disabledControls) {
     control.disabled = false;
@@ -153,6 +172,12 @@ const updateControls = () => {
   }
 };
 const parsePage = text => new DOMParser().parseFromString(text, "text/html");
+function validateOperationMarkup(root) {
+  if ((root.matches("main[data-dashboard]") && !root.querySelector("[data-submission-status]")) ||
+      root.querySelector("[data-operation-url]:not(details.operation-bar)")) {
+    throw new Error("Docklight version changed. Reload this tab to view the operation");
+  }
+}
 const loginRedirect = response => {
   if (response.status === 401 && response.headers.has("Location")) {
     window.location.replace(response.headers.get("Location") + "?expired=1");
@@ -199,7 +224,7 @@ function preserveMaintenance(next) {
   };
 }
 
-async function navigate(destination, { replace = false, restore = false, refresh = false, position, acceptedHost } = {}) {
+async function navigate(destination, { replace = false, restore = false, refresh = false, position, acceptedHost, reconnect = false } = {}) {
   // A read started before acceptance cannot establish the post-submission state.
   const pendingHost = submittingHost;
   navigation?.abort();
@@ -220,7 +245,7 @@ async function navigate(destination, { replace = false, restore = false, refresh
   try {
     const response = await fetch(destination, {
       headers: {
-        "X-Docklight-Page": "1", "X-Docklight-Fetch": "1", "X-Docklight-Build-Details": "1",
+        ...readHeaders, "X-Docklight-Page": "1", "X-Docklight-Build-Details": "1",
         ...(refresh ? { "X-Docklight-Full": "1" } : { "X-Docklight-Sections": "1" }),
       },
       cache: "no-store", signal: controller.signal,
@@ -232,9 +257,17 @@ async function navigate(destination, { replace = false, restore = false, refresh
     const main = next.querySelector("main[data-dashboard]");
     const header = next.querySelector(".topbar");
     if (!main || !header || main.hasAttribute("data-loading")) throw new Error("Invalid dashboard response");
+    validateOperationMarkup(main);
     const restoreMaintenance = refresh ? preserveMaintenance(next) : null;
     if (refresh) scroll = [window.scrollX, window.scrollY];
     main.setAttribute("data-navigating", "");
+    // Keep the original log node and its paused buffer until the agent responds.
+    const previous = reconnect && document.querySelector("[data-operation-url]");
+    const pending = main.querySelector("[data-operation-loading]");
+    if (previous && pending && main.querySelector(".host-form select").value === renderedHost) {
+      previous.hidden = true;
+      pending.append(previous);
+    }
     document.querySelector(".topbar").replaceWith(header);
     document.querySelector("#main").replaceWith(main);
     document.title = next.title;
@@ -242,7 +275,7 @@ async function navigate(destination, { replace = false, restore = false, refresh
     if (!restore) window.history[replace ? "replaceState" : "pushState"](null, "", response.url + new URL(destination, location.href).hash);
     lastPageURL = location.href;
     navigating = false;
-    disposePage = initPage(refresh ? states : undefined);
+    disposePage = initPage(refresh ? states : undefined, acceptedHost === renderedHost);
     updateControls();
     restoreMaintenance?.();
     if (!refresh && !restore) {
@@ -255,12 +288,25 @@ async function navigate(destination, { replace = false, restore = false, refresh
     if (scrollRestore?.position) window.scrollTo(...scrollRestore.position);
     // A warning about another maintenance host does not make this dashboard incomplete.
     const unavailable = main.hasAttribute("data-dashboard-error") || main.querySelector('[data-operation-loading], [data-inventory-loading], [data-request-error="connection"]');
-    if (pendingHost !== renderedHost && !unavailable) uncertainHosts.delete(renderedHost);
+    if (pendingHost !== renderedHost && !unavailable && uncertainHosts.has(renderedHost)) {
+      const expected = uncertainHosts.get(renderedHost);
+      const requested = new URL(response.url).searchParams.get("job");
+      const operation = main.querySelector("[data-operation-url]");
+      const matches = operation && new URL(operation.dataset.operationUrl, location.href).searchParams.get("job") === expected;
+      if (expected === null || (main.querySelector("[data-inventory]") && main.querySelector("[data-operation-region]") && (!requested || matches))) {
+        uncertainHosts.delete(renderedHost);
+      } else if (!submittingHost && !main.querySelector("[data-accepted-operation]")) {
+        showSubmission(renderedHost, "Open Containers and use Reconnect to verify the last operation before making changes.");
+      }
+    }
     if (acceptedHost && main.querySelector("[data-operation-loading]")) showAccepted(acceptedHost, destination);
   } catch (error) {
     if (controller.signal.aborted) return;
     navigating = false;
     const select = document.querySelector(".host-form select");
+    if (reconnect && new URL(destination, location.href).searchParams.get("host") === renderedHost) {
+      document.querySelector("#main").setAttribute("data-reconnect-required", "");
+    }
     if (select) select.value = renderedHost;
     showStatus("");
     if (acceptedHost) showAccepted(acceptedHost, destination);
@@ -297,14 +343,14 @@ document.addEventListener("change", event => {
     const confirmation = field.form.elements.confirmed;
     if (confirmation?.checked) {
       confirmation.checked = false;
-      showStatus("Selection changed. Confirm the new selection before proceeding.");
+      if (!mutationsLocked()) showStatus("Selection changed. Confirm the new selection before proceeding.");
     }
   }
 });
 document.addEventListener("click", event => {
   if (event.target.closest("[data-retry]")) { navigate(location.href, { replace: true }); return; }
   const link = event.target.closest("a[href]");
-  if (!link || event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || link.target || link.hasAttribute("download") || link.hasAttribute("data-operation-toggle")) return;
+  if (!link || event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || link.target || link.hasAttribute("download")) return;
   const destination = new URL(link.href);
   if (link.getAttribute("href").startsWith("#") && pendingScroll) pendingScroll.position = null;
   if (destination.origin !== location.origin || destination.pathname !== dashboardPath || link.getAttribute("href").startsWith("#")) return;
@@ -339,7 +385,7 @@ document.addEventListener("submit", async event => {
   if (form.matches(".host-form")) {
     const destination = new URL(form.action);
     destination.search = new URLSearchParams(new FormData(form)).toString();
-    navigate(destination.href);
+    navigate(destination.href, { reconnect: true });
     return;
   }
   if (!button?.matches("button:enabled") || incompatibleScope(button) || mutationsLocked()) return;
@@ -357,7 +403,8 @@ document.addEventListener("submit", async event => {
   // A rejection leaves a running job current, even if it finishes during the POST.
   if (previous && !activeJob(previous.dataset.status)) previous.dataset.superseded = "";
   submittingHost = host;
-  uncertainHosts.add(host);
+  const requestID = form.closest("[data-maintenance]") ? null : body.get("request_id") || "";
+  uncertainHosts.set(host, requestID);
   showStatus("");
   showSubmission(host, "Submitting " + button.textContent.trim() + "… Waiting for agent acceptance; do not resubmit.");
   form.setAttribute("aria-busy", "true");
@@ -379,6 +426,12 @@ document.addEventListener("submit", async event => {
     const result = await response.json();
     const destination = new URL(result.location, location.href);
     if (destination.origin !== location.origin || destination.pathname !== dashboardPath) throw new Error("Invalid operation destination");
+    const job = destination.searchParams.get("job");
+    // A concurrent Reconnect may already have seen this job before the POST returned.
+    if (job) {
+      uncertainHosts.set(host, job);
+      checksFor(host, job).remaining = 3;
+    }
     if (navigation === startedOn && document.activeElement === caller) {
       submittingHost = null;
       showSubmission(host, "Operation accepted.");
@@ -386,7 +439,8 @@ document.addEventListener("submit", async event => {
     }
     reportOutcome(() => showAccepted(host, destination.href));
   } catch (error) {
-    if (!rejected) uncertainHosts.add(host);
+    // The agent may have accepted the request and finished before Reconnect.
+    if (!rejected && requestID) checksFor(host, requestID).remaining = 3;
     const samePage = navigation === startedOn;
     const message = (samePage ? "" : "Request on " + host + ": ") + error.message + (rejected ? "" : " Check host state before retrying; no automatic resubmission.");
     reportOutcome(() => showRequestError(message, samePage && document.activeElement === caller, host));
@@ -397,7 +451,7 @@ document.addEventListener("submit", async event => {
   }
 });
 
-function initPage(states) {
+function initPage(states, accepted = false) {
   if (submittingHost) showSubmission(submittingHost, "Waiting for agent acceptance on " + submittingHost + "; do not resubmit.");
   deferredOutcome?.();
   deferredOutcome = null;
@@ -410,7 +464,7 @@ function initPage(states) {
     timers.add(timer);
   };
   const fetch = async (url, options = {}) => {
-    const response = await window.fetch(url, { ...options, headers: { ...options.headers, "X-Docklight-Fetch": "1" }, signal });
+    const response = await window.fetch(url, { ...options, headers: { ...options.headers, ...readHeaders }, signal });
     if (signal.aborted) throw new DOMException("Page changed", "AbortError");
     return response;
   };
@@ -493,108 +547,97 @@ function initPage(states) {
     later(refreshMaintenance, 5000);
   }
 
-  const initOperation = () => {
+  const resolveTarget = () => {
+    const target = document.querySelector("[data-operation-container]");
+    if (!target) return;
+    const name = document.querySelector(`[data-container-id="${CSS.escape(target.dataset.operationContainer)}"]`);
+    if (name) setText(target, name.textContent);
+  };
+  const initOperation = (concurrent = false) => {
     const operation = document.querySelector("[data-operation-url]");
-    if (!operation) return;
+    if (!operation || operation.hidden) return;
+    if (accepted) operation.open = true;
     const output = operation.querySelector(".operation-output");
     const badge = operation.querySelector("[data-operation-status]");
-    const message = operation.querySelector("[data-operation-message]");
     const submission = document.querySelector("[data-submission-status]");
-    // Failed navigation rebinds this panel after polling has changed its visible text.
-    const firstBinding = !message.hasAttribute("data-running-message");
-    if (firstBinding) {
-      message.dataset.runningMessage = operation.dataset.status === "running"
-        ? message.textContent.trim()
-        : "Operation running. Output updates every three seconds; inventory refreshes when finished.";
-    }
-    const setMessage = text => {
+    // Announce changes once, outside the disclosure, even while it is closed.
+    const setMessage = (text, inventoryWarning) => {
       if (signal.aborted) return;
-      setText(message, text);
-      if (submission.dataset.host === renderedHost && (uncertainHosts.has(renderedHost) || operation.hasAttribute("data-superseded"))) return;
-      showStatus(text);
+      if (submission.dataset.host === renderedHost && (uncertainHosts.has(renderedHost) || operation.hasAttribute("data-superseded"))) {
+        if (inventoryWarning !== undefined) showStatus("", inventoryWarning);
+        return;
+      }
+      showStatus(text, inventoryWarning);
     };
-    const follow = operation.querySelector("[data-follow] input");
-    follow.parentElement.hidden = false;
-    operation.querySelector("#follow-hint").hidden = false;
+    const reportProgress = log => {
+      if (operation.dataset.status === "updating") {
+        setMessage("Management update running. Reconnecting automatically if the agent briefly disconnects.");
+        return;
+      }
+      const progress = operation.dataset.action === "build"
+        ? "Build running; other changes on this host are blocked. Builds may take up to two hours."
+        : "Operation running.";
+      setMessage(progress + (log.trim() ? "" : " Waiting for output."));
+    };
+    const follow = operation.querySelector("[data-follow]");
+    const state = operation.querySelector("[data-output-state]");
+    const updateFollow = () => {
+      const paused = pausedOutput.has(output);
+      const active = activeJob(operation.dataset.status);
+      // Do not remove a focused control when a job finishes.
+      follow.hidden = !active && !paused && document.activeElement !== follow;
+      setText(follow, paused || !active ? "Jump to latest" : "Pause output");
+      setText(state, paused ? "Output paused." : "");
+    };
+    const pause = () => {
+      if (pausedOutput.has(output)) return;
+      pausedOutput.set(output, output.textContent);
+      updateFollow();
+    };
     let followedTop = output.scrollTop;
     const scrollToEnd = () => window.requestAnimationFrame(() => {
-      if (signal.aborted || !follow.checked || operation.hidden) return;
+      if (signal.aborted || pausedOutput.has(output) || !operation.open) return;
       output.scrollTop = output.scrollHeight;
       followedTop = output.scrollTop;
     });
     output.addEventListener("scroll", () => {
       // A resize can move the bottom before the last automatic scroll event arrives.
-      if (output.scrollTop < followedTop && output.scrollHeight - output.clientHeight - output.scrollTop > 2) follow.checked = false;
+      if (operation.open && output.scrollTop < followedTop && output.scrollHeight - output.clientHeight - output.scrollTop > 2) pause();
     }, { signal });
-    const followOutput = () => {
-      if (!follow.checked) return;
+    follow.addEventListener("click", () => {
+      if (activeJob(operation.dataset.status) && !pausedOutput.has(output)) return pause();
       if (pausedOutput.has(output)) {
         setText(output, pausedOutput.get(output));
         pausedOutput.delete(output);
       }
+      if (!activeJob(operation.dataset.status)) output.focus();
+      updateFollow();
       scrollToEnd();
-    };
-    follow.addEventListener("change", followOutput, { signal });
-    followOutput();
+    }, { signal });
+    updateFollow();
+    scrollToEnd();
+    operation.addEventListener("toggle", scrollToEnd, { signal });
     window.addEventListener("pageshow", scrollToEnd, { signal });
     observer = new ResizeObserver(scrollToEnd);
     observer.observe(output);
-    const reopen = document.querySelector("[data-operation-reopen]");
-    const acknowledgement = operation.querySelector("[data-operation-acknowledge]");
-    const acknowledgementError = operation.querySelector("#acknowledgement-error");
-    acknowledgement.addEventListener("submit", async event => {
-      event.preventDefault();
-      const button = acknowledgement.querySelector("button");
-      if (button.hasAttribute("aria-disabled")) return;
-      button.setAttribute("aria-disabled", "true");
-      try {
-        const response = await fetch(acknowledgement.action, { method: "POST", headers: { Accept: "application/json" }, body: new URLSearchParams(new FormData(acknowledgement)) });
-        if (loginRedirect(response)) return;
-        if (response.status !== 204) throw new Error("Acknowledgement failed");
-        if (signal.aborted) return;
-        setText(acknowledgementError, "");
-        const moveFocus = operation.contains(document.activeElement);
-        operation.hidden = true;
-        reopen.hidden = false;
-        const destination = new URL(reopen.querySelector("a").href);
-        destination.searchParams.set("output", "hidden");
-        window.history.replaceState(null, "", destination);
-        lastPageURL = location.href;
-        if (moveFocus) reopen.querySelector("a").focus();
-      } catch {
-        if (signal.aborted) return;
-        setText(acknowledgementError, "Cannot confirm output acknowledgement. Output remains visible; try again.");
-      } finally {
-        button.removeAttribute("aria-disabled");
-      }
-    }, { signal });
-    for (const link of document.querySelectorAll("[data-operation-toggle]")) {
-      link.addEventListener("click", event => {
-        if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-        event.preventDefault();
-        operation.hidden = false;
-        reopen.hidden = true;
-        window.history.replaceState(null, "", link.href);
-        lastPageURL = location.href;
-        acknowledgement.querySelector("button").focus();
-        scrollToEnd();
-      }, { signal });
-    }
-    const refreshInventory = async (remaining = 3) => {
+    const url = operation.dataset.operationUrl;
+    const checks = checksFor(renderedHost, new URL(url, location.href).searchParams.get("job"), concurrent ? 1 : 0);
+    const refreshInventory = async () => {
+      const { remaining } = checks;
       const result = "Operation " + operation.dataset.status;
       const current = document.querySelector("[data-inventory]");
       if (!current && !document.querySelector('[data-inventory-loading][aria-busy="true"]')) {
-        setMessage(result + ". Inventory unavailable. Use Reconnect to retry.");
+        setMessage(result + ".", "Inventory unavailable. Use Reconnect to retry.");
         return;
       }
       if (submittingHost || !current) {
         setMessage(result + ". Waiting to refresh inventory.");
-        later(() => refreshInventory(remaining), 3000);
+        later(refreshInventory, 3000);
         return;
       }
       if (current.contains(document.activeElement) && document.activeElement.closest("form, .image-update-detail")) {
         setMessage(result + ". Inventory refresh paused while controls have focus.");
-        later(() => refreshInventory(remaining), 3000);
+        later(refreshInventory, 3000);
         return;
       }
       if (remaining === 3) setMessage(result + ". Refreshing containers…");
@@ -606,9 +649,9 @@ function initPage(states) {
         const next = new DOMParser().parseFromString(await response.text(), "text/html").querySelector("[data-inventory]");
         if (!next) throw new Error("Invalid inventory response");
         if (signal.aborted) return;
-        if (submittingHost) { later(() => refreshInventory(remaining), 3000); return; }
+        if (submittingHost) { later(refreshInventory, 3000); return; }
         if (current.contains(document.activeElement) && document.activeElement.closest("form, .image-update-detail")) {
-          later(() => refreshInventory(remaining), 3000);
+          later(refreshInventory, 3000);
           return;
         }
         const states = new Map([...current.querySelectorAll("details.stack-group")].map(group => [group.dataset.project, group.open]));
@@ -629,6 +672,7 @@ function initPage(states) {
         setBuildCommit("agent", next.dataset.agentCommit);
         setBuildCommit("ui", next.dataset.uiCommit);
         current.replaceWith(next);
+        resolveTarget();
         const metric = document.querySelector(".metric-line");
         metric.textContent = next.dataset.containers + " containers · " + next.dataset.resources + " resources";
         updateControls();
@@ -640,29 +684,46 @@ function initPage(states) {
           next.querySelector("#containers-title").focus({ preventScroll: true });
         }
         if (focusedLink) [...next.querySelectorAll("nav a")].find(link => link.getAttribute("href") === focusedLink)?.focus({ preventScroll: true });
-        setMessage(result + ". Inventory refreshed." + (reset ? " Targets changed or could not be verified. Review and confirm again." : ""));
+        setMessage(result + ". Inventory refreshed.", reset ? "Targets changed or could not be verified. Review and confirm again." : "");
       } catch {
         if (signal.aborted) return;
         if (!submittingHost) setBuildCommit("agent", "unavailable");
-        setMessage(remaining > 1
-          ? result + "; inventory temporarily unavailable. Retrying automatically."
-          : result + "; inventory could not be refreshed. Reload to check current host state.");
+        setMessage(result + ".", remaining > 1
+          ? "Inventory temporarily unavailable. Retrying automatically."
+          : "Inventory could not be refreshed. Reload to check current host state.");
       } finally {
         current.removeAttribute("aria-busy");
       }
-      if (remaining > 1) later(() => refreshInventory(remaining - 1), 3000);
+      checks.remaining--;
+      if (checks.remaining > 0) later(refreshInventory, 3000);
     };
+    const reconnecting = "Reconnecting to agent. Retrying automatically; do not resubmit.";
+    const expired = "Operation result unavailable or expired. Use Reconnect to check host state.";
     const poll = async () => {
       try {
-        const response = await fetch(operation.dataset.operationUrl, { cache: "no-store" });
+        const response = await fetch(url, { cache: "no-store" });
         if (loginRedirect(response)) return;
+        if (response.status === 410) {
+          operation.dataset.status = "unavailable";
+          badge.textContent = "unavailable";
+          badge.className = "badge badge-unknown";
+          updateFollow();
+          updateControls();
+          showStatus("", expired);
+          return;
+        }
         if (!response.ok) throw new Error("Operation unavailable");
         const job = await response.json();
         if (signal.aborted) return;
         if (!["running", "updating", "success", "failed"].includes(job.Status) || typeof job.Output !== "string") {
           throw new Error("Invalid operation response");
         }
-        if (!follow.checked) {
+        if (operation.dataset.reconnecting) {
+          delete operation.dataset.reconnecting;
+          showStatus("", "");
+          updateControls();
+        }
+        if (pausedOutput.has(output)) {
           pausedOutput.set(output, job.Output);
         } else if (output.textContent !== job.Output) {
           output.textContent = job.Output;
@@ -672,27 +733,34 @@ function initPage(states) {
           badge.textContent = job.Status;
           badge.className = "badge badge-" + job.Status;
           operation.dataset.status = job.Status;
+          updateFollow();
         }
         if (!activeJob(job.Status)) {
           await refreshInventory();
           return;
         }
-        setMessage(job.Status === "updating"
-          ? "Management update running. Reconnecting automatically if the agent briefly disconnects."
-          : message.dataset.runningMessage + (job.Output.trim() ? "" : " Waiting for output."));
+        reportProgress(job.Output);
       } catch {
         if (signal.aborted) return;
         if (!submittingHost) setBuildCommit("agent", "unavailable");
-        setMessage("Reconnecting to agent. Retrying automatically; do not resubmit.");
+        operation.dataset.reconnecting = "true";
+        updateControls();
+        showStatus("", reconnecting);
       }
       later(poll, 3000);
     };
     if (activeJob(operation.dataset.status)) {
-      if (firstBinding) setMessage(message.textContent.trim() + (output.textContent.trim() ? "" : " Waiting for output."));
+      checks.remaining = 3;
+      if (operation.dataset.reconnecting) showStatus("", reconnecting);
+      else reportProgress(pausedOutput.get(output) ?? output.textContent);
       later(poll, 3000);
+    } else if (operation.dataset.status === "unavailable") {
+      showStatus("", expired);
     } else {
-      setMessage("Operation " + operation.dataset.status + ". Checking container state…");
-      later(() => refreshInventory(), 3000);
+      if (checks.remaining) {
+        setMessage("Operation " + operation.dataset.status + ". Checking container state…");
+        later(refreshInventory, 3000);
+      }
     }
   };
   initOperation();
@@ -706,12 +774,20 @@ function initPage(states) {
       if (!response.ok) throw new Error(next.querySelector('[role="alert"]')?.textContent.trim() || "Section unavailable");
       const section = next.querySelector(selector);
       if (!section) throw new Error("Invalid section response");
+      validateOperationMarkup(section);
       placeholder.replaceWith(section);
       ready(section);
     } catch (error) {
       if (signal.aborted) return;
+      const previous = placeholder.querySelector("[data-operation-url]");
       placeholder.setAttribute("aria-busy", "false");
       placeholder.textContent = "Section unavailable. Use Reconnect to retry.";
+      if (previous) {
+        placeholder.textContent = "Showing the last known operation. Use Reconnect to verify host status.";
+        placeholder.after(previous);
+        previous.hidden = false;
+        initOperation();
+      }
       showRequestError(error.message + ". Retry using Reconnect; no automatic resubmission.");
     }
     updateControls();
@@ -723,8 +799,10 @@ function initPage(states) {
       setBuildCommit("ui", inventory.dataset.uiCommit);
       document.querySelector(".metric-line").textContent = inventory.dataset.containers + " containers · " + inventory.dataset.resources + " resources";
     }),
-    loadSection(document.querySelector("[data-operation-loading]"), "[data-operation-region]", initOperation),
-  ]);
+    loadSection(document.querySelector('[data-operation-loading][aria-busy="true"]'), "[data-operation-region]", () => initOperation(true)),
+  ]).then(() => {
+    if (!signal.aborted) resolveTarget();
+  });
   return dispose;
 }
 disposePage = initPage();

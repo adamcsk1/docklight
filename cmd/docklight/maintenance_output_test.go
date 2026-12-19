@@ -143,7 +143,7 @@ func TestMaintenanceExcludesOrdinaryOperationOutput(t *testing.T) {
 		}
 		for _, query := range []string{"", "&job=ordinary-job", "&job=acknowledged-job&output=shown", "&job=../invalid"} {
 			body := get("/?host=main&view=maintenance" + query)
-			for _, absent := range []string{"data-operation-url", "data-operation-reopen", "Acknowledge output", "Show output", "ordinary output marker"} {
+			for _, absent := range []string{"data-operation-url", "operation-summary", "ordinary output marker"} {
 				if strings.Contains(body, absent) {
 					t.Fatalf("maintenance rendered ordinary operation content %q", absent)
 				}
@@ -169,12 +169,12 @@ func TestMaintenanceExcludesOrdinaryOperationOutput(t *testing.T) {
 	}
 	for _, view := range []string{"", "cleanup"} {
 		body := get("/?host=main&view=" + view)
-		if !strings.Contains(body, "ordinary output marker") || !strings.Contains(body, `data-operation-reopen hidden`) {
-			t.Fatal("ordinary output lost or acknowledged on return from maintenance")
+		if !strings.Contains(body, "ordinary output marker") || !strings.Contains(body, `data-status="running">`) {
+			t.Fatal("ordinary output should return collapsed after maintenance")
 		}
-		body = get("/?host=main&view=" + view + "&job=acknowledged-job")
-		if !strings.Contains(body, "Show output") || strings.Contains(body, `data-operation-reopen hidden`) {
-			t.Fatal("previously acknowledged output reopened on return from maintenance")
+		body = get("/?host=main&view=" + view + "&job=acknowledged-job&output=shown")
+		if !strings.Contains(body, `data-status="running" open>`) {
+			t.Fatal("explicit result link lost its output after maintenance")
 		}
 	}
 }
