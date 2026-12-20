@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -64,11 +65,15 @@ type inspectContainer struct {
 	Config                  struct {
 		Image        string
 		Labels       map[string]string
+		StopTimeout  int
 		Healthcheck  *struct{ Test []string }
 		ExposedPorts map[string]struct{}
 	}
-	HostConfig struct{ NetworkMode string }
-	State      struct {
+	HostConfig struct {
+		NetworkMode string
+		AutoRemove  bool
+	}
+	State struct {
 		Status                string
 		Health                *struct{ Status string }
 		StartedAt, FinishedAt string
@@ -80,6 +85,10 @@ type inspectContainer struct {
 		Networks map[string]struct{}
 		Ports    map[string][]struct{ HostIP, HostPort string }
 	}
+}
+
+func (c *inspectContainer) oneOff() bool {
+	return strings.EqualFold(c.Config.Labels[OneOffLabel], "true")
 }
 
 func (c *inspectContainer) ports() map[string][]string {
@@ -154,8 +163,14 @@ func (e *Engine) containers(ctx context.Context) ([]inspectContainer, error) {
 		return nil, err
 	}
 	var result []inspectContainer
-	err = json.Unmarshal([]byte(text), &result)
-	return result, err
+	if err := json.Unmarshal([]byte(text), &result); err != nil {
+		return nil, err
+	}
+	// Inspect follows argument order but can resolve a removed ID as another container's name.
+	if !slices.EqualFunc(ids, result, func(id string, c inspectContainer) bool { return id == c.ID }) {
+		return nil, errors.New("container IDs changed during inspection; refresh and retry")
+	}
+	return result, nil
 }
 
 func protected(c inspectContainer) bool {
@@ -176,6 +191,7 @@ func (e *Engine) Inventory(ctx context.Context) (Inventory, error) {
 	if err != nil {
 		return inv, err
 	}
+	inv.Capabilities.Restart = true
 	// Capability discovery must not consume the Docker snapshot's deadline.
 	discoveryCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -198,6 +214,9 @@ func (e *Engine) enrichContainers(ctx context.Context, containers []inspectConta
 		view.Diagnostics = c.diagnostics()
 		view.HostNetwork = c.HostConfig.NetworkMode == "host"
 		view.Ports = c.ports()
+		view.OneOff = c.oneOff()
+		view.AutoRemove = c.HostConfig.AutoRemove
+		view.InfiniteStopTimeout = c.Config.StopTimeout < 0
 		t, err := e.composeTarget(c)
 		view.ComposeAvailable = err == nil
 		if err != nil {

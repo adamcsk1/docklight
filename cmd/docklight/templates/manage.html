@@ -123,17 +123,22 @@
               <button class="button button-secondary" name="operation" value="update" type="submit" aria-label="Update {{.Name}}" aria-describedby="scope-{{.ID}}">Update</button>
             {{else}}<p class="muted">Update unavailable: Compose files not mounted.</p>{{end}}
           {{else}}
+            {{$restart := and $.Inventory.Capabilities.Restart (eq .State "running") (not .AutoRemove) (not .InfiniteStopTimeout)}}
+            {{if .AutoRemove}}<p class="form-hint">Restart unavailable: Docker removes this container and its unused anonymous volumes on exit (--rm).</p>
+            {{else if .InfiniteStopTimeout}}<p class="form-hint">Restart unavailable: Docker could wait indefinitely for shutdown. Set a finite --stop-timeout.</p>{{end}}
             {{if .ComposeAvailable}}
             <label class="scope-label"><span>Target</span><select name="scope" aria-label="Target for {{.Name}}" aria-describedby="scope-{{.ID}}"><option value="service">Service</option><option value="stack">Whole stack</option><option value="">This container</option></select></label>
             <p class="form-hint scope-summary" id="scope-{{.ID}}">
               <span data-scope="service">Service: all replicas of {{.Service}} in stack {{.Project}}.</span>
               <span data-scope="stack">Whole stack: Start, Stop, Recreate and Delete stopped apply to all existing services in {{.Project}}. Build targets only services with a build definition. Upgrade targets only services without one.</span>
-              <span data-scope="">This container: start, stop or delete {{.Name}} only.</span>
+              <span data-scope="">This container: start, stop{{if $restart}}, restart{{end}} or delete {{.Name}} only.</span>
+              {{if $restart}}{{if .OneOff}}Select This container to restart this one-off task.{{else}}Restart affects running containers only.{{end}}{{end}}
             </p>
             {{end}}
             <div class="actions">
               <button class="button button-primary" name="operation" value="start" type="submit" formnovalidate aria-label="Start {{.Name}}" {{if .ComposeAvailable}}aria-describedby="scope-{{.ID}}"{{end}}>Start</button>
               <button class="button" name="operation" value="stop" type="submit" formnovalidate aria-label="Stop {{.Name}}" {{if .ComposeAvailable}}aria-describedby="scope-{{.ID}}"{{end}}>Stop</button>
+              {{if $restart}}<button class="button" name="operation" value="restart" {{if .OneOff}}data-container-only{{end}} type="submit" formnovalidate aria-label="Restart {{.Name}}" {{if .ComposeAvailable}}aria-describedby="scope-{{.ID}}"{{end}}>Restart</button>{{end}}
               {{if .ComposeAvailable}}<button class="button button-secondary" name="operation" value="upgrade" data-compose="{{if .Buildable}}stack{{end}}" type="submit" formnovalidate aria-label="Upgrade {{if .Buildable}}registry services in stack {{.Project}}{{else}}{{.Name}}{{end}}" aria-describedby="scope-{{.ID}}">Upgrade</button>{{end}}
             </div>
             <details class="secondary-actions"><summary aria-label="More actions for {{.Name}}">More actions</summary>

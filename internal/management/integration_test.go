@@ -80,6 +80,24 @@ func TestDockerIntegration(t *testing.T) {
 		t.Fatal("deployed container missing from image update snapshot")
 	}
 	var output bytes.Buffer
+	started := docker("inspect", "--format", "{{.State.StartedAt}}", id)
+	if err := e.Execute(ctx, Action{Kind: "container", ID: id, Operation: "restart", Scope: "service"}, &output); err != nil {
+		t.Fatalf("restart: %v\n%s", err, output.String())
+	}
+	if docker("inspect", "--format", "{{.State.StartedAt}}", id) == started || docker("inspect", "--format", "{{.Image}}", id) != original {
+		t.Fatal("restart did not restart the same container with its original image")
+	}
+	for _, flag := range []string{"--rm", "--stop-timeout=-1"} {
+		t.Run(flag, func(t *testing.T) {
+			task := docker("run", "-d", flag, "--init", "-v", "/scratch", "alpine:3.23", "sleep", "3600")
+			t.Cleanup(func() { _ = run(ctx, "", io.Discard, "container", "rm", "-fv", task) })
+			started := docker("inspect", "--format", "{{.State.StartedAt}}", task)
+			err := e.Execute(ctx, Action{Kind: "container", ID: task, Operation: "restart"}, io.Discard)
+			if err == nil || !strings.Contains(err.Error(), flag) || docker("inspect", "--format", "{{.State.StartedAt}}", task) != started {
+				t.Fatalf("container with %s was not protected: %v", flag, err)
+			}
+		})
+	}
 	if err := e.Execute(ctx, Action{Kind: "container", ID: id, Operation: "recreate", Scope: "service"}, &output); err != nil {
 		t.Fatalf("recreate: %v\n%s", err, output.String())
 	}

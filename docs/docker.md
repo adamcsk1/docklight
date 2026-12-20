@@ -28,7 +28,7 @@ With JavaScript enabled, changing the Docker host connects immediately and clear
 
 If Docklight cannot verify operation status, you can still inspect available inventory. Use **Reconnect** before making changes. If an older tab prompts you to reload after an upgrade, reload the tab to view the result without submitting the action again.
 
-Review **Target** before acting on a container. **Service** targets all replicas of one service. **Whole stack** targets existing services in the project: **Build** applies only to services with a `build:` definition and **Upgrade** only to those without one. **This container** supports only Start, Stop and Delete stopped. For management containers, **Update** always targets all replicas of the Compose service. Use Space to toggle a confirmation checkbox, then activate the intended button. With JavaScript enabled, changing the target or detecting a replaced replica during refresh clears the affected confirmation.
+Review **Target** before acting on a container. **Service** targets all replicas of one service. **Whole stack** targets existing services in the project: **Build** applies only to services with a `build:` definition and **Upgrade** only to those without one. **This container** supports Start, Stop, Restart and Delete stopped. For management containers, **Update** always targets all replicas of the Compose service. Use Space to toggle a confirmation checkbox, then activate the intended button. With JavaScript enabled, changing the target or detecting a replaced replica during refresh clears the affected confirmation.
 
 Progress appears above the lists even when output is hidden or inventory is unavailable. While a request is pending, the target and confirmation are locked. You can still change hosts. A late response identifies the original host and links back to it while the current host's job status remains visible. If you move focus while waiting for acceptance or the result fails to load, use **View accepted operation and refresh controls** to open the accepted job without resubmitting it. If the outcome is uncertain, reconnect after the warning appears and check host state before retrying.
 
@@ -79,7 +79,15 @@ networks:
 
 The agent needs outbound access to pull images. The internal management network keeps its HTTP endpoint private. The UI has no Docker socket or Compose mount. For local HTTP testing only, set `COOKIE_SECURE: "false"`; otherwise use HTTPS at your reverse proxy.
 
-Run `docker compose up -d` from the project directory. No automatic pulling/building occurs during start, stop or recreate actions. Newly created stacks must be deployed using the CLI first: Docklight manages existing containers, not unstarted Compose folders. A deleted container disappears from Docklight; deploy it again from the CLI if needed.
+Run `docker compose up -d` from the project directory. No automatic pulling/building occurs during start, stop, restart or recreate actions. Newly created stacks must be deployed using the CLI first: Docklight manages existing containers, not unstarted Compose folders. A deleted container disappears from Docklight; deploy it again from the CLI if needed.
+
+**Restart** uses `docker container restart` and preserves the container ID, image and configuration. Choose a running container and check the target: **Service** is the default for available Compose projects. The agent rejects any scope that includes a protected container. Service and stack restarts include only running service replicas. To restart a one-off `docker compose run` task, choose **This container**. The operation fails if no eligible container is running. Older agents do not advertise Restart, so update the agent if the button is missing.
+
+Restart is unavailable for containers created with `--rm` or a negative stop timeout (`--stop-timeout=-1`). With `--rm`, Docker can delete the container and its anonymous volumes if startup fails. With a negative timeout, Docker can wait indefinitely for shutdown and block other operations on the host. The agent rejects the whole operation before restarting the first replica if either setting applies to any selected running replica. Stopped containers and one-off tasks excluded from a group restart do not trigger these checks.
+
+The agent rechecks each selected running container immediately before restarting it. It skips containers that have stopped or paused and stops the operation if it cannot verify a target's ID and name. Earlier restarts are not rolled back. Docker has no atomic running-only restart: if a process exits between the final check and Docker receiving the restart command, Docker can start it again.
+
+After ten minutes the agent stops issuing new restarts. Docker can still be finishing a restart, so the agent keeps the host locked until that command returns. If the deadline prevents a remaining replica from restarting, the job reports a failure.
 
 ## Container health
 
@@ -452,6 +460,6 @@ Only one agent instance may use a given data directory and Docker daemon for mut
 
 UI: `ADDR` (`:8080`), `BASE_URL` (`/`), required `ADMIN_PASSWORD`, `DB_PATH` (`/data/sessions.db`), `HOSTS_FILE` (`/data/hosts.yml`), `COOKIE_SECURE` (`false`), `IMAGE_UPDATES_ENABLED` (`false`), `IMAGE_UPDATES_INTERVAL` (`6h`), `SMTP_FILE` (`/data/smtp.yml`), `MQTT_FILE` (`/data/mqtt.yml`), optional `DOCKER_CONFIG` for dedicated registry credentials. Login is password-only.
 
-Agent: `ADDR` (`:8081`), required `AGENT_TOKEN`, `STACKS_ROOT` (`/stacks`), `DATA_DIR` (`/data`), optional paired `TLS_CERT`/`TLS_KEY`. Operations have a ten-minute timeout, except Build (two hours). Compose paths must be absolute and resolve within `STACKS_ROOT`; symlink escapes are rejected.
+Agent: `ADDR` (`:8081`), required `AGENT_TOKEN`, `STACKS_ROOT` (`/stacks`), `DATA_DIR` (`/data`), optional paired `TLS_CERT`/`TLS_KEY`. Operations have a ten-minute timeout, except Build (two hours). A restart already in progress can finish after the deadline. Compose paths must be absolute and resolve within `STACKS_ROOT`; symlink escapes are rejected.
 
 For Windows Docker Desktop development, use the development example and WSL/Linux-side Compose project paths for Compose management. Linux-style paths in Docker labels must be accessible inside the Linux agent. Arbitrary Windows-native host path translation is not supported by the identical-path model.

@@ -14,17 +14,21 @@ func TestInventoryContainerDiagnostics(t *testing.T) {
 	f := newFixture(t)
 	base := f.e.Run
 	f.e.Run = func(ctx context.Context, dir string, out io.Writer, args ...string) error {
+		if args[0] == "container" && args[1] == "ls" {
+			_, err := io.WriteString(out, "app worker done disabled pending new")
+			return err
+		}
 		if args[0] == "container" && args[1] == "inspect" {
 			_, err := io.WriteString(out, `[
-				{"Name":"/app","RestartCount":8,"Config":{"Healthcheck":{"Test":["CMD","private-command"]}},
+				{"Id":"app","Name":"/app","RestartCount":8,"Config":{"Healthcheck":{"Test":["CMD","private-command"]}},
 				 "State":{"Status":"running","Health":{"Status":"unhealthy","Log":[{"Output":"private-result"}]},
 				 "StartedAt":"2026-01-02T03:04:05.123Z","ExitCode":137,"OOMKilled":true,"FinishedAt":"2026-01-01T10:00:00Z"}},
-				{"Name":"/worker","State":{"Status":"exited","Health":{"Status":"unhealthy"},
+				{"Id":"worker","Name":"/worker","State":{"Status":"exited","Health":{"Status":"unhealthy"},
 				 "FinishedAt":"2026-01-02T05:30:00+02:00","ExitCode":137,"OOMKilled":true}},
-				{"Name":"/done","State":{"Status":"exited","ExitCode":0}},
-				{"Name":"/disabled","Config":{"Healthcheck":{"Test":["NONE"]}},"State":{"Status":"running"}},
-				{"Name":"/pending","Config":{"Healthcheck":{"Test":["CMD","private-command"]}},"State":{"Status":"running"}},
-				{"Name":"/new","State":{"Status":"created","ExitCode":0,"StartedAt":"0001-01-01T00:00:00Z"}}
+				{"Id":"done","Name":"/done","State":{"Status":"exited","ExitCode":0}},
+				{"Id":"disabled","Name":"/disabled","Config":{"Healthcheck":{"Test":["NONE"]}},"State":{"Status":"running"}},
+				{"Id":"pending","Name":"/pending","Config":{"Healthcheck":{"Test":["CMD","private-command"]}},"State":{"Status":"running"}},
+				{"Id":"new","Name":"/new","State":{"Status":"created","ExitCode":0,"StartedAt":"0001-01-01T00:00:00Z"}}
 			]`)
 			return err
 		}
@@ -82,7 +86,7 @@ func TestInventoryUsesAllocatedPorts(t *testing.T) {
 	f := newFixture(t)
 	f.containers = nil
 	err := json.Unmarshal([]byte(`[
-		{"Name":"/app","Config":{"ExposedPorts":{"80/tcp":{},"8080/tcp":{}}},
+		{"Id":"app","Name":"/app","Config":{"ExposedPorts":{"80/tcp":{},"8080/tcp":{}}},
 		 "HostConfig":{"PortBindings":{"80/tcp":[{"HostIp":"127.0.0.1","HostPort":"0"}]}},
 		 "NetworkSettings":{"Ports":{
 		  "80/tcp":[{"HostIp":"::","HostPort":"49001"},{"HostIp":"0.0.0.0","HostPort":"49001"}],
@@ -91,7 +95,7 @@ func TestInventoryUsesAllocatedPorts(t *testing.T) {
 		  "11/tcp":[{"HostIp":"0.0.0.0","HostPort":""}],
 		  "12/tcp":[{"HostIp":"","HostPort":""},{"HostIp":"::","HostPort":"0"},{"HostIp":"::","HostPort":"65536"}],
 		  "5000/sctp":[{"HostIp":"2001:db8::1","HostPort":"5001"}]}}},
-		{"Name":"/host","HostConfig":{"NetworkMode":"host"},"Config":{"ExposedPorts":{"80/tcp":{}}}}
+		{"Id":"host","Name":"/host","HostConfig":{"NetworkMode":"host"},"Config":{"ExposedPorts":{"80/tcp":{}}}}
 	]`), &f.containers)
 	if err != nil {
 		t.Fatal(err)

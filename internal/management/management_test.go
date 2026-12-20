@@ -58,10 +58,23 @@ func (f *fixture) run(ctx context.Context, dir string, out io.Writer, args ...st
 	f.calls = append(f.calls, append([]string{}, args...))
 	write := func(v any) error { return json.NewEncoder(out).Encode(v) }
 	if reflect.DeepEqual(args[:min(2, len(args))], []string{"container", "ls"}) {
-		_, err := io.WriteString(out, testID)
-		return err
+		for _, c := range f.containers {
+			if _, err := fmt.Fprintln(out, c.ID); err != nil {
+				return err
+			}
+		}
+		return nil
 	}
 	if reflect.DeepEqual(args[:min(2, len(args))], []string{"container", "inspect"}) {
+		if len(args) == 5 && args[2] == "--format" {
+			for _, c := range f.containers {
+				if c.ID == args[4] || c.Name == "/"+args[4] {
+					_, err := fmt.Fprintln(out, c.ID, c.Name, c.State.Status)
+					return err
+				}
+			}
+			return errors.New("container not found")
+		}
 		return write(f.containers)
 	}
 	if len(args) > 1 && args[1] == "ls" {
@@ -351,6 +364,21 @@ func TestProtectedAndUnsafeActionsNeverMutate(t *testing.T) {
 		{"unknown action", Action{Kind: "container", ID: testID, Operation: "exec"}, nil},
 		{"delete without confirmation", Action{Kind: "container", ID: testID, Operation: "delete"}, nil},
 		{"running deletion", Action{Kind: "container", ID: testID, Operation: "delete", Confirmed: true}, nil},
+		{"restart stopped", Action{Kind: "container", ID: testID, Operation: "restart"}, func(f *fixture) { f.containers[0].State.Status = "exited" }},
+		{"restart auto-remove", Action{Kind: "container", ID: testID, Operation: "restart"}, func(f *fixture) { f.containers[0].HostConfig.AutoRemove = true }},
+		{"restart auto-remove replica last", Action{Kind: "container", ID: testID, Operation: "restart", Scope: "service"}, func(f *fixture) {
+			second := f.containers[0]
+			second.ID, second.Name, second.HostConfig.AutoRemove = "second", "/web-2", true
+			f.containers = append(f.containers, second)
+		}},
+		{"restart infinite stop timeout", Action{Kind: "container", ID: testID, Operation: "restart"}, func(f *fixture) { f.containers[0].Config.StopTimeout = -1 }},
+		{"restart infinite stop timeout last", Action{Kind: "container", ID: testID, Operation: "restart", Scope: "stack"}, func(f *fixture) {
+			second := f.containers[0]
+			second.ID, second.Name, second.Config.StopTimeout = "second", "/web-2", -1
+			f.containers = append(f.containers, second)
+		}},
+		{"restart without service label", Action{Kind: "container", ID: testID, Operation: "restart", Scope: "service"}, func(f *fixture) { delete(f.containers[0].Config.Labels, ServiceLabel) }},
+		{"restart stack via one-off task", Action{Kind: "container", ID: testID, Operation: "restart", Scope: "stack"}, func(f *fixture) { f.containers[0].Config.Labels[OneOffLabel] = "true" }},
 		{"partial ID", Action{Kind: "container", ID: testID[:12], Operation: "stop"}, nil},
 		{"protected UI", Action{Kind: "container", ID: testID, Operation: "stop"}, func(f *fixture) { f.containers[0].Config.Labels[RoleLabel] = "ui" }},
 		{"protected agent", Action{Kind: "container", ID: testID, Operation: "recreate", Scope: "stack"}, func(f *fixture) { f.containers[0].Config.Labels[RoleLabel] = "agent" }},
@@ -375,7 +403,7 @@ func TestProtectedAndUnsafeActionsNeverMutate(t *testing.T) {
 				t.Fatal("unsafe action accepted")
 			}
 			for _, call := range f.calls {
-				if call[0] == "compose" && !slices.Contains(call, "config") || len(call) > 1 && (call[1] == "rm" || call[1] == "stop") {
+				if call[0] == "compose" && !slices.Contains(call, "config") || len(call) > 1 && (call[1] == "rm" || call[1] == "stop" || call[1] == "restart") {
 					t.Fatalf("mutation before validation: %v", call)
 				}
 			}
@@ -400,6 +428,151 @@ func TestUnusedDeletionAndStoppedContainerPreserveVolumes(t *testing.T) {
 	}
 }
 
+func TestRestartTargetsRunningContainersOnly(t *testing.T) {
+	f := newFixture(t)
+	add := func(id, project, service, state string) {
+		c := inspectContainer{ID: id, Name: "/" + id}
+		c.Config.Labels = map[string]string{ProjectLabel: project, ServiceLabel: service}
+		c.State.Status = state
+		f.containers = append(f.containers, c)
+	}
+	add("replica", "web", "web", "running")
+	f.containers[len(f.containers)-1].Config.StopTimeout = 30
+	add("stopped", "web", "web", "exited")
+	f.containers[len(f.containers)-1].Config.StopTimeout = -1
+	add("paused", "web", "worker", "paused")
+	add("worker", "web", "worker", "running")
+	add("other", "other", "web", "running")
+	add("solo", "", "", "running")
+	add("task", "web", "web", "running")
+	f.containers[len(f.containers)-1].Config.Labels["com.docker.compose.oneoff"] = "True"
+	add("temporary-task", "web", "web", "running")
+	f.containers[len(f.containers)-1].Config.Labels[OneOffLabel] = "True"
+	f.containers[len(f.containers)-1].HostConfig.AutoRemove = true
+	add("infinite-task", "web", "web", "running")
+	f.containers[len(f.containers)-1].Config.Labels[OneOffLabel] = "True"
+	f.containers[len(f.containers)-1].Config.StopTimeout = -1
+	add("no-service", "web", "", "running")
+	inv, err := f.e.Inventory(t.Context())
+	if err != nil || !inv.Capabilities.Restart {
+		t.Fatalf("restart capability missing: %v", err)
+	}
+	for _, c := range inv.Containers {
+		if c.OneOff != (c.ID == "task" || c.ID == "temporary-task" || c.ID == "infinite-task") || c.AutoRemove != (c.ID == "temporary-task") {
+			t.Fatalf("wrong task or auto-remove status for %s", c.ID)
+		}
+		if c.InfiniteStopTimeout != (c.ID == "infinite-task" || c.ID == "stopped") {
+			t.Fatalf("wrong stop timeout status for %s", c.ID)
+		}
+	}
+	for _, tc := range []struct {
+		id, scope string
+		want      []string
+	}{
+		{"solo", "", []string{"solo"}},
+		{"task", "", []string{"task"}},
+		{testID, "", []string{testID}},
+		{testID, "service", []string{testID, "replica"}},
+		{testID, "stack", []string{testID, "replica", "worker"}},
+	} {
+		f.calls = nil
+		if err := f.e.Execute(t.Context(), Action{Kind: "container", Operation: "restart", ID: tc.id, Scope: tc.scope}, io.Discard); err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, call := range f.calls {
+			if call[0] == "container" && call[1] == "restart" {
+				got = append(got, call[2:]...)
+			}
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Fatalf("restart %s %s: %v", tc.id, tc.scope, got)
+		}
+	}
+}
+
+func TestRestartRejectsStaleInventoryBeforeMutation(t *testing.T) {
+	for _, change := range []string{"missing", "id-as-name"} {
+		t.Run(change, func(t *testing.T) {
+			f := newFixture(t)
+			removed := strings.Repeat("c", 64)
+			f.containers[0].Name = "/" + removed
+			f.e.Run = func(ctx context.Context, dir string, out io.Writer, args ...string) error {
+				if args[1] == "ls" {
+					_, err := fmt.Fprintln(out, testID, removed)
+					return err
+				}
+				if args[1] == "inspect" && args[2] != "--format" && change == "id-as-name" {
+					return json.NewEncoder(out).Encode([]inspectContainer{f.containers[0], f.containers[0]})
+				}
+				if args[1] == "restart" {
+					t.Fatal("restart dispatched from a stale inventory")
+				}
+				return f.run(ctx, dir, out, args...)
+			}
+			if err := f.e.Execute(t.Context(), Action{Kind: "container", Operation: "restart", ID: testID, Scope: "service"}, io.Discard); err == nil {
+				t.Fatal("accepted inconsistent container IDs")
+			}
+		})
+	}
+}
+
+func TestRestartRechecksLaterReplica(t *testing.T) {
+	for _, change := range []string{"exited", "paused", "removed", "id-as-name", "renamed"} {
+		t.Run(change, func(t *testing.T) {
+			f := newFixture(t)
+			second := f.containers[0]
+			second.ID, second.Name = strings.Repeat("c", 64), "/web-2"
+			f.containers = append(f.containers, second)
+			var restarted []string
+			f.e.Run = func(ctx context.Context, dir string, out io.Writer, args ...string) error {
+				if args[1] == "restart" {
+					restarted = append(restarted, args[2:]...)
+					switch change {
+					case "removed":
+						f.containers = f.containers[:1]
+					case "id-as-name":
+						f.containers[1].ID, f.containers[1].Name = strings.Repeat("d", 64), "/"+second.ID
+					case "renamed":
+						f.containers[1].Name = "/docklight"
+					default:
+						f.containers[1].State.Status = change
+					}
+				}
+				return f.run(ctx, dir, out, args...)
+			}
+			var out bytes.Buffer
+			err := f.e.Execute(t.Context(), Action{Kind: "container", Operation: "restart", ID: testID, Scope: "service"}, &out)
+			skip := change == "exited" || change == "paused"
+			if !slices.Equal(restarted, []string{testID}) || (err == nil) != skip {
+				t.Fatalf("restarted %v, error %v, output %q", restarted, err, out.String())
+			}
+			if skip && !strings.Contains(out.String(), "Skipped "+second.ID+": "+change) {
+				t.Fatalf("missing skip reason: %q", out.String())
+			}
+		})
+	}
+}
+
+func TestRestartKeepsEarlierFailureOnVerificationError(t *testing.T) {
+	f := newFixture(t)
+	second := f.containers[0]
+	second.ID, second.Name = strings.Repeat("c", 64), "/web-2"
+	f.containers = append(f.containers, second)
+	refused := errors.New("restart refused")
+	f.e.Run = func(ctx context.Context, dir string, out io.Writer, args ...string) error {
+		if args[1] == "restart" {
+			f.containers = f.containers[:1]
+			return refused
+		}
+		return f.run(ctx, dir, out, args...)
+	}
+	err := f.e.Execute(t.Context(), Action{Kind: "container", Operation: "restart", ID: testID, Scope: "stack"}, io.Discard)
+	if !errors.Is(err, refused) || !strings.Contains(err.Error(), second.ID) {
+		t.Fatalf("lost a restart or verification failure: %v", err)
+	}
+}
+
 func TestServiceAndStackScopeProtectionAndReplicaImages(t *testing.T) {
 	f := newFixture(t)
 	other := f.containers[0]
@@ -420,6 +593,11 @@ func TestServiceAndStackScopeProtectionAndReplicaImages(t *testing.T) {
 	if err := f.e.Execute(context.Background(), Action{Kind: "container", ID: testID, Operation: "stop", Scope: "stack"}, io.Discard); err == nil {
 		t.Fatal("stack protection bypassed")
 	}
+	f.containers[1].State.Status = "exited"
+	if err := f.e.Execute(t.Context(), Action{Kind: "container", ID: testID, Operation: "restart", Scope: "stack"}, io.Discard); err == nil || slices.Contains(f.calls[len(f.calls)-1], "restart") {
+		t.Fatal("restart skipped a protected target instead of rejecting the whole scope")
+	}
+	f.containers[1].State.Status = "running"
 	delete(f.containers[1].Config.Labels, RoleLabel)
 	f.containers[1].Config.Labels[ServiceLabel] = "web"
 	f.containers[1].Image = "different-image"

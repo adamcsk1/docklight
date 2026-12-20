@@ -4,20 +4,23 @@ package management
 import "time"
 
 type Container struct {
-	ID               string
-	Name             string
-	Image            string
-	ImageID          string
-	State            string
-	Project          string
-	Service          string
-	Protected        bool
-	ComposeAvailable bool
-	Buildable        bool
-	BuildError       string
-	Diagnostics      *ContainerDiagnostics `json:",omitempty"`
-	HostNetwork      bool                  `json:",omitempty"`
-	Ports            map[string][]string   `json:",omitempty"` // Container port/protocol to host bindings and routed publications.
+	ID                  string
+	Name                string
+	Image               string
+	ImageID             string
+	State               string
+	Project             string
+	Service             string
+	OneOff              bool `json:",omitempty"`
+	AutoRemove          bool `json:",omitempty"`
+	InfiniteStopTimeout bool `json:",omitempty"`
+	Protected           bool
+	ComposeAvailable    bool
+	Buildable           bool
+	BuildError          string
+	Diagnostics         *ContainerDiagnostics `json:",omitempty"`
+	HostNetwork         bool                  `json:",omitempty"`
+	Ports               map[string][]string   `json:",omitempty"` // Container port/protocol to host bindings and routed publications.
 }
 
 // ContainerDiagnostics is absent on older agents. Docker probe output stays on the host.
@@ -38,9 +41,15 @@ type Resource struct {
 }
 
 type Inventory struct {
-	Commit     string
-	Containers []Container
-	Resources  []Resource
+	Commit       string
+	Capabilities Capabilities `json:",omitzero"`
+	Containers   []Container
+	Resources    []Resource
+}
+
+// Capabilities advertises optional agent operations. Older agents omit it.
+type Capabilities struct {
+	Restart bool
 }
 
 type Action struct {
@@ -97,6 +106,7 @@ type MaintenanceInfo struct {
 const (
 	ProjectLabel         = "com.docker.compose.project"
 	ServiceLabel         = "com.docker.compose.service"
+	OneOffLabel          = "com.docker.compose.oneoff"
 	WorkingDirLabel      = "com.docker.compose.project.working_dir"
 	FilesLabel           = "com.docker.compose.project.config_files"
 	EnvironmentFileLabel = "com.docker.compose.project.environment_file"

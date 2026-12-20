@@ -27,7 +27,7 @@ const path = require("node:path");
         const body = new URLSearchParams(route.request().postData());
         posts.push([body.get("operation"), body.get("scope"), body.get("confirmed")]);
         await gate;
-        const location = `${base}/?host=pi&job=explicit-delete`;
+        const location = `${base}/?host=pi&job=explicit-${body.get("operation")}`;
         if (javaScriptEnabled) await route.fulfill({ json: { location } });
         else await route.fulfill({ status: 303, headers: { location } });
       });
@@ -113,6 +113,23 @@ const path = require("node:path");
       }
       await page.waitForURL(`${base}/?host=pi&job=explicit-delete`);
       assert.deepEqual(posts, [["delete", "stack", "yes"]], "explicit delete sent the wrong action or scope");
+      await page.goto(`${base}/?host=pi&full=1`);
+      const web = page.locator('details[data-project="web"]');
+      if (!(await web.evaluate(el => el.open))) await web.locator(":scope > summary").click();
+      assert.equal(await page.locator('button[value="restart"]').count(), 2, "restart offered on stopped or protected containers");
+      const taskRestart = web.locator('button[aria-label="Restart web-task"]');
+      for (const target of ["service", "stack", ""]) {
+        await web.getByLabel("Target for web-task").selectOption(target);
+        assert.equal(await taskRestart.isVisible(), !target, "one-off task restart needs This container");
+        if (javaScriptEnabled) assert.equal(await taskRestart.isEnabled(), !target);
+      }
+      await web.getByLabel("Target for web-running").selectOption("stack");
+      assert.match(await web.getByRole("form", { name: "Actions for web-running" }).innerText(), /Restart affects running containers only/);
+      const restart = page.waitForRequest(`${base}/action`);
+      await web.getByRole("button", { name: "Restart web-running", exact: true }).press("Enter");
+      await restart;
+      await page.waitForURL(`${base}/?host=pi&job=explicit-restart`);
+      assert.deepEqual(posts.at(-1), ["restart", "stack", null]);
       if (javaScriptEnabled) {
         await page.unroute(`${base}/action`);
         await page.goto(`${base}/?host=pi&job=previous&output=hidden&full=1`);
@@ -234,6 +251,7 @@ const path = require("node:path");
       await webGroup.locator(":scope > summary").press("Space");
       assert.equal(await webGroup.evaluate(group => group.open), true);
       const row = name => page.getByRole("row").filter({ has: page.getByText(name, { exact: true }) });
+      assert.equal(await page.locator('button[value="restart"]').count(), 0, "restart offered on an older agent");
       assert.equal(await webGroup.locator(":scope > summary .badge-unhealthy").innerText(), "1 unhealthy");
       assert(await row("web-running").locator(".badge-unhealthy").isVisible());
       assert(await row("web-stopped").getByText("OOM killed", { exact: true }).isVisible());

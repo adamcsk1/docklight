@@ -4,7 +4,7 @@ Small, single-admin Docker manager for a home lab. One password-protected web UI
 
 ## Scope
 
-- Start, stop and delete containers, individually or by Compose service/stack.
+- Start, stop, restart and delete containers, individually or by Compose service/stack. Restart requires running containers with a finite stop timeout and no Docker auto-removal (`--rm`).
 - Show containers in Compose-stack groups with running/total counts and a separate standalone group. Groups start collapsed; browser-local storage remembers each host/stack's expanded or collapsed state across reloads.
 - See unhealthy containers in stack summaries and inspect Docker health, uptime, automatic restarts, exit codes and out-of-memory kills.
 - Expand **Ports** to see published IPv4 and IPv6 bindings and exposed ports without a host binding.
@@ -18,7 +18,7 @@ Small, single-admin Docker manager for a home lab. One password-protected web UI
 - Use separate container, cleanup and maintenance screens, with expandable secondary actions and touch-sized mobile controls.
 - Load host data and submit actions asynchronously without full-page navigation. Install the UI as a PWA over HTTPS, with a disconnected-state fallback rather than offline management.
 
-Standalone containers support start, stop and delete only. Docklight does not edit Compose files, create stacks, provide a terminal, or monitor CPU/memory.
+Standalone containers support start, stop, restart and delete only. Docklight does not edit Compose files, create stacks, provide a terminal, or monitor CPU/memory.
 
 ## Deployment
 

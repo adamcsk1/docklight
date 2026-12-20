@@ -23,7 +23,7 @@ func ValidateAction(a Action) error {
 	switch a.Kind {
 	case "container":
 		switch a.Operation {
-		case "start", "stop", "delete", "update":
+		case "start", "stop", "restart", "delete", "update":
 		case "recreate", "upgrade", "build":
 			// Compose always redeploys every replica of a selected service.
 			if a.Scope == "" {
@@ -88,6 +88,23 @@ func (e *Engine) Execute(ctx context.Context, a Action, out io.Writer) error {
 			if protected(c) {
 				return errors.New("management containers require dedicated update action")
 			}
+			// Compose run tasks share the service labels but are not replicas.
+			if a.Operation == "restart" && a.Scope != "" && (c.Config.Labels[ServiceLabel] == "" || c.oneOff()) {
+				if c.ID == a.ID {
+					return errors.New("select This container to restart a container that is not a service replica")
+				}
+				fmt.Fprintf(out, "Skipped %s: not a service replica\n", c.ID)
+				continue
+			}
+			if a.Operation == "restart" && c.State.Status == "running" {
+				// A failed start can remove an --rm container and its anonymous volumes.
+				if c.HostConfig.AutoRemove {
+					return fmt.Errorf("cannot restart %s: Docker auto-removal (--rm) is enabled", c.ID)
+				}
+				if c.Config.StopTimeout < 0 {
+					return fmt.Errorf("cannot restart %s: Docker could wait indefinitely for shutdown (--stop-timeout=%d)", c.ID, c.Config.StopTimeout)
+				}
+			}
 			if a.Operation == "delete" && c.State.Status != "exited" && c.State.Status != "created" && c.State.Status != "dead" {
 				return errors.New("stop containers before deletion")
 			}
@@ -95,6 +112,8 @@ func (e *Engine) Execute(ctx context.Context, a Action, out io.Writer) error {
 		}
 	}
 	switch a.Operation {
+	case "restart":
+		return e.restart(ctx, selected, out)
 	case "start", "stop", "delete":
 		op := a.Operation
 		if op == "delete" {
@@ -192,6 +211,50 @@ func (e *Engine) Execute(ctx context.Context, a Action, out io.Writer) error {
 		return e.Run(ctx, t.Dir, out, append(args, up...)...)
 	}
 	return errors.New("unsupported action")
+}
+
+func (e *Engine) restart(ctx context.Context, selected []inspectContainer, out io.Writer) error {
+	var failures []error
+	attempted := false
+	for _, c := range selected {
+		// Docker processes a batch serially and starts stopped containers. Check each
+		// original target after the previous restart, as close to dispatch as possible.
+		state := c.State.Status
+		if state == "running" {
+			if err := ctx.Err(); err != nil {
+				failures = append(failures, fmt.Errorf("restart stopped before %s: %w", c.ID, err))
+				break
+			}
+			raw, err := e.capture(ctx, "container", "inspect", "--format", "{{.Id}} {{.Name}} {{.State.Status}}", c.ID)
+			if err != nil {
+				failures = append(failures, fmt.Errorf("cannot verify restart target %s: %w", c.ID, err))
+				break
+			}
+			fields := strings.Fields(raw)
+			if len(fields) != 3 || fields[0] != c.ID || fields[1] != c.Name {
+				failures = append(failures, fmt.Errorf("restart target %s changed", c.ID))
+				break
+			}
+			state = fields[2]
+		}
+		if state != "running" {
+			fmt.Fprintf(out, "Skipped %s: %s\n", c.ID, state)
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			failures = append(failures, err)
+			break
+		}
+		attempted = true
+		// Docker finishes an accepted restart even if the CLI disconnects. Keep the host locked until it returns.
+		if err := e.Run(context.WithoutCancel(ctx), "", out, "container", "restart", c.ID); err != nil {
+			failures = append(failures, fmt.Errorf("restart %s: %w", c.ID, err))
+		}
+	}
+	if !attempted && len(failures) == 0 {
+		return errors.New("no running containers to restart")
+	}
+	return errors.Join(failures...)
 }
 
 func (e *Engine) deleteResource(ctx context.Context, a Action, out io.Writer) error {
