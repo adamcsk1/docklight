@@ -16,6 +16,7 @@ type fleetHost struct {
 	management.FleetSnapshot
 	Checked, Seen time.Time
 	Status        string
+	aliases       []string
 }
 
 const (
@@ -67,11 +68,7 @@ func (app *App) fleetLoop(ctx context.Context) {
 }
 
 func (app *App) fleetIdentity(id string, s management.FleetSnapshot) bool {
-	app.verificationMu.RLock()
-	defer app.verificationMu.RUnlock()
-	v := app.verification
-	info := v.Infos[id]
-	return !v.Conflict && v.VerifiedHosts[id] && info.HostID == s.HostID && info.State.NodeID == s.NodeID
+	return s.HostID != "" && s.NodeID != "" && app.verifiedAgent(id, s.NodeID, s.HostID)
 }
 
 func (app *App) readFleet(ctx context.Context, h *Host, row *fleetHost) string {
@@ -133,7 +130,12 @@ func (app *App) collectFleet(ctx context.Context) {
 		if !allowed || ctx.Err() != nil {
 			continue
 		}
-		slots <- struct{}{}
+		select {
+		case slots <- struct{}{}:
+		case <-ctx.Done():
+			wg.Wait()
+			return
+		}
 		wg.Go(func() {
 			defer func() { <-slots }()
 			row.Status = app.readFleet(ctx, h, row)
@@ -167,10 +169,18 @@ func (app *App) fleetHosts(now time.Time) []fleetHost {
 			row = rows[i]
 		}
 		row.Status = row.status(now, app.cfg.FleetInterval)
+		// Ownership can change between collection cycles.
+		if row.Status == fleetOnline && !app.fleetIdentity(row.ID, row.FleetSnapshot) {
+			row.Status = fleetUnverified
+		}
 		if row.HostID != "" {
 			if index, exists := byDocker[row.HostID]; exists {
+				current := &hosts[index]
 				if hosts[index].Status != fleetOnline && row.Status == fleetOnline {
-					hosts[index] = row
+					row.aliases = append(current.aliases, current.ID)
+					*current = row
+				} else {
+					current.aliases = append(current.aliases, row.ID)
 				}
 				continue
 			}

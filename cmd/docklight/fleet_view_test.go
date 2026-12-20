@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"slices"
@@ -43,6 +44,23 @@ func TestFleetDashboardUsesCacheOnly(t *testing.T) {
 	a.cfg.FleetInterval = 0
 	if page("").Code != 400 {
 		t.Fatal("disabled dashboard exposed")
+	}
+}
+
+func TestFleetFilterFollowsWorkingAlias(t *testing.T) {
+	a := fleetApp(t)
+	a.fleet[1].FleetSnapshot = a.fleet[0].FleetSnapshot
+	a.verification.Infos["remote"] = a.verification.Infos["main"]
+	filter := url.Values{"node": {"remote"}}
+	v := a.fleetView(filter, time.Now())
+	if len(v.Rows) != 1 || v.Hosts != 1 || v.Total != 1 {
+		t.Fatal("filter for a secondary alias hid its Docker host")
+	}
+	a.fleet[0].Status = fleetOffline
+	filter.Set("node", "main")
+	v = a.fleetView(filter, time.Now())
+	if len(v.Rows) != 1 || v.Rows[0].ID != "remote" || v.Online != 1 {
+		t.Fatal("filter lost a reachable Docker host after alias failover")
 	}
 }
 
