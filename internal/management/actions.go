@@ -212,6 +212,10 @@ func (e *Engine) restart(ctx context.Context, selected []inspectContainer, out i
 		// original target after the previous restart, as close to dispatch as possible.
 		state := c.State.Status
 		if state == "running" {
+			if err := ctx.Err(); err != nil {
+				failures = append(failures, fmt.Errorf("restart stopped before %s: %w", c.ID, err))
+				break
+			}
 			raw, err := e.capture(ctx, "container", "inspect", "--format", "{{.Id}} {{.Name}} {{.State.Status}}", c.ID)
 			if err != nil {
 				failures = append(failures, fmt.Errorf("cannot verify restart target %s: %w", c.ID, err))
@@ -233,7 +237,8 @@ func (e *Engine) restart(ctx context.Context, selected []inspectContainer, out i
 			break
 		}
 		attempted = true
-		if err := e.Run(ctx, "", out, "container", "restart", c.ID); err != nil {
+		// Docker finishes an accepted restart even if the CLI disconnects. Keep the host locked until it returns.
+		if err := e.Run(context.WithoutCancel(ctx), "", out, "container", "restart", c.ID); err != nil {
 			failures = append(failures, fmt.Errorf("restart %s: %w", c.ID, err))
 		}
 	}
