@@ -199,3 +199,49 @@ func TestFleetAliasOutageAfterRestart(t *testing.T) {
 		t.Fatal("an offline alias counted as another host after a UI restart")
 	}
 }
+
+func TestIncidentManagementFollowsAlias(t *testing.T) {
+	f := incidentApp(t)
+	f.fleet[0].FleetSnapshot = f.host.FleetSnapshot
+	f.verification.Infos["main"] = f.verification.Infos["remote"]
+	f.tick(t, "")
+	// A management stop finished between polls and only the second route responds.
+	f.fleet[0].Status = fleetUnavailable
+	code := 137
+	f.c.State, f.c.Diagnostics.ExitCode, f.host.LastOperation = "exited", &code, "stop"
+	f.tick(t, "")
+}
+
+func TestIncidentMaintenanceThroughSecondaryAlias(t *testing.T) {
+	f := incidentApp(t)
+	f.fleet[0].FleetSnapshot = f.host.FleetSnapshot
+	f.verification.Infos["main"] = f.verification.Infos["remote"]
+	if !f.saveRun(&maintenanceRun{Status: "running", Selected: []string{"remote"}}) {
+		t.Fatal("cannot start maintenance")
+	}
+	f.c.Diagnostics.Health = "unhealthy"
+	f.tick(t, "")
+	f.tick(t, "")
+}
+
+func TestIncidentFollowsIdentityWhenRouteIsReused(t *testing.T) {
+	f := incidentApp(t)
+	original, info := f.fleet[0].FleetSnapshot, f.verification.Infos["main"]
+	f.fleet[0].FleetSnapshot = f.host.FleetSnapshot
+	f.verification.Infos["main"] = f.verification.Infos["remote"]
+	f.c.Diagnostics.Health = "unhealthy"
+	f.tick(t, "")
+	before := f.tick(t, unhealthy)
+	f.fleet[0].FleetSnapshot, f.verification.Infos["main"] = original, info
+	after := f.tick(t, unhealthy)
+	for key, i := range before.Active {
+		if got := after.Active[key]; got.ID != i.ID || got.Host != "remote" {
+			t.Fatal("active incident lost its original identity or followed the replacement")
+		}
+	}
+	f.c.Diagnostics.Health = "healthy"
+	f.tick(t, unhealthy)
+	if state := f.tick(t, ""); len(state.History) != 1 || state.History[0].Host != "remote" {
+		t.Fatal("recovery attributed to the wrong agent")
+	}
+}
