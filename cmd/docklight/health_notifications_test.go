@@ -142,3 +142,45 @@ func TestHealthRetryAfterAliasFailover(t *testing.T) {
 		t.Fatal("alias failover stranded pending events", events, err)
 	}
 }
+
+func TestHealthRetryAfterRouteReuse(t *testing.T) {
+	f := incidentApp(t)
+	f.cfg.HealthNotifications = true
+	f.cfg.Updates.MQTT.Broker = "ssl://mqtt.example:8883"
+	f.c.Diagnostics.Health = "unhealthy"
+	f.tick(t, "")
+	f.tick(t, unhealthy)
+	f.c.Diagnostics.Health = "healthy"
+	f.tick(t, unhealthy)
+	recovered := f.tick(t, "").History[0]
+	var events []healthEvent
+	publish := func(_ context.Context, batch ...imageupdates.Publication) error {
+		var event healthEvent
+		if err := json.Unmarshal(batch[0].Payload, &event); err != nil {
+			return err
+		}
+		events = append(events, event)
+		return nil
+	}
+	deliver := func() error { return f.deliverHealth(t.Context(), f.now, nil, publish) }
+
+	// Same Docker daemon, different agent. Do not send the old recovery.
+	original := f.verification.Infos["remote"]
+	replacement := original
+	replacement.State.NodeID = "replacement"
+	f.verification.Infos["remote"], f.host.NodeID = replacement, replacement.State.NodeID
+	f.tick(t, "")
+	if err := deliver(); err != nil || len(events) != 0 {
+		t.Fatal("delivered a previous agent's events for its replacement", err)
+	}
+	// The original agent is verified again under a new configured ID.
+	f.cfg.Hosts[1].ID, f.host.ID, f.host.NodeID = "backup", "backup", original.State.NodeID
+	delete(f.verification.Infos, "remote")
+	delete(f.verification.VerifiedHosts, "remote")
+	f.verification.Infos["backup"], f.verification.VerifiedHosts["backup"] = original, true
+	f.tick(t, "")
+	if err := deliver(); err != nil || len(events) != 2 || events[0].ID != recovered.ID+":open" ||
+		events[1].ID != recovered.ID+":resolved" || events[1].Host != "backup" {
+		t.Fatal("verified alias did not resume pending delivery", events, err)
+	}
+}

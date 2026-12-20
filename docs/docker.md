@@ -103,7 +103,7 @@ Fleet distinguishes current symptoms from persistent incidents. The UI opens an 
 
 Two consecutive valid recovery samples resolve an incident. An unavailable agent, a missing health result or an ownership failure cannot establish recovery. A restart loop must first age out of the ten-minute window. Replaced containers are retired without a recovery. Compose one-offs, Docklight updater helpers and containers labeled `io.docklight.monitor=false` are excluded from detection. Management activity resets container baselines. The dashboard still counts all containers.
 
-Active incidents, verified host bindings and up to 500 recoveries from the last 30 days are stored in the UI database. The latest 20 recoveries appear on Fleet. Restarting the UI clears pending streaks, not active incidents.
+Active incidents, verified host bindings and up to 500 recoveries from the last 30 days are stored in the UI database. The latest 20 recoveries appear on Fleet. Restarting the UI clears pending streaks, not active incidents. When several routes reach the same Docker daemon and agent, open incidents follow the working route and maintenance through any alias suppresses detection for that host.
 
 ### Health notifications
 
@@ -111,7 +111,7 @@ Set `HEALTH_NOTIFICATIONS_ENABLED=true` alongside `FLEET_ENABLED=true` on the co
 
 Email groups new events into a digest. MQTT publishes non-retained QoS 1 JSON to `docklight/health/events`. The `type` is `host_offline`, `container_unhealthy`, `container_restart_loop`, `container_exited`, `container_oom_killed` or `incident_resolved`. A recovery keeps the original `kind` and `incident_id`. Each event has a stable `id`, UTC `at`, host ID and name, and container ID and name when applicable.
 
-The UI records successful deliveries per channel and retries pending events on subsequent collection cycles while the incident or its recovery is retained. A crash after remote acceptance but before the acknowledgement is saved can cause a duplicate; use `id` for deduplication. Only incidents opened with notifications enabled are eligible. Delivery pauses without verified master ownership. A previously verified remote can still trigger an offline alert while unreachable.
+The UI records successful deliveries per channel and retries pending events on subsequent collection cycles while the incident or its recovery is retained. After a route change, retries use the current host ID and name only if both the Docker daemon and agent identities match. A crash after remote acceptance but before the acknowledgement is saved can cause a duplicate; use `id` for deduplication. Only incidents opened with notifications enabled are eligible. Delivery pauses without verified master ownership. A previously verified remote can still trigger an offline alert while unreachable.
 
 ### Home Assistant MQTT discovery
 
