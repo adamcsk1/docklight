@@ -129,6 +129,28 @@ func TestFleetRejectsCachedReplacementBeforeNextPoll(t *testing.T) {
 	}
 }
 
+func TestFleetOfflineRequiresAllAliasesOffline(t *testing.T) {
+	a := fleetApp(t)
+	a.fleet[1].FleetSnapshot = a.fleet[0].FleetSnapshot
+	a.verification.Infos["remote"] = a.verification.Infos["main"]
+	for _, tc := range []struct{ first, second, want string }{
+		{fleetOffline, fleetUnverified, fleetUnverified},
+		{fleetOffline, fleetUnavailable, fleetUnavailable},
+		{fleetOffline, fleetUnsupported, fleetUnsupported},
+		{fleetOffline, fleetStale, fleetStale},
+		{fleetOffline, fleetOffline, fleetOffline},
+		{fleetUnverified, fleetOnline, fleetOnline},
+	} {
+		for range 2 {
+			a.fleet[0].Status, a.fleet[1].Status = tc.first, tc.second
+			if rows := a.fleetHosts(time.Now()); len(rows) != 1 || rows[0].Status != tc.want {
+				t.Fatalf("aliases %q and %q: want one %q host, got %+v", tc.first, tc.second, tc.want, rows)
+			}
+			tc.first, tc.second = tc.second, tc.first
+		}
+	}
+}
+
 func TestFleetCancellationBoundsInFlightReads(t *testing.T) {
 	a := fleetApp(t)
 	var active atomic.Int32
