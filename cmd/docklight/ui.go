@@ -48,6 +48,8 @@ type PageData struct {
 	UICommit, AgentCommit            string
 	LegacyBuilds                     bool
 	Hosts                            []hostView
+	FleetEnabled                     bool
+	Fleet                            fleetView
 	Inventory                        management.Inventory
 	ContainerGroups                  []containerGroup
 	ResourceSections                 []resourceSection
@@ -363,7 +365,7 @@ func (app *App) dashboard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	view := r.URL.Query().Get("view")
-	if view != "" && view != "cleanup" && view != "maintenance" {
+	if view != "" && view != "cleanup" && view != "maintenance" && !(view == "fleet" && app.cfg.FleetInterval > 0) {
 		http.Error(w, "unknown view", 400)
 		return
 	}
@@ -382,7 +384,7 @@ func (app *App) dashboard(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	d := PageData{Title: "Containers", HostID: h.ID, View: view, Full: full}
+	d := PageData{Title: "Containers", HostID: h.ID, View: view, Full: full, FleetEnabled: app.cfg.FleetInterval > 0}
 	// Tabs open across an upgrade may still run a script that updates only the short hashes.
 	d.LegacyBuilds = r.Header.Get("X-Docklight-Page") == "1" && r.Header.Get("X-Docklight-Build-Details") != "1"
 	if view == "cleanup" {
@@ -394,6 +396,12 @@ func (app *App) dashboard(w http.ResponseWriter, r *http.Request) {
 		d.Hosts = append(d.Hosts, hostView{host.ID, host.Name})
 	}
 	app.populateMaintenance(r, &d)
+	if view == "fleet" {
+		d.Title = "Fleet"
+		d.Fleet = app.fleetView(r.URL.Query(), time.Now())
+		app.render(w, r, "manage.html", d)
+		return
+	}
 	if view == "maintenance" {
 		app.render(w, r, "manage.html", d)
 		return

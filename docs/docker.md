@@ -95,6 +95,8 @@ Set `FLEET_ENABLED=true` on the coordinating UI and mark one host `master: true`
 
 The UI reads up to four agents concurrently with a 15-second deadline per host, waits for the cycle to finish, then waits one interval. The authenticated endpoint inspects containers without loading resources, parsing Compose files, reading logs or contacting registries. The UI checks agent and Docker identities against background ownership verification, groups aliases of the same daemon and keeps the last successful snapshot in memory. A missed refresh does not erase it. Data older than three intervals is stale.
 
+Open **Fleet** to see a read-only overview, filter hosts and containers, and follow a container name to its management page. The overview reads the cache, including deployed container update results when image checks are enabled. Totals cover all online hosts, even with filters applied. Offline, unsupported, stale and unverified hosts do not contribute container counts. **Refresh fleet** reads the latest cache without contacting agents. Automatic refresh pauses while the tab is hidden or focus is inside the results.
+
 ## Container health
 
 On **Containers**, a stack can show `4/4 running` and `1 unhealthy` at the same time. The running count describes processes. The unhealthy count includes only running containers whose Docker health check reports `unhealthy`. Expand a group to see each container's status. **Starting** means Docker is still checking, **No health check** means the check is absent or disabled, and **Health unknown** means the result is unavailable, including on older agents.

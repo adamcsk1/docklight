@@ -27,6 +27,7 @@
   <header class="topbar">
     <a class="brand" href="{{.Base}}/?host={{.HostID}}{{if .Full}}&amp;full=1{{end}}">Docklight</a>
     <nav class="nav" aria-label="Main navigation">
+      {{if .FleetEnabled}}<a href="{{.Base}}/?host={{.HostID}}&amp;view=fleet{{if .Full}}&amp;full=1{{end}}" {{if eq .View "fleet"}}aria-current="page"{{end}}>fleet</a>{{end}}
       <a href="{{.Base}}/?host={{.HostID}}{{if .Full}}&amp;full=1{{end}}" {{if not .View}}aria-current="page"{{end}}>containers</a>
       <a href="{{.Base}}/?host={{.HostID}}&amp;view=cleanup{{if .Full}}&amp;full=1{{end}}" {{if eq .View "cleanup"}}aria-current="page"{{end}}>cleanup</a>
       {{if and .Master (not .Blocked)}}<a href="{{.Base}}/?host={{.HostID}}&amp;view=maintenance{{if .Full}}&amp;full=1{{end}}" {{if eq .View "maintenance"}}aria-current="page"{{end}}>maintenance</a>{{end}}
@@ -38,8 +39,8 @@
   </header>
   <main class="page" id="main" data-dashboard {{if .Loading}}data-loading{{end}} {{if or .Blocked .Error}}data-dashboard-error{{end}}>
     <section class="page-head">
-      <div><p class="eyebrow">docker host management</p><h1 tabindex="-1">{{.Title}}</h1><p class="metric-line">{{if eq .View "maintenance"}}Fleet maintenance{{else if or .Loading .Deferred}}Loading host inventory…{{else}}{{len .Inventory.Containers}} containers · {{len .Inventory.Resources}} resources{{end}}</p></div>
-      <form class="host-form" method="get" action="{{.Base}}/">
+      <div><p class="eyebrow">docker host management</p><h1 tabindex="-1">{{.Title}}</h1><p class="metric-line">{{if eq .View "fleet"}}Read-only snapshots · Totals include online hosts only{{else if eq .View "maintenance"}}Fleet maintenance{{else if or .Loading .Deferred}}Loading host inventory…{{else}}{{len .Inventory.Containers}} containers · {{len .Inventory.Resources}} resources{{end}}</p></div>
+      <form class="host-form" method="get" action="{{.Base}}/" {{if eq .View "fleet"}}hidden{{end}}>
         {{template "full_field" .}}
         {{if eq .View "maintenance"}}<p class="form-hint">Coordinator: <span data-coordinator>{{range .Hosts}}{{if eq $.HostID .ID}}{{.Name}}{{end}}{{end}}</span></p>
         <p><a class="button button-ghost" href="{{.Base}}/?host={{.HostID}}&amp;view=maintenance{{if .Full}}&amp;full=1{{end}}">Refresh maintenance status</a></p>{{end}}

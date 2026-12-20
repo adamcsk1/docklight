@@ -11,6 +11,7 @@ function initGroups(root, states = new Map(), signal) {
       // Browser storage can be disabled; native accordions still work.
     }
     if (states.has(group.dataset.project)) group.open = states.get(group.dataset.project);
+    if (location.hash.startsWith("#container-") && group.querySelector("strong:target")) group.open = true;
     group.addEventListener("toggle", () => {
       try {
         localStorage.setItem(key, group.open ? "open" : "closed");
@@ -638,6 +639,29 @@ function initPage(states, accepted = false) {
   initGroups(document, states, signal);
   initLogs(signal);
   const uiStatus = document.querySelector("[data-ui-status]");
+  const fleet = document.querySelector("[data-fleet-results]");
+  if (fleet) {
+    const refresh = async () => {
+      try {
+        if (document.hidden || fleet.contains(document.activeElement)) return;
+        const response = await fetch(location.href, { cache: "no-store" });
+        if (loginRedirect(response)) return;
+        const next = parsePage(await response.text()).querySelector("[data-fleet-results]");
+        if (signal.aborted || fleet.contains(document.activeElement)) return;
+        if (!response.ok || !next) throw new Error();
+        const open = new Set([...fleet.querySelectorAll("details[open]")].map(el => el.dataset.fleetHost));
+        for (const host of next.querySelectorAll("details")) host.open = open.has(host.dataset.fleetHost);
+        fleet.replaceChildren(...next.childNodes);
+        showStatus("");
+      } catch {
+        if (!signal.aborted) showStatus("Fleet refresh failed. Showing the previous snapshot.");
+      } finally {
+        later(refresh, Number(fleet.dataset.interval));
+      }
+    };
+    later(refresh, Number(fleet.dataset.interval));
+    return dispose;
+  }
   const setBuildCommit = (component, commit) => {
     if (signal.aborted) return;
     commit ||= "unknown";

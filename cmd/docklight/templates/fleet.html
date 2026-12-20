@@ -1,0 +1,48 @@
+{{define "fleet"}}
+<form class="fleet-filters panel" method="get" action="{{.Base}}/">
+  {{template "full_field" .}}
+  <input type="hidden" name="view" value="fleet"><input type="hidden" name="host" value="{{.HostID}}">
+  <label>Filter by host<select name="node"><option value="">All hosts</option>
+    {{range .Hosts}}<option value="{{.ID}}" {{if eq .ID $.Fleet.Filter}}selected{{end}}>{{.Name}}</option>{{end}}
+  </select></label>
+  <label>Status<select name="status"><option value="">All statuses</option>
+    {{range .Fleet.Statuses}}<option {{if eq . $.Fleet.Status}}selected{{end}}>{{.}}</option>{{end}}
+  </select></label>
+  <label>Container name<input type="search" name="q" value="{{.Fleet.Search}}"></label>
+  <button class="button button-primary">Refresh fleet</button>
+  <a class="button" href="{{.Base}}/?host={{.HostID}}&amp;view=fleet{{if .Full}}&amp;full=1{{end}}">Clear filters</a>
+</form>
+<div data-fleet-results data-interval="{{.Fleet.Interval}}">
+  {{with .Fleet}}
+  <dl class="fleet-metrics">
+    <div><dt>Hosts online</dt><dd>{{.Online}}/{{.Hosts}}</dd></div>
+    <div><dt>Running</dt><dd>{{.Running}}/{{.Total}}</dd></div>
+    <div><dt>Unhealthy</dt><dd>{{.Unhealthy}}</dd></div>
+    <div><dt>Container updates</dt><dd>{{if $.ImageChecksEnabled}}{{.Updates}}{{if .UnknownUpdates}} · {{.UnknownUpdates}} unknown{{end}}{{else}}Disabled{{end}}</dd></div>
+  </dl>
+  <section class="panel"><h2>Needs attention</h2>
+    {{if .Attention}}<ul>{{range .Attention}}<li>{{.}}</li>{{end}}</ul>{{else}}<p>No matching problems.</p>{{end}}
+  </section>
+  <section class="resource-section" aria-labelledby="fleet-hosts">
+    <div class="section-head"><h2 id="fleet-hosts">Docker hosts</h2></div>
+    {{range .Rows}}{{$host := .}}
+    <details class="panel fleet-host" data-fleet-host="{{.ID}}" {{if or $.Fleet.Search $.Fleet.Status}}open{{end}}>
+      <summary><strong>{{.Name}}</strong> · <span class="badge {{if eq .Status "Online"}}badge-running{{else}}badge-partial{{end}}">{{.Status}}</span>
+        {{if eq .Status "Online"}} · {{.Running}}/{{.Total}} running · {{.Unhealthy}} unhealthy{{if .Busy}} · Operation in progress{{end}}{{end}}
+        {{if not .Seen.IsZero}}<span class="muted"> · Last seen {{.Seen.UTC.Format "2006-01-02 15:04:05 UTC"}}</span>{{end}}
+      </summary>
+      <p><a href="{{$.Base}}/?host={{.ID}}{{if $.Full}}&amp;full=1{{end}}">Open Containers on {{.Name}}</a>{{if .Hostname}} · {{.Hostname}} · Agent {{shortCommit .Commit}}{{end}}</p>
+      {{range .Groups}}
+        <h3>{{if .Project}}{{.Project}}{{else}}Standalone containers{{end}}</h3>
+        <ul>{{range .Containers}}
+          <li><a target="_self" href="{{$.Base}}/?host={{$host.ID}}&amp;full=1#container-{{.ID}}">{{.Name}}</a> · {{.State}}
+            {{if eq .State "running"}} · {{if eq .Diagnostics.Health "none"}}No health check{{else if .Diagnostics.Health}}{{.Diagnostics.Health}}{{else}}Health unknown{{end}}{{end}}
+            · {{.Image}}</li>
+        {{end}}</ul>
+      {{end}}
+    </details>
+    {{else}}<p>No matching hosts or containers.</p>{{end}}
+  </section>
+  {{end}}
+</div>
+{{end}}
