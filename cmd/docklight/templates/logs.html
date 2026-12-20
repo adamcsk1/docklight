@@ -11,6 +11,7 @@
       {{template "log_options" .LogRequest}}
       <button class="button button-primary" type="submit">Refresh logs</button>
     </form>
+    {{if .LogTruncated}}<p class="form-hint">Earlier output truncated (256 KiB limit).</p>{{end}}
     {{if not .LogOutput}}<p class="form-hint">No log output.</p>{{end}}
     <pre class="container-output" role="region" tabindex="0" aria-label="Container log output"><span>{{.LogOutput}}</span></pre>
   </main>

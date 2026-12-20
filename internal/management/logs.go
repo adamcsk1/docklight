@@ -14,6 +14,9 @@ import (
 // MaxLogBytes bounds the plain-text snapshot at both ends of the agent connection.
 const MaxLogBytes = 256 << 10
 
+// LogTruncatedHeader marks a clipped snapshot without adding synthetic log lines.
+const LogTruncatedHeader = "X-Docklight-Log-Truncated"
+
 var fullContainerID = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 // LogRequest selects a bounded snapshot of one container's stdout and stderr.
@@ -97,10 +100,9 @@ func (s *Server) containerLogs(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Cannot verify the requested container.", http.StatusBadGateway)
 		return
 	}
-	data := tail.buf.Bytes()
 	if tail.truncated {
-		copy(data, "[earlier output truncated]\n")
+		w.Header().Set(LogTruncatedHeader, "1")
 	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	_, _ = w.Write(bytes.ToValidUTF8(data, []byte("?")))
+	_, _ = w.Write(bytes.ToValidUTF8(tail.buf.Bytes(), []byte("?")))
 }

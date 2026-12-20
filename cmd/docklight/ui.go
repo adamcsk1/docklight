@@ -54,6 +54,7 @@ type PageData struct {
 	Job                              *management.Job
 	LogRequest                       management.LogRequest
 	LogOutput                        string
+	LogTruncated                     bool
 	OpenOutput                       bool
 	NoScript                         bool
 	Loading                          bool

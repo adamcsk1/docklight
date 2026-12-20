@@ -131,7 +131,7 @@ On **Containers**, expand **More actions** and choose **View logs**. Protected a
 
 Choose the last 100, 500 (default) or 1,000 lines of standard output and standard error. **Timestamps** adds Docker's timestamps. Each snapshot is limited to 256 KiB; a notice marks earlier output dropped to fit. Following fetches a new snapshot three seconds after the last one finishes, so busy containers can produce more lines than the viewer shows between reads. Scroll up or select **Pause logs** to stop polling. **Jump to latest** resumes it. Closing the viewer or changing hosts stops reads. Without JavaScript, choose **Refresh logs** to apply options and read the latest snapshot.
 
-**Filter lines** matches text in the browser, ignoring case. **Copy** and **Download** use only the visible lines. Logs may contain sensitive application data. Docklight does not save these snapshots in job history, the database or the offline cache. Docker's logging and retention settings still apply.
+**Filter lines** matches text in the browser, ignoring case. **Copy** and **Download** use only the visible log lines. The truncation notice stays visible above the output even when no lines match. Logs may contain sensitive application data. Docklight does not save these snapshots in job history, the database or the offline cache. Docker's logging and retention settings still apply.
 
 While a change to the line limit or timestamps is loading, Copy and Download are disabled. If the read fails or you pause it, the viewer restores the settings of the last successful snapshot and keeps that output visible.
 

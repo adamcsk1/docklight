@@ -86,6 +86,39 @@ async function checkContainerLogs(page, base, javaScriptEnabled) {
   await page.waitForFunction(() => document.querySelector("#container-output").scrollTop > 0);
   assert.equal(await page.locator("#operation-output").textContent(), job);
 
+  // A poll can drop the last match while a keyboard user is on an export button.
+  await filter.fill("container message");
+  await page.evaluate(() => { navigator.clipboard.writeText = async () => { window.unexpectedCopy = true; }; });
+  let downloaded = false;
+  page.on("download", () => { downloaded = true; });
+  const status = panel.getByRole("status");
+  for (const name of ["Copy", "Download"]) {
+    const button = panel.getByRole("button", { name });
+    await button.focus();
+    await page.route(`${base}/logs?**`, route => route.fulfill({
+      contentType: "text/plain", headers: { "X-Docklight-Log-Truncated": "1" }, body: "other line\n",
+    }), { times: 1 });
+    await page.clock.fastForward(3500);
+    await status.filter({ hasText: "No matching lines" }).waitFor();
+    assert(await button.evaluate(el => document.activeElement === el), `${name} lost focus on refresh`);
+    assert(await button.isDisabled());
+    await page.keyboard.press("Enter");
+    assert.match(await status.textContent(), /Earlier output truncated/);
+    await filter.fill("truncated");
+    assert.equal(await output.textContent(), "", "truncation notice became a search result");
+    await filter.fill("other");
+    assert.equal(await output.textContent(), "other line");
+    assert.match(await status.textContent(), /Earlier output truncated/);
+    await filter.fill("container message");
+    await page.clock.fastForward(3500);
+    await output.filter({ hasText: "container message" }).waitFor();
+    assert(await button.isEnabled());
+    assert.doesNotMatch(await status.textContent(), /Earlier output truncated/);
+  }
+  assert(!await page.evaluate(() => window.unexpectedCopy), "disabled Copy changed the clipboard");
+  assert(!downloaded, "disabled Download exported an empty file");
+  await filter.clear();
+
   // Hold response bodies even after abort to exercise stale-result guards.
   await page.evaluate(() => {
     const native = window.fetch;

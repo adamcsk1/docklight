@@ -62,7 +62,7 @@ func TestContainerLogs(t *testing.T) {
 			return err
 		}
 		w := agentRequest(s, "GET", path+query, "", testToken)
-		if w.Code != 200 || w.Body.String() != "<b>message</b>\n" || w.Header().Get("Content-Type") != "text/plain; charset=utf-8" || w.Header().Get("Cache-Control") != "no-store" {
+		if w.Code != 200 || w.Body.String() != "<b>message</b>\n" || w.Header().Get("Content-Type") != "text/plain; charset=utf-8" || w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("X-Docklight-Log-Truncated") != "" {
 			t.Fatalf("invalid log snapshot: HTTP %d %q", w.Code, w.Body.String())
 		}
 	}
@@ -92,7 +92,8 @@ func TestContainerLogsRetainNewestBytesAndHideDockerErrors(t *testing.T) {
 	}
 	w := agentRequest(s, "GET", path, "", testToken)
 	text := w.Body.String()
-	if w.Code != 200 || len(text) != MaxLogBytes || !utf8.ValidString(text) || !strings.HasPrefix(text, "[earlier output truncated]\n") || !strings.HasSuffix(text, "newest\n") {
+	if w.Code != 200 || w.Header().Get("X-Docklight-Log-Truncated") != "1" || len(text) != MaxLogBytes || !utf8.ValidString(text) ||
+		!strings.HasPrefix(text, "xxx") || !strings.HasSuffix(text, "?newest\n") {
 		t.Fatalf("invalid truncated snapshot: HTTP %d, %d bytes", w.Code, len(text))
 	}
 	f.e.Run = func(_ context.Context, _ string, out io.Writer, _ ...string) error {

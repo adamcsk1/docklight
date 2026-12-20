@@ -35,11 +35,13 @@ func (app *App) containerLogs(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	path := "/v1/containers/" + req.ID + "/logs?" + query.Encode()
 	var data []byte
+	var truncated bool
 	err = h.requestWith(r.WithContext(ctx), http.MethodGet, path, nil, func(res *http.Response) error {
 		typ, _, err := mime.ParseMediaType(res.Header.Get("Content-Type"))
 		if res.StatusCode != http.StatusOK || err != nil || typ != "text/plain" {
 			return errors.New("unexpected agent log response")
 		}
+		truncated = res.Header.Get(management.LogTruncatedHeader) == "1"
 		var readErr error
 		data, readErr = io.ReadAll(io.LimitReader(res.Body, management.MaxLogBytes+1))
 		return readErr
@@ -49,11 +51,14 @@ func (app *App) containerLogs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Header.Get("X-Docklight-Fetch") == "1" {
+		if truncated {
+			w.Header().Set(management.LogTruncatedHeader, "1")
+		}
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		_, _ = w.Write(data)
 		return
 	}
 	app.render(w, r, "logs.html", PageData{
-		Title: "Container logs", HostID: h.ID, NoScript: true, LogRequest: req, LogOutput: string(data),
+		Title: "Container logs", HostID: h.ID, NoScript: true, LogRequest: req, LogOutput: string(data), LogTruncated: truncated,
 	})
 }

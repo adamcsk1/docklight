@@ -154,11 +154,17 @@ const incompatibleScope = button => {
 };
 const mutationsLocked = () => submittingHost || navigating || uncertainHosts.has(renderedHost) ||
   document.querySelector('[data-reconnect-required], [data-operation-loading], [data-inventory-loading], [data-reconnecting], [data-operation-url][data-status="unavailable"]');
-const updateControls = () => {
-  for (const control of disabledControls) {
-    control.disabled = false;
+const setControlDisabled = (control, disabled) => {
+  // Native disabling drops button focus. Its handler must also guard activation.
+  if (disabled && control === document.activeElement && control.matches("button")) {
+    control.setAttribute("aria-disabled", "true");
+  } else {
     control.removeAttribute("aria-disabled");
+    control.disabled = disabled;
   }
+};
+const updateControls = () => {
+  for (const control of disabledControls) setControlDisabled(control, false);
   disabledControls.clear();
   const frozen = submittingHost || uncertainHosts.has(renderedHost);
   const locked = mutationsLocked();
@@ -167,9 +173,7 @@ const updateControls = () => {
     const disable = button ? locked || incompatibleScope(control) : frozen;
     if (!disable) continue;
     disabledControls.add(control);
-    // Disabling the focused submitter sends focus to body. The submit guard also blocks repeats.
-    if (button && control === document.activeElement) control.setAttribute("aria-disabled", "true");
-    else control.disabled = true;
+    setControlDisabled(control, true);
   }
 };
 const parsePage = text => new DOMParser().parseFromString(text, "text/html");
@@ -471,7 +475,8 @@ function initLogs(signal) {
   const follow = panel.querySelector("[data-log-follow]");
   const copy = panel.querySelector("[data-log-copy]");
   const download = panel.querySelector("[data-log-download]");
-  let url, snapshot, applied, request, timer, paused, failed, loading;
+  let url, snapshot, truncated, applied, request, timer, paused, failed, loading;
+  const exportsDisabled = () => loading || !output.textContent;
   const stop = () => {
     window.clearTimeout(timer);
     request?.abort();
@@ -482,7 +487,7 @@ function initLogs(signal) {
     const text = term && snapshot ? snapshot.split("\n").filter(line => line.toLowerCase().includes(term)).join("\n") : snapshot || "";
     if (output.textContent !== text) setText(copyStatus, "");
     setText(output, text);
-    copy.disabled = download.disabled = loading || !text;
+    for (const button of [copy, download]) setControlDisabled(button, exportsDisabled());
     setText(follow, paused ? "Jump to latest" : "Pause logs");
     let message = paused ? "Paused." : "Following every 3 seconds.";
     if (loading) {
@@ -493,6 +498,7 @@ function initLogs(signal) {
     } else if (!text && snapshot !== null) {
       message += snapshot ? " No matching lines." : " No log output.";
     }
+    if (truncated) message += " Earlier output truncated (256 KiB limit).";
     setText(status, message);
     if (!paused) output.scrollTop = output.scrollHeight;
   };
@@ -514,6 +520,7 @@ function initLogs(signal) {
       const text = await response.text();
       if (signal.aborted) return;
       snapshot = text;
+      truncated = response.headers.get("X-Docklight-Log-Truncated") === "1";
       applied = target.searchParams;
       failed = false;
       if (!paused) timer = window.setTimeout(refresh, 3000);
@@ -538,6 +545,7 @@ function initLogs(signal) {
     stop();
     panel.hidden = true;
     url = snapshot = applied = null;
+    truncated = false;
     output.textContent = copyStatus.textContent = filter.value = "";
   };
   const dismiss = () => {
@@ -577,6 +585,7 @@ function initLogs(signal) {
     refresh(true);
   }, { signal });
   copy.addEventListener("click", async () => {
+    if (exportsDisabled()) return;
     const source = url;
     const text = output.textContent;
     setText(copyStatus, "");
@@ -590,6 +599,7 @@ function initLogs(signal) {
     if (source === url && text === output.textContent) setText(copyStatus, message);
   }, { signal });
   download.addEventListener("click", () => {
+    if (exportsDisabled()) return;
     const link = document.createElement("a");
     link.href = URL.createObjectURL(new Blob([output.textContent], { type: "text/plain;charset=utf-8" }));
     link.download = "docklight-" + url.searchParams.get("id").slice(0, 12) + ".log";

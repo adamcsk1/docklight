@@ -22,6 +22,7 @@ func TestContainerLogsRequireExplicitTargetAndSession(t *testing.T) {
 			t.Error("incorrect log target, options or token")
 		}
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.Header().Set("X-Docklight-Log-Truncated", "1")
 		_, _ = w.Write([]byte(text))
 	}))
 	defer agent.Close()
@@ -67,12 +68,13 @@ func TestContainerLogsRequireExplicitTargetAndSession(t *testing.T) {
 	}
 	query := target + "&timestamps=true&tail=100"
 	w := get(query, true, true)
-	if w.Code != 200 || w.Body.String() != text || w.Header().Get("Content-Type") != "text/plain; charset=utf-8" {
+	if w.Code != 200 || w.Body.String() != text || w.Header().Get("Content-Type") != "text/plain; charset=utf-8" || w.Header().Get("X-Docklight-Log-Truncated") != "1" {
 		t.Fatalf("invalid plain text response: HTTP %d", w.Code)
 	}
 	w = get(query, true, false)
 	body := w.Body.String()
 	if w.Code != 200 || strings.Contains(body, "<script") || !strings.Contains(body, "&lt;script&gt;container log&lt;/script&gt;") ||
+		!strings.Contains(body, "Earlier output truncated") ||
 		!strings.Contains(body, `action="/docklight/logs"`) || !strings.Contains(body, `href="/docklight/?host=pi&amp;full=1"`) || calls.Load() != 2 {
 		t.Fatal("manual log page failed to escape text, preserve host or isolate requests")
 	}
