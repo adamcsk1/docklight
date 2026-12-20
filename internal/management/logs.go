@@ -73,60 +73,93 @@ func (t *logTail) Write(p []byte) (int, error) {
 	return n, nil
 }
 
-func withoutLogTimestamp(line []byte) []byte {
-	stamp, text, ok := bytes.Cut(line, []byte(" "))
-	if _, err := time.Parse(time.RFC3339Nano, string(stamp)); !ok || err != nil {
-		return nil
+var ttyDiagnostic = []byte("Error grabbing logs: ")
+
+// JSON framing and escaping must not displace application text from the tail.
+type ttyLogProbe struct {
+	record     limitedBuffer
+	text       logTail
+	timestamps bool
+}
+
+func (p *ttyLogProbe) Write(data []byte) (int, error) {
+	n := 0
+	for part := range bytes.Lines(data) {
+		if _, err := p.record.Write(part); err != nil {
+			return n, err
+		}
+		n += len(part)
+		if part[len(part)-1] == '\n' && !p.flush() {
+			return n, errors.New("invalid Docker log record")
+		}
 	}
-	return text
+	return n, nil
+}
+
+func (p *ttyLogProbe) flush() bool {
+	line := p.record.data
+	p.record.data = line[:0]
+	if len(line) == 0 {
+		return true
+	}
+	if line[0] == '{' {
+		var record struct {
+			Source, Line, Error string
+			Timestamp           time.Time
+		}
+		if json.Unmarshal(line, &record) != nil || record.Error != "" || (record.Source != "stdout" && record.Source != "stderr") {
+			return false
+		}
+		// Docker prefixes each fragment, even when it continues the same line.
+		if p.timestamps {
+			p.text.Write(record.Timestamp.AppendFormat(nil, "2006-01-02T15:04:05.000000000Z07:00 "))
+		}
+		line = []byte(record.Line)
+	} else {
+		// A clipped leading line cannot confirm any later message.
+		if len(line) > MaxLogBytes && p.text.buf.Len() == 0 && !bytes.Contains(line, ttyDiagnostic) {
+			return true
+		}
+		// Legacy daemons leave driver errors unprefixed, sometimes after partial output.
+		stamp, text, ok := bytes.Cut(line, []byte(" "))
+		if _, err := time.Parse(time.RFC3339Nano, string(stamp)); !ok || err != nil || bytes.LastIndex(text, ttyDiagnostic) > 0 {
+			return false
+		}
+		if !p.timestamps {
+			// Docker repeats the same prefix at 16 KiB fragment boundaries.
+			const fragment = 16 << 10
+			prefix := line[:len(stamp)+1]
+			for len(text) > fragment && bytes.HasPrefix(text[fragment:], prefix) {
+				p.text.Write(text[:fragment])
+				text = text[fragment+len(prefix):]
+			}
+			line = text
+		}
+	}
+	p.text.Write(line)
+	return true
 }
 
 // Docker multiplexes driver errors separately except with a TTY, where the CLI
 // can exit successfully with an error in stdout. Verify only ambiguous messages.
 func (e *Engine) verifyTTYLogs(ctx context.Context, req LogRequest, data []byte) bool {
-	marker := []byte("Error grabbing logs: ")
-	if !bytes.Contains(data, marker) {
+	if !bytes.Contains(data, ttyDiagnostic) {
 		return true
 	}
 	var pending [][]byte
 	for line := range bytes.Lines(data) {
-		if !bytes.Contains(line, marker) {
-			continue
+		if bytes.Contains(line, ttyDiagnostic) {
+			pending = append(pending, line)
 		}
-		if req.Timestamps {
-			line = withoutLogTimestamp(line)
-			if line == nil {
-				return false
-			}
-		}
-		pending = append(pending, line)
 	}
 
-	// Newer daemons return JSON records. Older ones timestamp application
-	// messages but leave driver errors unprefixed, even with --timestamps.
-	var probe logTail
+	// A byte can expand to six JSON characters, plus the record metadata.
+	probe := ttyLogProbe{record: limitedBuffer{limit: 6*MaxLogBytes + 4096}, timestamps: req.Timestamps}
 	probeCtx := context.WithValue(ctx, dockerAcceptKey{}, "application/jsonl")
-	if err := e.Run(probeCtx, "", &probe, "container", "logs", "--tail", req.Tail, "--timestamps", req.ID); err != nil {
+	if err := e.Run(probeCtx, "", &probe, "container", "logs", "--tail", req.Tail, "--timestamps", req.ID); err != nil || !probe.flush() {
 		return false
 	}
-	records := probe.buf.Bytes()
-	if probe.truncated {
-		_, records, _ = bytes.Cut(records, []byte("\n"))
-	}
-	for line := range bytes.Lines(records) {
-		if line[0] == '{' {
-			var record struct{ Source, Line, Error string }
-			if json.Unmarshal(line, &record) != nil || record.Error != "" || (record.Source != "stdout" && record.Source != "stderr") {
-				return false
-			}
-			line = []byte(record.Line)
-		} else {
-			line = withoutLogTimestamp(line)
-			// A diagnostic can follow a partial message without a newline.
-			if line == nil || bytes.LastIndex(line, marker) > 0 {
-				return false
-			}
-		}
+	for line := range bytes.Lines(probe.text.buf.Bytes()) {
 		if len(pending) > 0 && bytes.Equal(pending[0], line) {
 			pending = pending[1:]
 		}

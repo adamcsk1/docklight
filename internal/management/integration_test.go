@@ -149,13 +149,19 @@ func TestDockerIntegration(t *testing.T) {
 			t.Fatalf("stopped container logs: HTTP %d %q", w.Code, w.Body.String())
 		}
 		const message = "Error grabbing logs: application text"
-		tty := docker("run", "-td", "alpine:3.23", "echo", message)
+		// A split first line and enough ordinary lines to exceed 256 KiB only in JSON.
+		tty := docker("run", "-td", "alpine:3.23", "sh", "-c", `
+			printf 'Error grabbing logs: %16980s\n' first
+			for i in $(seq 1 497); do printf '%448d\n' "$i"; done
+			echo "$1"`, "sh", message)
 		t.Cleanup(func() { _ = run(ctx, "", io.Discard, "container", "rm", "-f", tty) })
 		docker("wait", tty)
 		for _, option := range []string{"", "?timestamps=true"} {
 			w = agentRequest(server, "GET", "/v1/containers/"+tty+"/logs"+option, "", testToken)
-			if w.Code != 200 || !strings.HasSuffix(strings.TrimSpace(w.Body.String()), message) {
-				t.Fatalf("legitimate TTY message lost: HTTP %d %q", w.Code, w.Body.String())
+			text := w.Body.String()
+			if w.Code != 200 || w.Header().Get(LogTruncatedHeader) != "" || strings.Count(text, "Error grabbing logs: ") != 2 ||
+				!strings.Contains(text, "first") || !strings.HasSuffix(strings.TrimSpace(text), message) {
+				t.Fatalf("legitimate TTY message lost: HTTP %d, %d bytes", w.Code, w.Body.Len())
 			}
 		}
 		// The original container is gone, but Docker still resolves its ID as a name.

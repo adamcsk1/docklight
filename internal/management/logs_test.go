@@ -110,7 +110,16 @@ func TestContainerLogsRetainNewestBytesAndHideDockerErrors(t *testing.T) {
 func TestContainerLogsDistinguishTTYDriverErrors(t *testing.T) {
 	const stamp = "2026-03-01T10:42:11.123456789Z "
 	const message = "Error grabbing logs: private diagnostic\n"
-	const record = `{"Source":"stdout","Line":"Error grabbing logs: private diagnostic\n","Timestamp":"2026-03-01T10:42:11.123456789Z"}` + "\n"
+	const stamped = "Error grabbing logs: " + stamp + "private diagnostic\n"
+	encode := func(line string) string {
+		return fmt.Sprintf(`{"Source":"stdout","Line":%q,"Timestamp":%q}`+"\n", line, strings.TrimSpace(stamp))
+	}
+	record := encode(message)
+	first := fmt.Sprintf("%-16384s", "Error grabbing logs: application")
+	last := strings.Repeat("x", 616) + "\r\n"
+	split := encode(first) + encode(last)
+	early := fmt.Sprintf("%-478s\r\n", "Error grabbing logs: application")
+	other := fmt.Sprintf("%-478s\r\n", "ordinary line")
 	for _, tc := range []struct {
 		name, output, verification string
 		tty, timestamps, success   bool
@@ -125,11 +134,21 @@ func TestContainerLogsDistinguishTTYDriverErrors(t *testing.T) {
 		{"changed snapshot", message, stamp + "different\n", true, false, false},
 		{"unconfirmed duplicate", message + message, record, true, false, false},
 		{"malformed verification", message, `{"Line":`, true, false, false},
+		{"malformed trailing record", message, record + "invalid", true, false, false},
+		{"legacy changed text", message, stamp + stamped, true, false, false},
 		{"application", message, record, true, false, true},
+		{"JSON overhead", early + strings.Repeat(other, 499), encode(early) + strings.Repeat(encode(other), 499), true, false, true},
+		{"split application", first + last, split, true, false, true},
+		{"split timestamped application", stamp + first + stamp + last, split, true, true, true},
+		{"split legacy application", first + last, stamp + first + stamp + last, true, false, true},
+		{"split legacy timestamped application", stamp + first + stamp + last, stamp + first + stamp + last, true, true, true},
+		{"split legacy appended failure", first + message, stamp + first + message, true, false, false},
+		{"split application followed by failure", first + last, split + `{"Error":"private diagnostic"}`, true, false, false},
 		{"clipped verification", message, strings.Repeat("x", MaxLogBytes) + "\n" + record, true, false, true},
 		{"application with other lines", "first\n" + message + "last\n", record + `{"Source":"stdout","Line":"last\n"}`, true, false, true},
 		{"timestamped application", stamp + message, record, true, true, true},
 		{"legacy application", message, stamp + message, true, false, true},
+		{"legacy literal timestamp", stamped, stamp + stamped, true, false, true},
 		{"ordinary TTY", "application message\n", "", true, false, true},
 		{"multiplexed application", message, "", false, false, true},
 	} {
@@ -154,17 +173,22 @@ func TestContainerLogsDistinguishTTYDriverErrors(t *testing.T) {
 					_, err := io.WriteString(out, tc.output)
 					return err
 				}
-				if reads > 2 || tc.verification == "" || ctx.Value(dockerAcceptKey{}) != "application/jsonl" || strings.Join(args, " ") != "container logs --tail 100 --timestamps "+testID {
+				if reads > 2 || tc.verification == "" || ctx.Value(dockerAcceptKey{}) != "application/jsonl" || strings.Join(args, " ") != "container logs --tail 1000 --timestamps "+testID {
 					t.Fatalf("unexpected verification: %v", args)
 				}
-				_, err := io.WriteString(out, tc.verification)
+				// The CLI can split any record across writes.
+				mid := len(tc.verification) / 2
+				if _, err := io.WriteString(out, tc.verification[:mid]); err != nil {
+					return err
+				}
+				_, err := io.WriteString(out, tc.verification[mid:])
 				return err
 			}
-			path := fmt.Sprintf("/v1/containers/%s/logs?tail=100&timestamps=%t", testID, tc.timestamps)
+			path := fmt.Sprintf("/v1/containers/%s/logs?tail=1000&timestamps=%t", testID, tc.timestamps)
 			w := agentRequest(s, "GET", path, "", testToken)
 			if tc.success {
-				if w.Code != 200 || w.Body.String() != tc.output {
-					t.Fatalf("application output changed: HTTP %d %q", w.Code, w.Body.String())
+				if w.Code != 200 || w.Body.String() != tc.output || w.Header().Get(LogTruncatedHeader) != "" {
+					t.Fatalf("application output changed: HTTP %d, %d bytes", w.Code, w.Body.Len())
 				}
 			} else if w.Code != 502 || strings.Contains(w.Body.String(), "private") || strings.Contains(w.Body.String(), "first") {
 				t.Fatalf("driver error or partial output returned: HTTP %d %q", w.Code, w.Body.String())
