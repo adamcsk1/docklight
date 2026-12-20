@@ -160,7 +160,7 @@ func TestContainerDiagnosticsPresentation(t *testing.T) {
 		t.Fatalf("inventory: HTTP %d", w.Code)
 	}
 	body := w.Body.String()
-	for _, want := range []string{"1/2 running", "1 unhealthy", "badge-healthy", "badge-starting", "Health unknown", "Up 1d 1h · 8 restarts", "Exit 137", "OOM killed", "Finished 2026-01-02 03:30:00 UTC", "Exit 0"} {
+	for _, want := range []string{"1/2 running", "1 unhealthy", "badge-healthy", "badge-starting", "Health unknown", "Up 1d 1h · Automatic restarts: 8", "Exit 137", "OOM killed", "Finished 2026-01-02 03:30:00 UTC", "Exit 0"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("inventory missing %q", want)
 		}
