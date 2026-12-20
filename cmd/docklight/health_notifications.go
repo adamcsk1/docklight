@@ -99,6 +99,9 @@ func (app *App) deliverHealth(ctx context.Context, now time.Time, email func(con
 	rows := map[string]fleetHost{}
 	for _, row := range app.fleetHosts(now) {
 		rows[row.ID] = row
+		for _, alias := range row.aliases {
+			rows[alias] = row
+		}
 	}
 	eligible := func(e healthEvent) bool {
 		row := rows[e.Host]
@@ -108,7 +111,7 @@ func (app *App) deliverHealth(ctx context.Context, now time.Time, email func(con
 			return false
 		}
 		if row.Status == fleetOnline {
-			return id.Node == row.NodeID && id.Docker == row.HostID && app.fleetIdentity(e.Host, row.FleetSnapshot)
+			return id.Node == row.NodeID && id.Docker == row.HostID && app.fleetIdentity(row.ID, row.FleetSnapshot)
 		}
 		// An unreachable remote cannot renew verification. Use its last verified
 		// binding only for offline events, never for TLS/auth failures or a replacement.
