@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -19,13 +18,12 @@ func TestDockerIntegration(t *testing.T) {
 		t.Skip("set DOCKLIGHT_TEST_DOCKER_HOST to disposable DinD daemon")
 	}
 	ctx := context.Background()
+	// Compose's Buildx subprocess must use the same isolated daemon as the CLI.
+	t.Setenv("DOCKER_HOST", host)
+	t.Setenv("DOCKER_CONTEXT", "")
+	t.Setenv("BUILDX_BUILDER", "default")
 	run := func(ctx context.Context, dir string, out io.Writer, args ...string) error {
-		cmd := exec.CommandContext(ctx, "docker", append([]string{"--host", host}, args...)...)
-		// Compose's Buildx subprocess must use the same isolated daemon as the CLI.
-		cmd.Env = append(os.Environ(), "DOCKER_HOST="+host, "DOCKER_CONTEXT=", "BUILDX_BUILDER=default")
-		cmd.Dir = dir
-		cmd.Stdout, cmd.Stderr = out, out
-		return cmd.Run()
+		return Command(ctx, dir, out, append([]string{"--host", host}, args...)...)
 	}
 	docker := func(args ...string) string {
 		t.Helper()
@@ -147,6 +145,16 @@ func TestDockerIntegration(t *testing.T) {
 		w := agentRequest(server, "GET", "/v1/containers/"+newID+"/logs?tail=100&timestamps=true", "", testToken)
 		if w.Code != 200 || !strings.Contains(w.Body.String(), "Z log-stdout") || !strings.Contains(w.Body.String(), "Z log-stderr") {
 			t.Fatalf("stopped container logs: HTTP %d %q", w.Code, w.Body.String())
+		}
+		const message = "Error grabbing logs: application text"
+		tty := docker("run", "-td", "alpine:3.23", "echo", message)
+		t.Cleanup(func() { _ = run(ctx, "", io.Discard, "container", "rm", "-f", tty) })
+		docker("wait", tty)
+		for _, option := range []string{"", "?timestamps=true"} {
+			w = agentRequest(server, "GET", "/v1/containers/"+tty+"/logs"+option, "", testToken)
+			if w.Code != 200 || !strings.HasSuffix(strings.TrimSpace(w.Body.String()), message) {
+				t.Fatalf("legitimate TTY message lost: HTTP %d %q", w.Code, w.Body.String())
+			}
 		}
 		// The original container is gone, but Docker still resolves its ID as a name.
 		alias := docker("run", "-d", "--name", id, "alpine:3.23", "echo", "different container")

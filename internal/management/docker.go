@@ -28,9 +28,14 @@ type Engine struct {
 	Run          Runner
 }
 
+type dockerAcceptKey struct{}
+
 func Command(ctx context.Context, dir string, out io.Writer, args ...string) error {
 	cmd := exec.CommandContext(ctx, "docker", args...)
 	cmd.Dir = dir
+	if accept, ok := ctx.Value(dockerAcceptKey{}).(string); ok && os.Getenv("DOCKER_CUSTOM_HEADERS") == "" {
+		cmd.Env = append(cmd.Environ(), "DOCKER_CUSTOM_HEADERS=Accept="+accept)
+	}
 	cmd.Stdout, cmd.Stderr = out, out
 	return cmd.Run()
 }

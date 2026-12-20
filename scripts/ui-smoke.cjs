@@ -117,7 +117,21 @@ async function checkContainerLogs(page, base, javaScriptEnabled) {
   }
   assert(!await page.evaluate(() => window.unexpectedCopy), "disabled Copy changed the clipboard");
   assert(!downloaded, "disabled Download exported an empty file");
+  const lastGood = await output.textContent();
+  await page.route(`${base}/logs?**`, route => route.fulfill({
+    status: 502, body: "Error grabbing logs: private diagnostic",
+  }), { times: 1 });
+  await page.clock.fastForward(3500);
+  await status.filter({ hasText: "Logs unavailable" }).waitFor();
+  assert.match(await status.textContent(), /last successful snapshot/);
+  assert.equal(await output.textContent(), lastGood, "failed poll replaced filtered logs");
+  const failedReads = reads.length;
+  await page.clock.fastForward(3500);
+  assert.equal(reads.length, failedReads, "failed poll did not pause following");
   await filter.clear();
+  assert.doesNotMatch(await panel.textContent(), /private diagnostic/);
+  await jump.click();
+  await status.filter({ hasText: "Following every 3 seconds" }).waitFor();
 
   // Hold response bodies even after abort to exercise stale-result guards.
   await page.evaluate(() => {

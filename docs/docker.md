@@ -137,6 +137,8 @@ Choose the last 100, 500 (default) or 1,000 lines of standard output and standar
 
 While a change to the line limit or timestamps is loading, Copy and Download are disabled. If the read fails or you pause it, the viewer restores the settings of the last successful snapshot and keeps that output visible.
 
+For containers with a terminal (TTY), Docker can mix logging-driver errors into application output. Docklight verifies messages that look like these errors. If it cannot confirm they came from the application, the viewer pauses, keeps the last successful snapshot and shows an error above the filter results. Select **Jump to latest** to retry.
+
 If logs are unavailable, check the selected agent and confirm that `docker logs --tail 100 <container-id>` works on that host. Some logging drivers cannot read logs locally. A recreated container has a new ID; reconnect and open its logs from the new row.
 
 ## Removing unused resources

@@ -3,6 +3,7 @@ package management
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
@@ -49,7 +50,7 @@ func TestContainerLogs(t *testing.T) {
 	} {
 		f.e.Run = func(ctx context.Context, dir string, out io.Writer, args ...string) error {
 			if args[1] == "inspect" {
-				_, err := io.WriteString(out, testID+"\n")
+				_, err := io.WriteString(out, testID+" false\n")
 				return err
 			}
 			if dir != "" || strings.Join(args, " ") != "container logs "+options+" "+testID {
@@ -80,7 +81,7 @@ func TestContainerLogsRetainNewestBytesAndHideDockerErrors(t *testing.T) {
 	path := "/v1/containers/" + testID + "/logs"
 	f.e.Run = func(_ context.Context, _ string, out io.Writer, args ...string) error {
 		if args[1] == "inspect" {
-			_, err := io.WriteString(out, testID+"\n")
+			_, err := io.WriteString(out, testID+" false\n")
 			return err
 		}
 		for _, chunk := range []string{"oldest", strings.Repeat("x", MaxLogBytes+1), "\xffnewest\n"} {
@@ -106,6 +107,103 @@ func TestContainerLogsRetainNewestBytesAndHideDockerErrors(t *testing.T) {
 	}
 }
 
+func TestContainerLogsDistinguishTTYDriverErrors(t *testing.T) {
+	const stamp = "2026-03-01T10:42:11.123456789Z "
+	const message = "Error grabbing logs: private diagnostic\n"
+	const record = `{"Source":"stdout","Line":"Error grabbing logs: private diagnostic\n","Timestamp":"2026-03-01T10:42:11.123456789Z"}` + "\n"
+	for _, tc := range []struct {
+		name, output, verification string
+		tty, timestamps, success   bool
+	}{
+		{"structured failure", message, `{"Error":"private diagnostic"}`, true, false, false},
+		{"partial failure", "first\n" + message, record + `{"Error":"private diagnostic"}`, true, false, false},
+		{"legacy failure", message, message, true, false, false},
+		{"legacy partial failure", "first\n" + message, stamp + "first\n" + message, true, false, false},
+		{"legacy unterminated line", "partial" + message, stamp + "partial" + message, true, false, false},
+		{"legacy appended failure", "Error grabbing logs: partial" + message, stamp + "Error grabbing logs: partial" + message, true, false, false},
+		{"timestamped failure", message, message, true, true, false},
+		{"changed snapshot", message, stamp + "different\n", true, false, false},
+		{"unconfirmed duplicate", message + message, record, true, false, false},
+		{"malformed verification", message, `{"Line":`, true, false, false},
+		{"application", message, record, true, false, true},
+		{"clipped verification", message, strings.Repeat("x", MaxLogBytes) + "\n" + record, true, false, true},
+		{"application with other lines", "first\n" + message + "last\n", record + `{"Source":"stdout","Line":"last\n"}`, true, false, true},
+		{"timestamped application", stamp + message, record, true, true, true},
+		{"legacy application", message, stamp + message, true, false, true},
+		{"ordinary TTY", "application message\n", "", true, false, true},
+		{"multiplexed application", message, "", false, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			s, err := NewServer(f.e, testToken)
+			if err != nil {
+				t.Fatal(err)
+			}
+			reads := 0
+			f.e.Run = func(ctx context.Context, dir string, out io.Writer, args ...string) error {
+				if args[1] == "inspect" {
+					if args[3] == "{{.Id}}" {
+						_, err := fmt.Fprintln(out, testID)
+						return err
+					}
+					_, err := fmt.Fprintln(out, testID, tc.tty)
+					return err
+				}
+				reads++
+				if reads == 1 {
+					_, err := io.WriteString(out, tc.output)
+					return err
+				}
+				if reads > 2 || tc.verification == "" || ctx.Value(dockerAcceptKey{}) != "application/jsonl" || strings.Join(args, " ") != "container logs --tail 100 --timestamps "+testID {
+					t.Fatalf("unexpected verification: %v", args)
+				}
+				_, err := io.WriteString(out, tc.verification)
+				return err
+			}
+			path := fmt.Sprintf("/v1/containers/%s/logs?tail=100&timestamps=%t", testID, tc.timestamps)
+			w := agentRequest(s, "GET", path, "", testToken)
+			if tc.success {
+				if w.Code != 200 || w.Body.String() != tc.output {
+					t.Fatalf("application output changed: HTTP %d %q", w.Code, w.Body.String())
+				}
+			} else if w.Code != 502 || strings.Contains(w.Body.String(), "private") || strings.Contains(w.Body.String(), "first") {
+				t.Fatalf("driver error or partial output returned: HTTP %d %q", w.Code, w.Body.String())
+			}
+		})
+	}
+}
+
+func TestContainerLogsRejectReplacementDuringTTYVerification(t *testing.T) {
+	f := newFixture(t)
+	s, err := NewServer(f.e, testToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const message = "Error grabbing logs: application text\n"
+	reads := 0
+	f.e.Run = func(_ context.Context, _ string, out io.Writer, args ...string) error {
+		if args[1] == "inspect" {
+			if reads == 1 {
+				_, err := fmt.Fprintln(out, testID, true)
+				return err
+			}
+			_, err := fmt.Fprintln(out, strings.Repeat("b", 64))
+			return err
+		}
+		reads++
+		if reads == 2 {
+			_, err := io.WriteString(out, "2026-03-01T10:42:11Z "+message)
+			return err
+		}
+		_, err := io.WriteString(out, message)
+		return err
+	}
+	w := agentRequest(s, "GET", "/v1/containers/"+testID+"/logs", "", testToken)
+	if reads != 2 || w.Code != 502 || strings.Contains(w.Body.String(), message) {
+		t.Fatal("accepted log verification from a container named after the removed ID")
+	}
+}
+
 func TestContainerLogsRejectNameMatchingAnID(t *testing.T) {
 	f := newFixture(t)
 	s, err := NewServer(f.e, testToken)
@@ -114,7 +212,7 @@ func TestContainerLogsRejectNameMatchingAnID(t *testing.T) {
 	}
 	f.e.Run = func(_ context.Context, _ string, out io.Writer, args ...string) error {
 		if args[1] == "inspect" {
-			_, err := io.WriteString(out, strings.Repeat("b", 64)+"\n")
+			_, err := io.WriteString(out, strings.Repeat("b", 64)+" false\n")
 			return err
 		}
 		_, err := io.WriteString(out, "wrong container")
