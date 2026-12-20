@@ -100,34 +100,38 @@ func (app *App) checkIncidents(tracker *incidentTracker, now time.Time) error {
 		return err
 	}
 	next := incidentTracker{map[string]int{}, map[string]observation{}, map[string]string{}}
-	keep := map[string]bool{}
+	oldHosts, oldActive := state.Hosts, state.Active
+	state.Hosts = make(map[string]monitoredHost, len(oldHosts))
+	state.Active = make(map[string]incident, len(oldActive))
+	maintenance := map[string]bool{}
 	endpoints := app.fleetEndpoints(now)
 	for _, row := range endpoints {
 		h, _ := app.host(row.ID)
-		identity := state.Hosts[row.ID]
+		identity := oldHosts[row.ID]
 		if row.Status == fleetOnline {
 			identity = monitoredHost{h.monitorEndpoint(), row.HostID, row.NodeID}
 		} else if identity.Endpoint != h.monitorEndpoint() {
 			continue
 		}
 		state.Hosts[row.ID] = identity
-		keep[row.ID] = true
+		if run != nil && run.Status == "running" && selectedHost(run.Selected, row.ID) {
+			maintenance[identity.Docker] = true
+		}
 	}
 	for _, row := range distinctFleetHosts(endpoints) {
-		if !keep[row.ID] {
+		identity, ok := state.Hosts[row.ID]
+		if !ok {
 			continue
 		}
-		identity := state.Hosts[row.ID]
 		prefix := identity.Docker + "/" + identity.Node + "/"
-		for key, i := range state.Active {
+		// A route can change owners before we visit the old agent's other alias.
+		for key, i := range oldActive {
 			if strings.HasPrefix(key, prefix) {
 				i.Host, i.HostName = row.ID, row.Name
 				state.Active[key] = i
-			} else if i.Host == row.ID {
-				delete(state.Active, key)
 			}
 		}
-		if run != nil && run.Status == "running" && selectedHost(run.Selected, row.ID) {
+		if maintenance[identity.Docker] {
 			continue
 		}
 		if row.Status != fleetOnline && row.Status != fleetOffline {
@@ -157,8 +161,8 @@ func (app *App) checkIncidents(tracker *incidentTracker, now time.Time) error {
 		if row.Status != fleetOnline || row.Busy {
 			continue
 		}
-		next.operations[row.ID] = row.LastOperation
-		last, known := tracker.operations[row.ID]
+		next.operations[prefix] = row.LastOperation
+		last, known := tracker.operations[prefix]
 		changed := known && last != row.LastOperation
 		present := map[string]bool{}
 		for _, c := range row.Containers {
@@ -209,16 +213,6 @@ func (app *App) checkIncidents(tracker *incidentTracker, now time.Time) error {
 			if i.Host == row.ID && i.Container != "" && !present[i.Container] {
 				delete(state.Active, key)
 			}
-		}
-	}
-	for id := range state.Hosts {
-		if !keep[id] {
-			delete(state.Hosts, id)
-		}
-	}
-	for key, i := range state.Active {
-		if !keep[i.Host] {
-			delete(state.Active, key)
 		}
 	}
 	state.History = slices.DeleteFunc(state.History, func(i incident) bool { return now.Sub(i.Resolved) > 30*24*time.Hour })

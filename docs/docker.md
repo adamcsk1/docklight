@@ -103,7 +103,7 @@ Fleet distinguishes current symptoms from persistent incidents. The UI opens an 
 
 Two consecutive valid recovery samples resolve an incident. An unavailable agent, a missing health result or an ownership failure cannot establish recovery. A restart loop must first age out of the ten-minute window. Replaced containers are retired without a recovery. Compose one-offs, Docklight updater helpers and containers labeled `io.docklight.monitor=false` are excluded from detection. Management activity resets container baselines. The dashboard still counts all containers.
 
-Active incidents, verified host bindings and up to 500 recoveries from the last 30 days are stored in the UI database. The latest 20 recoveries appear on Fleet. Restarting the UI clears pending streaks, not active incidents.
+Active incidents, verified host bindings and up to 500 recoveries from the last 30 days are stored in the UI database. The latest 20 recoveries appear on Fleet. Restarting the UI clears pending streaks, not active incidents. When several routes reach the same Docker daemon and agent, open incidents follow the working route and maintenance through any alias suppresses detection for that host.
 
 ## Container health
 
