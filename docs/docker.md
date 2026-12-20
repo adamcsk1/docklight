@@ -83,6 +83,8 @@ Run `docker compose up -d` from the project directory. No automatic pulling/buil
 
 **Restart** uses `docker container restart` and preserves the container ID, image and configuration. Choose a running container and check the target: **Service** is the default for available Compose projects. The agent rejects any scope that includes a protected container. Service and stack restarts include only running service replicas. To restart a one-off `docker compose run` task, choose **This container**. The operation fails if no eligible container is running. Older agents do not advertise Restart, so update the agent if the button is missing.
 
+Restart is unavailable for containers created with `--rm`. If startup fails, Docker can delete the container and its anonymous volumes. If any running replica selected for restart has auto-removal enabled, the agent rejects the whole operation before restarting the first replica. One-off tasks excluded from a group restart do not block it.
+
 The agent rechecks each selected running container immediately before restarting it. It skips containers that have stopped or paused and stops the operation if it cannot verify a target's ID and name. Earlier restarts are not rolled back. Docker has no atomic running-only restart: if a process exits between the final check and Docker receiving the restart command, Docker can start it again.
 
 After ten minutes the agent stops issuing new restarts. Docker can still be finishing a restart, so the agent keeps the host locked until that command returns. If the deadline prevents a remaining replica from restarting, the job reports a failure.

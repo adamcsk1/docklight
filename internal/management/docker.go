@@ -68,8 +68,11 @@ type inspectContainer struct {
 		Healthcheck  *struct{ Test []string }
 		ExposedPorts map[string]struct{}
 	}
-	HostConfig struct{ NetworkMode string }
-	State      struct {
+	HostConfig struct {
+		NetworkMode string
+		AutoRemove  bool
+	}
+	State struct {
 		Status                string
 		Health                *struct{ Status string }
 		StartedAt, FinishedAt string
@@ -211,6 +214,7 @@ func (e *Engine) enrichContainers(ctx context.Context, containers []inspectConta
 		view.HostNetwork = c.HostConfig.NetworkMode == "host"
 		view.Ports = c.ports()
 		view.OneOff = c.oneOff()
+		view.AutoRemove = c.HostConfig.AutoRemove
 		t, err := e.composeTarget(c)
 		view.ComposeAvailable = err == nil
 		if err != nil {

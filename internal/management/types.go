@@ -12,6 +12,7 @@ type Container struct {
 	Project          string
 	Service          string
 	OneOff           bool `json:",omitempty"`
+	AutoRemove       bool `json:",omitempty"`
 	Protected        bool
 	ComposeAvailable bool
 	Buildable        bool
