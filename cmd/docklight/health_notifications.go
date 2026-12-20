@@ -96,18 +96,17 @@ func (app *App) deliverHealth(ctx context.Context, now time.Time, email func(con
 	if !errors.Is(err, sql.ErrNoRows) && (err != nil || json.Unmarshal([]byte(raw), &acks) != nil || acks == nil) {
 		return errors.New("invalid health acknowledgement state")
 	}
-	rows := map[string]fleetHost{}
+	byDocker := map[string]fleetHost{}
 	for _, row := range app.fleetHosts(now) {
-		rows[row.ID] = row
-		for _, alias := range row.aliases {
-			rows[alias] = row
+		if row.HostID != "" {
+			byDocker[row.HostID] = row
 		}
 	}
 	eligible := func(e healthEvent) bool {
-		row := rows[e.Host]
 		id := state.Hosts[e.Host]
+		row := byDocker[id.Docker]
 		h, err := app.host(e.Host)
-		if err != nil || id.Endpoint != h.monitorEndpoint() {
+		if err != nil || row.ID != e.Host || id.Endpoint != h.monitorEndpoint() {
 			return false
 		}
 		if row.Status == fleetOnline {
@@ -129,6 +128,10 @@ func (app *App) deliverHealth(ctx context.Context, now time.Time, email func(con
 	var mail, mqtt []healthEvent
 	keep := map[string]bool{}
 	enqueue := func(i incident) {
+		// History keeps the original host label. Retry through the current route
+		// only when both the daemon and the agent still match.
+		row := byDocker[i.Docker]
+		i.Host, i.HostName = row.ID, row.Name
 		id := state.Hosts[i.Host]
 		for _, e := range i.events() {
 			keep[e.ID] = true
