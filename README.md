@@ -4,7 +4,7 @@ Small, single-admin Docker manager for a home lab. One password-protected web UI
 
 ## Scope
 
-- Start, stop, restart and delete containers, individually or by Compose service/stack. Restart targets only running containers.
+- Start, stop, restart and delete containers, individually or by Compose service/stack. Restart requires running containers without Docker auto-removal (`--rm`).
 - Show containers in Compose-stack groups with running/total counts and a separate standalone group. Groups start collapsed; browser-local storage remembers each host/stack's expanded or collapsed state across reloads.
 - See unhealthy containers in stack summaries and inspect Docker health, uptime, automatic restarts, exit codes and out-of-memory kills.
 - Expand **Ports** to see published IPv4 and IPv6 bindings and exposed ports without a host binding.

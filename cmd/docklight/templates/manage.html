@@ -123,7 +123,8 @@
               <button class="button button-secondary" name="operation" value="update" type="submit" aria-label="Update {{.Name}}" aria-describedby="scope-{{.ID}}">Update</button>
             {{else}}<p class="muted">Update unavailable: Compose files not mounted.</p>{{end}}
           {{else}}
-            {{$restart := and $.Inventory.Capabilities.Restart (eq .State "running")}}
+            {{$restart := and $.Inventory.Capabilities.Restart (eq .State "running") (not .AutoRemove)}}
+            {{if .AutoRemove}}<p class="form-hint">Restart unavailable: Docker removes this container and its unused anonymous volumes on exit (--rm).</p>{{end}}
             {{if .ComposeAvailable}}
             <label class="scope-label"><span>Target</span><select name="scope" aria-label="Target for {{.Name}}" aria-describedby="scope-{{.ID}}"><option value="service">Service</option><option value="stack">Whole stack</option><option value="">This container</option></select></label>
             <p class="form-hint scope-summary" id="scope-{{.ID}}">

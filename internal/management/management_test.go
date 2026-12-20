@@ -365,6 +365,12 @@ func TestProtectedAndUnsafeActionsNeverMutate(t *testing.T) {
 		{"delete without confirmation", Action{Kind: "container", ID: testID, Operation: "delete"}, nil},
 		{"running deletion", Action{Kind: "container", ID: testID, Operation: "delete", Confirmed: true}, nil},
 		{"restart stopped", Action{Kind: "container", ID: testID, Operation: "restart"}, func(f *fixture) { f.containers[0].State.Status = "exited" }},
+		{"restart auto-remove", Action{Kind: "container", ID: testID, Operation: "restart"}, func(f *fixture) { f.containers[0].HostConfig.AutoRemove = true }},
+		{"restart auto-remove replica last", Action{Kind: "container", ID: testID, Operation: "restart", Scope: "service"}, func(f *fixture) {
+			second := f.containers[0]
+			second.ID, second.Name, second.HostConfig.AutoRemove = "second", "/web-2", true
+			f.containers = append(f.containers, second)
+		}},
 		{"restart without service label", Action{Kind: "container", ID: testID, Operation: "restart", Scope: "service"}, func(f *fixture) { delete(f.containers[0].Config.Labels, ServiceLabel) }},
 		{"restart stack via one-off task", Action{Kind: "container", ID: testID, Operation: "restart", Scope: "stack"}, func(f *fixture) { f.containers[0].Config.Labels[OneOffLabel] = "true" }},
 		{"partial ID", Action{Kind: "container", ID: testID[:12], Operation: "stop"}, nil},
@@ -432,14 +438,17 @@ func TestRestartTargetsRunningContainersOnly(t *testing.T) {
 	add("solo", "", "", "running")
 	add("task", "web", "web", "running")
 	f.containers[len(f.containers)-1].Config.Labels["com.docker.compose.oneoff"] = "True"
+	add("temporary-task", "web", "web", "running")
+	f.containers[len(f.containers)-1].Config.Labels[OneOffLabel] = "True"
+	f.containers[len(f.containers)-1].HostConfig.AutoRemove = true
 	add("no-service", "web", "", "running")
 	inv, err := f.e.Inventory(t.Context())
 	if err != nil || !inv.Capabilities.Restart {
 		t.Fatalf("restart capability missing: %v", err)
 	}
 	for _, c := range inv.Containers {
-		if c.OneOff != (c.ID == "task") {
-			t.Fatalf("wrong one-off status for %s", c.ID)
+		if c.OneOff != (c.ID == "task" || c.ID == "temporary-task") || c.AutoRemove != (c.ID == "temporary-task") {
+			t.Fatalf("wrong task or auto-remove status for %s", c.ID)
 		}
 	}
 	for _, tc := range []struct {

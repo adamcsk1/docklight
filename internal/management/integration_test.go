@@ -87,6 +87,15 @@ func TestDockerIntegration(t *testing.T) {
 	if docker("inspect", "--format", "{{.State.StartedAt}}", id) == started || docker("inspect", "--format", "{{.Image}}", id) != original {
 		t.Fatal("restart did not restart the same container with its original image")
 	}
+	t.Run("auto-remove", func(t *testing.T) {
+		task := docker("run", "-d", "--rm", "-v", "/scratch", "alpine:3.23", "sleep", "3600")
+		t.Cleanup(func() { _ = run(ctx, "", io.Discard, "container", "rm", "-f", task) })
+		started := docker("inspect", "--format", "{{.State.StartedAt}}", task)
+		err := e.Execute(ctx, Action{Kind: "container", ID: task, Operation: "restart"}, io.Discard)
+		if err == nil || !strings.Contains(err.Error(), "--rm") || docker("inspect", "--format", "{{.State.StartedAt}}", task) != started {
+			t.Fatalf("auto-remove container was not protected: %v", err)
+		}
+	})
 	if err := e.Execute(ctx, Action{Kind: "container", ID: id, Operation: "recreate", Scope: "service"}, &output); err != nil {
 		t.Fatalf("recreate: %v\n%s", err, output.String())
 	}
