@@ -156,17 +156,18 @@ func presentationApp(t *testing.T, uniqueJobs ...bool) (*App, chan management.Ac
 	return a, actions
 }
 
-func TestRestartUnavailableForAutoRemove(t *testing.T) {
+func TestRestartUnavailableForUnsafeTargets(t *testing.T) {
 	a := newTestApp(t)
 	inv := management.Inventory{Capabilities: management.Capabilities{Restart: true}, Containers: []management.Container{
 		{ID: "keep", Name: "worker", State: "running"},
 		{ID: "temporary", Name: "task", State: "running", AutoRemove: true},
+		{ID: "infinite", Name: "database", State: "running", InfiniteStopTimeout: true},
 	}}
 	w := httptest.NewRecorder()
 	a.render(w, httptest.NewRequest("GET", "/", nil), "inventory", PageData{Inventory: inv, ContainerGroups: groupContainers(inv.Containers)})
 	body := w.Body.String()
-	if !strings.Contains(body, `aria-label="Restart worker"`) || strings.Contains(body, `aria-label="Restart task"`) {
-		t.Fatal("restart must only be available for the persistent container")
+	if !strings.Contains(body, `aria-label="Restart worker"`) || strings.Count(body, `aria-label="Restart `) != 1 || !strings.Contains(body, "--stop-timeout") {
+		t.Fatal("restart must only be available for the persistent container with a finite stop timeout")
 	}
 }
 
