@@ -90,11 +90,14 @@ func (app *App) deliverHealth(ctx context.Context, now time.Time, email func(con
 	if err != nil {
 		return err
 	}
-	var raw string
-	acks := map[string]healthAck{}
-	err = app.db.QueryRow(`SELECT value FROM maintenance WHERE key='health_ack'`).Scan(&raw)
-	if !errors.Is(err, sql.ErrNoRows) && (err != nil || json.Unmarshal([]byte(raw), &acks) != nil || acks == nil) {
-		return errors.New("invalid health acknowledgement state")
+	acks := app.unsavedHealth
+	if acks == nil {
+		var raw string
+		acks = map[string]healthAck{}
+		err = app.db.QueryRow(`SELECT value FROM maintenance WHERE key='health_ack'`).Scan(&raw)
+		if !errors.Is(err, sql.ErrNoRows) && (err != nil || json.Unmarshal([]byte(raw), &acks) != nil || acks == nil) {
+			return errors.New("invalid health acknowledgement state")
+		}
 	}
 	byDocker := map[string]fleetHost{}
 	for _, row := range app.fleetHosts(now) {
@@ -159,16 +162,29 @@ func (app *App) deliverHealth(ctx context.Context, now time.Time, email func(con
 			delete(acks, id)
 		}
 	}
-	save := func() error { return app.maintenanceValue("health_ack", acks) }
-	if len(acks) < old {
+	save := func() error {
+		if err := app.maintenanceValue("health_ack", acks); err != nil {
+			app.unsavedHealth = acks
+			return err
+		}
+		app.unsavedHealth = nil
+		return nil
+	}
+	// Retry a failed checkpoint before either channel can send again.
+	if app.unsavedHealth != nil || len(acks) < old {
 		if err := save(); err != nil {
 			return err
 		}
 	}
-	byTime := func(a, b healthEvent) int { return a.At.Compare(b.At) }
-	slices.SortStableFunc(mail, byTime)
-	slices.SortStableFunc(mqtt, byTime)
-	var emailErr error
+	byTime := func(a, b healthEvent) int {
+		if a.At.Equal(b.At) {
+			return strings.Compare(a.ID, b.ID)
+		}
+		return a.At.Compare(b.At)
+	}
+	slices.SortFunc(mail, byTime)
+	slices.SortFunc(mqtt, byTime)
+	var emailErr, mqttErr error
 	if len(mail) > 0 && ctx.Err() == nil && app.coordinatorVerified() {
 		subject, body := healthReport(mail)
 		emailErr = email(ctx, subject, body)
@@ -183,8 +199,16 @@ func (app *App) deliverHealth(ctx context.Context, now time.Time, email func(con
 			}
 		}
 	}
-	for _, e := range mqtt {
+	// Resume at the first untried event if a slow publish consumed the last tick.
+	start := max(0, slices.IndexFunc(mqtt, func(e healthEvent) bool { return e.ID == app.healthNext }))
+	app.healthNext = ""
+	for offset := range mqtt {
+		e := mqtt[(start+offset)%len(mqtt)]
+		if e.Type == "incident_resolved" && !acks[e.Incident+":open"].MQTT {
+			continue
+		}
 		if ctx.Err() != nil || !app.coordinatorVerified() {
+			app.healthNext = e.ID
 			break
 		}
 		if !eligible(e) {
@@ -195,7 +219,8 @@ func (app *App) deliverHealth(ctx context.Context, now time.Time, email func(con
 			return err
 		}
 		if err := publish(ctx, imageupdates.Publication{Topic: healthTopic, Payload: payload}); err != nil {
-			return err
+			mqttErr = err
+			continue
 		}
 		ack := acks[e.ID]
 		ack.MQTT = true
@@ -204,5 +229,5 @@ func (app *App) deliverHealth(ctx context.Context, now time.Time, email func(con
 			return err
 		}
 	}
-	return emailErr
+	return errors.Join(emailErr, mqttErr, ctx.Err())
 }

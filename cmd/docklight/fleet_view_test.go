@@ -88,6 +88,12 @@ func TestBrowserFleet(t *testing.T) {
 	}
 	handler := a.routes()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("view") == "fleet" {
+			a.verificationMu.Lock()
+			a.verification.Error = r.Header.Get("X-Test-Conflict")
+			a.verification.Conflict = a.verification.Error != ""
+			a.verificationMu.Unlock()
+		}
 		a.fleetMu.Lock()
 		a.fleet = slices.Clone(a.fleet)
 		for i := range a.fleet {

@@ -113,6 +113,99 @@ func TestHealthDeliveryPersistsIndependentAcknowledgements(t *testing.T) {
 	}
 }
 
+func TestHealthMQTTFailureDoesNotBlockOtherIncidents(t *testing.T) {
+	for _, failure := range []string{"rejected", "budget exhausted"} {
+		t.Run(failure, func(t *testing.T) {
+			f := incidentApp(t)
+			f.cfg.HealthNotifications = true
+			f.cfg.Updates.MQTT.Broker = "ssl://mqtt.example:8883"
+			f.c.Diagnostics.Health = "unhealthy"
+			f.tick(t, "")
+			f.tick(t, unhealthy)
+			f.c.Diagnostics.Health = "healthy"
+			f.tick(t, unhealthy)
+			first := f.tick(t, "").History[0]
+			f.c.Diagnostics.Health = "unhealthy"
+			f.tick(t, "")
+			f.tick(t, unhealthy)
+
+			reject := true
+			var delivered []healthEvent
+			deliver := func() error {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				return f.deliverHealth(ctx, f.now, nil, func(_ context.Context, batch ...imageupdates.Publication) error {
+					var e healthEvent
+					if err := json.Unmarshal(batch[0].Payload, &e); err != nil {
+						t.Fatal(err)
+					}
+					if reject && e.ID == first.ID+":open" {
+						if failure == "budget exhausted" {
+							cancel()
+						}
+						return errors.New("no PUBACK")
+					}
+					delivered = append(delivered, e)
+					return nil
+				})
+			}
+			if deliver() == nil || deliver() == nil {
+				t.Fatal("publish failure hidden")
+			}
+			if len(delivered) != 1 || delivered[0].Incident == first.ID {
+				t.Fatal("unrelated alert starved or recovery overtook its opening", delivered)
+			}
+			reject = false
+			if err := deliver(); err != nil || len(delivered) != 3 || delivered[1].ID != first.ID+":open" || delivered[2].ID != first.ID+":resolved" {
+				t.Fatal("missing or out-of-order retry", delivered, err)
+			}
+		})
+	}
+}
+
+func TestHealthDeliverySurvivesAcknowledgementWriteFailure(t *testing.T) {
+	f := incidentApp(t)
+	f.cfg.HealthNotifications = true
+	f.cfg.Updates.SMTP.Host, f.cfg.Updates.MQTT.Broker = "smtp.example", "ssl://mqtt.example:8883"
+	f.c.Diagnostics.Health = "unhealthy"
+	f.tick(t, "")
+	f.tick(t, unhealthy)
+	block := func() {
+		t.Helper()
+		if _, err := f.db.Exec(`CREATE TRIGGER IF NOT EXISTS block_ack BEFORE INSERT ON maintenance
+			WHEN NEW.key = 'health_ack' BEGIN SELECT RAISE(FAIL, 'disk unavailable'); END`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mails, messages := 0, 0
+	deliver := func() error {
+		return f.deliverHealth(t.Context(), f.now, func(context.Context, string, string) error {
+			mails++
+			block()
+			return nil
+		}, func(context.Context, ...imageupdates.Publication) error {
+			messages++
+			block()
+			return nil
+		})
+	}
+	for _, wantMessages := range []int{0, 1} {
+		if deliver() == nil || deliver() == nil || mails != 1 || messages != wantMessages {
+			t.Fatalf("delivery continued before saving acknowledgement: %d emails, %d messages", mails, messages)
+		}
+		if _, err := f.db.Exec(`DROP TRIGGER block_ack`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := deliver(); err != nil {
+		t.Fatal(err)
+	}
+	f.App = &App{db: f.db, cfg: f.cfg, fleet: f.fleet, verification: f.verification, verifiedAt: f.verifiedAt}
+	if err := deliver(); err != nil || mails != 1 || messages != 1 {
+		t.Fatal("acknowledgements did not survive restart", mails, messages, err)
+	}
+}
+
 func TestHealthRetryAfterAliasFailover(t *testing.T) {
 	f := incidentApp(t)
 	f.cfg.HealthNotifications = true
