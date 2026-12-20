@@ -156,6 +156,8 @@ func TestDockerIntegration(t *testing.T) {
 			echo "$1"`, "sh", message)
 		t.Cleanup(func() { _ = run(ctx, "", io.Discard, "container", "rm", "-f", tty) })
 		docker("wait", tty)
+		// Inherited format preferences must not turn the display read into JSON.
+		t.Setenv("DOCKER_CUSTOM_HEADERS", "Accept=application/jsonl")
 		for _, option := range []string{"", "?timestamps=true"} {
 			w = agentRequest(server, "GET", "/v1/containers/"+tty+"/logs"+option, "", testToken)
 			text := w.Body.String()

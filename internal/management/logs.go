@@ -73,11 +73,14 @@ func (t *logTail) Write(p []byte) (int, error) {
 	return n, nil
 }
 
+const dockerLogTimestamp = "2006-01-02T15:04:05.000000000Z07:00 "
+
 var ttyDiagnostic = []byte("Error grabbing logs: ")
 
 // JSON framing and escaping must not displace application text from the tail.
 type ttyLogProbe struct {
-	record     limitedBuffer
+	record     []byte
+	limit      int
 	text       logTail
 	timestamps bool
 }
@@ -85,9 +88,17 @@ type ttyLogProbe struct {
 func (p *ttyLogProbe) Write(data []byte) (int, error) {
 	n := 0
 	for part := range bytes.Lines(data) {
-		if _, err := p.record.Write(part); err != nil {
-			return n, err
+		if len(p.record) == 0 {
+			// Legacy output can include a timestamp per fragment, up to 1,000 records.
+			p.limit = MaxLogBytes + 1000*len(dockerLogTimestamp)
+			if part[0] == '{' {
+				// A byte can expand to six JSON characters, plus the record metadata.
+				p.limit = 6*MaxLogBytes + 4096
+			}
 		}
+		// Keep one extra byte to detect overflow, draining the rest up to the newline.
+		keep := min(len(part), p.limit+1-len(p.record))
+		p.record = append(p.record, part[:keep]...)
 		n += len(part)
 		if part[len(part)-1] == '\n' && !p.flush() {
 			return n, errors.New("invalid Docker log record")
@@ -97,8 +108,8 @@ func (p *ttyLogProbe) Write(data []byte) (int, error) {
 }
 
 func (p *ttyLogProbe) flush() bool {
-	line := p.record.data
-	p.record.data = line[:0]
+	line := p.record
+	p.record = line[:0]
 	if len(line) == 0 {
 		return true
 	}
@@ -107,12 +118,12 @@ func (p *ttyLogProbe) flush() bool {
 			Source, Line, Error string
 			Timestamp           time.Time
 		}
-		if json.Unmarshal(line, &record) != nil || record.Error != "" || (record.Source != "stdout" && record.Source != "stderr") {
+		if len(line) > p.limit || json.Unmarshal(line, &record) != nil || record.Error != "" || (record.Source != "stdout" && record.Source != "stderr") {
 			return false
 		}
 		// Docker prefixes each fragment, even when it continues the same line.
 		if p.timestamps {
-			p.text.Write(record.Timestamp.AppendFormat(nil, "2006-01-02T15:04:05.000000000Z07:00 "))
+			p.text.Write(record.Timestamp.AppendFormat(nil, dockerLogTimestamp))
 		}
 		line = []byte(record.Line)
 	} else {
@@ -122,7 +133,15 @@ func (p *ttyLogProbe) flush() bool {
 		}
 		// Legacy daemons leave driver errors unprefixed, sometimes after partial output.
 		stamp, text, ok := bytes.Cut(line, []byte(" "))
-		if _, err := time.Parse(time.RFC3339Nano, string(stamp)); !ok || err != nil || bytes.LastIndex(text, ttyDiagnostic) > 0 {
+		if _, err := time.Parse(time.RFC3339Nano, string(stamp)); !ok || err != nil {
+			return false
+		}
+		if len(line) > p.limit {
+			// Neither this clipped line nor earlier output can confirm a pending message.
+			p.text.buf.Reset()
+			return true
+		}
+		if bytes.LastIndex(text, ttyDiagnostic) > 0 {
 			return false
 		}
 		if !p.timestamps {
@@ -153,8 +172,7 @@ func (e *Engine) verifyTTYLogs(ctx context.Context, req LogRequest, data []byte)
 		}
 	}
 
-	// A byte can expand to six JSON characters, plus the record metadata.
-	probe := ttyLogProbe{record: limitedBuffer{limit: 6*MaxLogBytes + 4096}, timestamps: req.Timestamps}
+	probe := ttyLogProbe{timestamps: req.Timestamps}
 	probeCtx := context.WithValue(ctx, dockerAcceptKey{}, "application/jsonl")
 	if err := e.Run(probeCtx, "", &probe, "container", "logs", "--tail", req.Tail, "--timestamps", req.ID); err != nil || !probe.flush() {
 		return false
@@ -190,7 +208,9 @@ func (s *Server) containerLogs(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	const unavailable = "Logs unavailable. Check the container and its Docker logging driver."
 	var tail logTail
-	if err := s.Engine.Run(ctx, "", &tail, append(args, req.ID)...); err != nil {
+	// A JSON stream would carry driver errors without the plaintext diagnostic prefix.
+	rawCtx := context.WithValue(ctx, dockerAcceptKey{}, "*/*")
+	if err := s.Engine.Run(rawCtx, "", &tail, append(args, req.ID)...); err != nil {
 		http.Error(w, unavailable, http.StatusBadGateway)
 		return
 	}

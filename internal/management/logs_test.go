@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -53,7 +55,7 @@ func TestContainerLogs(t *testing.T) {
 				_, err := io.WriteString(out, testID+" false\n")
 				return err
 			}
-			if dir != "" || strings.Join(args, " ") != "container logs "+options+" "+testID {
+			if dir != "" || ctx.Value(dockerAcceptKey{}) != "*/*" || strings.Join(args, " ") != "container logs "+options+" "+testID {
 				t.Fatalf("unexpected Docker command: %v", args)
 			}
 			if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > 10*time.Second {
@@ -69,6 +71,31 @@ func TestContainerLogs(t *testing.T) {
 	}
 	if len(s.jobs) != 0 || !s.busy {
 		t.Fatal("reading logs changed operation state")
+	}
+}
+
+func TestContainerLogsOverrideOnlyDockerAccept(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("DOCKER_CONFIG", dir)
+	const config = `{"HttpHeaders":{"accept":"application/jsonl","X-Trace":"from,file"}}`
+	if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ env, want string }{
+		{"", `"X-Trace=from,file"`},
+		{`Accept=application/jsonl,"X-Trace=from,env", aCcEpT =application/json-seq`, `"X-Trace=from,env"`},
+	} {
+		t.Setenv("DOCKER_CUSTOM_HEADERS", tc.env)
+		for _, accept := range []string{"*/*", "application/jsonl"} {
+			got, err := dockerLogHeaders(accept)
+			if err != nil || got != tc.want+",Accept="+accept || os.Getenv("DOCKER_CUSTOM_HEADERS") != tc.env {
+				t.Fatal("Docker log format changed unrelated headers or the parent environment")
+			}
+		}
+	}
+	t.Setenv("DOCKER_CUSTOM_HEADERS", `"unterminated`)
+	if _, err := dockerLogHeaders("*/*"); err == nil {
+		t.Fatal("ignored malformed Docker headers")
 	}
 }
 
@@ -120,6 +147,11 @@ func TestContainerLogsDistinguishTTYDriverErrors(t *testing.T) {
 	split := encode(first) + encode(last)
 	early := fmt.Sprintf("%-478s\r\n", "Error grabbing logs: application")
 	other := fmt.Sprintf("%-478s\r\n", "ordinary line")
+	fragment := strings.Repeat("x", 16<<10)
+	long := strings.Repeat(fragment, 97) + "\r\n"
+	longStamped := strings.Repeat(stamp+fragment, 97) + stamp + "\r\n"
+	marked := fmt.Sprintf("%-16384s", "Error grabbing logs: outside the retained tail")
+	earlier := strings.Repeat(stamp+fragment, 80) + stamp + marked + strings.Repeat(stamp+fragment, 16) + stamp + "\r\n"
 	for _, tc := range []struct {
 		name, output, verification string
 		tty, timestamps, success   bool
@@ -143,6 +175,13 @@ func TestContainerLogsDistinguishTTYDriverErrors(t *testing.T) {
 		{"split legacy application", first + last, stamp + first + stamp + last, true, false, true},
 		{"split legacy timestamped application", stamp + first + stamp + last, stamp + first + stamp + last, true, true, true},
 		{"split legacy appended failure", first + message, stamp + first + message, true, false, false},
+		{"oversized legacy line", long + message, longStamped + stamp + message, true, false, true},
+		{"oversized legacy timestamped line", longStamped + stamp + message, longStamped + stamp + message, true, true, true},
+		{"oversized legacy clipped marker", earlier + stamp + message, earlier + stamp + message, true, true, true},
+		{"oversized legacy line then failure", long + message, longStamped + message, true, false, false},
+		{"oversized legacy appended failure", strings.TrimSuffix(long, "\r\n") + message, strings.TrimSuffix(longStamped, stamp+"\r\n") + message, true, false, false},
+		{"oversized legacy line displaces match", message, stamp + message + longStamped, true, false, false},
+		{"oversized malformed JSON", message, "{" + long + record, true, false, false},
 		{"split application followed by failure", first + last, split + `{"Error":"private diagnostic"}`, true, false, false},
 		{"clipped verification", message, strings.Repeat("x", MaxLogBytes) + "\n" + record, true, false, true},
 		{"application with other lines", "first\n" + message + "last\n", record + `{"Source":"stdout","Line":"last\n"}`, true, false, true},
@@ -187,7 +226,11 @@ func TestContainerLogsDistinguishTTYDriverErrors(t *testing.T) {
 			path := fmt.Sprintf("/v1/containers/%s/logs?tail=1000&timestamps=%t", testID, tc.timestamps)
 			w := agentRequest(s, "GET", path, "", testToken)
 			if tc.success {
-				if w.Code != 200 || w.Body.String() != tc.output || w.Header().Get(LogTruncatedHeader) != "" {
+				want, truncated := tc.output, ""
+				if len(want) > MaxLogBytes {
+					want, truncated = want[len(want)-MaxLogBytes:], "1"
+				}
+				if w.Code != 200 || w.Body.String() != want || w.Header().Get(LogTruncatedHeader) != truncated {
 					t.Fatalf("application output changed: HTTP %d, %d bytes", w.Code, w.Body.Len())
 				}
 			} else if w.Code != 502 || strings.Contains(w.Body.String(), "private") || strings.Contains(w.Body.String(), "first") {

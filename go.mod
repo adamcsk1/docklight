@@ -3,6 +3,7 @@ module docklight
 go 1.27.5
 
 require (
+	github.com/docker/cli v29.10.2+incompatible
 	github.com/eclipse/paho.mqtt.golang v1.5.2
 	github.com/google/go-containerregistry v0.22.1
 	github.com/google/uuid v1.6.0
@@ -12,7 +13,6 @@ require (
 )
 
 require (
-	github.com/docker/cli v29.10.2+incompatible // indirect
 	github.com/docker/docker-credential-helpers v0.9.14 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
 	github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4 // indirect
