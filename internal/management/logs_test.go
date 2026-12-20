@@ -148,10 +148,18 @@ func TestContainerLogsDistinguishTTYDriverErrors(t *testing.T) {
 	early := fmt.Sprintf("%-478s\r\n", "Error grabbing logs: application")
 	other := fmt.Sprintf("%-478s\r\n", "ordinary line")
 	fragment := strings.Repeat("x", 16<<10)
+	crossing := fragment[:len(fragment)-10] + message
 	long := strings.Repeat(fragment, 97) + "\r\n"
 	longStamped := strings.Repeat(stamp+fragment, 97) + stamp + "\r\n"
 	marked := fmt.Sprintf("%-16384s", "Error grabbing logs: outside the retained tail")
-	earlier := strings.Repeat(stamp+fragment, 80) + stamp + marked + strings.Repeat(stamp+fragment, 16) + stamp + "\r\n"
+	clipped := stamp + fragment + stamp + marked + strings.Repeat(stamp+fragment, 16) + stamp + "\r\n"
+	earlier := strings.Repeat(stamp+fragment, 79) + clipped
+	old := "warning: " + message
+	// Put the first byte of the embedded marker exactly at the start of the plain-text tail.
+	filler := MaxLogBytes - 2*len(message) - 1
+	padding := strings.Repeat("x", filler%len(other)) + "\n"
+	end := padding + strings.Repeat(other, filler/len(other)) + message
+	endStamped := padding + strings.Repeat(stamp+other, filler/len(other)) + stamp + message
 	for _, tc := range []struct {
 		name, output, verification string
 		tty, timestamps, success   bool
@@ -175,6 +183,11 @@ func TestContainerLogsDistinguishTTYDriverErrors(t *testing.T) {
 		{"split legacy application", first + last, stamp + first + stamp + last, true, false, true},
 		{"split legacy timestamped application", stamp + first + stamp + last, stamp + first + stamp + last, true, true, true},
 		{"split legacy appended failure", first + message, stamp + first + message, true, false, false},
+		{"legacy marker split by timestamp", crossing, stamp + crossing[:len(fragment)] + stamp + crossing[len(fragment):], true, false, true},
+		{"legacy clipped marker", fragment + marked + strings.Repeat(fragment, 16) + "\r\n" + message, clipped + stamp + message, true, false, true},
+		{"legacy clipped timestamped marker", clipped + stamp + message, clipped + stamp + message, true, true, true},
+		{"legacy marker displaced by later lines", old + "x" + end, stamp + old + stamp + "x" + endStamped, true, false, true},
+		{"legacy marker still retained", message, stamp + old + stamp + endStamped, true, false, false},
 		{"oversized legacy line", long + message, longStamped + stamp + message, true, false, true},
 		{"oversized legacy timestamped line", longStamped + stamp + message, longStamped + stamp + message, true, true, true},
 		{"oversized legacy clipped marker", earlier + stamp + message, earlier + stamp + message, true, true, true},
@@ -235,6 +248,62 @@ func TestContainerLogsDistinguishTTYDriverErrors(t *testing.T) {
 				}
 			} else if w.Code != 502 || strings.Contains(w.Body.String(), "private") || strings.Contains(w.Body.String(), "first") {
 				t.Fatalf("driver error or partial output returned: HTTP %d %q", w.Code, w.Body.String())
+			}
+		})
+	}
+}
+
+func TestContainerLogsVerifySplitUTF8(t *testing.T) {
+	const stamp = "2026-03-01T10:42:11.123456789Z "
+	first := fmt.Sprintf("%-16383s", "Error grabbing logs: application")
+	// The local driver keeps both bytes of é, but Docker encodes each fragment as JSON separately.
+	const record = `{"Source":"stdout","Line":%q,"Timestamp":"2026-03-01T10:42:11.123456789Z"}` + "\n"
+	lossy := fmt.Sprintf(record, first+"\ufffd") + fmt.Sprintf(record, "\ufffd\r\n")
+	plain := stamp + first + "\xc3" + stamp + "\xa9\r\n"
+	for _, tc := range []struct {
+		name, structured, fallback string
+		timestamps, success        bool
+	}{
+		{"exact", lossy, plain, false, true},
+		{"timestamped", lossy, plain, true, true},
+		{"changed", lossy, strings.Replace(plain, "\xa9", "\xa8", 1), false, false},
+		{"JSON instead of plaintext", lossy, fmt.Sprintf(record, first+"é\r\n"), false, false},
+		{"driver error", lossy, plain + "Error grabbing logs: private\n", false, false},
+		{"structured error", lossy + `{"Error":"private"}`, "", false, false},
+		{"incomplete JSON", lossy + `{"Line":`, "", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var e Engine
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			reads := 0
+			e.Run = func(probe context.Context, _ string, out io.Writer, args ...string) error {
+				if args[1] == "inspect" {
+					_, err := fmt.Fprintln(out, testID)
+					return err
+				}
+				reads++
+				wantDeadline, _ := ctx.Deadline()
+				if got, ok := probe.Deadline(); !ok || !got.Equal(wantDeadline) || strings.Join(args, " ") != "container logs --tail 500 --timestamps "+testID {
+					t.Fatal("verification changed the deadline, options or target")
+				}
+				accept, data := "application/jsonl", tc.structured
+				if reads == 2 {
+					accept, data = "*/*", tc.fallback
+				}
+				if reads > 2 || data == "" || probe.Value(dockerAcceptKey{}) != accept {
+					t.Fatal("unexpected verification read")
+				}
+				_, err := io.WriteString(out, data)
+				return err
+			}
+			data := first + "é\r\n"
+			if tc.timestamps {
+				data = plain
+			}
+			req := LogRequest{ID: testID, Tail: "500", Timestamps: tc.timestamps}
+			if e.verifyTTYLogs(ctx, req, []byte(data)) != tc.success || (reads == 2) != (tc.fallback != "") {
+				t.Fatalf("incorrect split UTF-8 verification after %d reads", reads)
 			}
 		})
 	}

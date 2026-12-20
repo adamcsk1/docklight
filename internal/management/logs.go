@@ -79,10 +79,13 @@ var ttyDiagnostic = []byte("Error grabbing logs: ")
 
 // JSON framing and escaping must not displace application text from the tail.
 type ttyLogProbe struct {
-	record     []byte
-	limit      int
-	text       logTail
-	timestamps bool
+	record               []byte
+	limit                int
+	text                 logTail
+	timestamps           bool
+	plaintextOnly        bool
+	maybeSplitUTF8       bool
+	bytesSinceDiagnostic int
 }
 
 func (p *ttyLogProbe) Write(data []byte) (int, error) {
@@ -114,6 +117,9 @@ func (p *ttyLogProbe) flush() bool {
 		return true
 	}
 	if line[0] == '{' {
+		if p.plaintextOnly {
+			return false
+		}
 		var record struct {
 			Source, Line, Error string
 			Timestamp           time.Time
@@ -125,6 +131,8 @@ func (p *ttyLogProbe) flush() bool {
 		if p.timestamps {
 			p.text.Write(record.Timestamp.AppendFormat(nil, dockerLogTimestamp))
 		}
+		// JSON encoding replaces a partial UTF-8 character at a fragment boundary.
+		p.maybeSplitUTF8 = p.maybeSplitUTF8 || strings.HasSuffix(record.Line, "\ufffd")
 		line = []byte(record.Line)
 	} else {
 		// A clipped leading line cannot confirm any later message.
@@ -139,16 +147,26 @@ func (p *ttyLogProbe) flush() bool {
 		if len(line) > p.limit {
 			// Neither this clipped line nor earlier output can confirm a pending message.
 			p.text.buf.Reset()
+			p.bytesSinceDiagnostic = 0
 			return true
 		}
-		if bytes.LastIndex(text, ttyDiagnostic) > 0 {
-			return false
+		// A driver diagnostic cannot span two timestamped application fragments.
+		if at := bytes.LastIndex(text, ttyDiagnostic); at > 0 {
+			p.bytesSinceDiagnostic = len(text) - at
+		} else if p.bytesSinceDiagnostic > 0 {
+			p.bytesSinceDiagnostic += len(line)
 		}
 		if !p.timestamps {
-			// Docker repeats the same prefix at 16 KiB fragment boundaries.
 			const fragment = 16 << 10
 			prefix := line[:len(stamp)+1]
-			for len(text) > fragment && bytes.HasPrefix(text[fragment:], prefix) {
+			for {
+				// Only timestamps after the marker count toward its distance from the end.
+				if p.bytesSinceDiagnostic > len(text) {
+					p.bytesSinceDiagnostic -= len(prefix)
+				}
+				if len(text) <= fragment || !bytes.HasPrefix(text[fragment:], prefix) {
+					break
+				}
 				p.text.Write(text[:fragment])
 				text = text[fragment+len(prefix):]
 			}
@@ -157,6 +175,15 @@ func (p *ttyLogProbe) flush() bool {
 	}
 	p.text.Write(line)
 	return true
+}
+
+func (p *ttyLogProbe) matches(pending [][]byte) bool {
+	for line := range bytes.Lines(p.text.buf.Bytes()) {
+		if len(pending) > 0 && bytes.Equal(pending[0], line) {
+			pending = pending[1:]
+		}
+	}
+	return len(pending) == 0
 }
 
 // Docker multiplexes driver errors separately except with a TTY, where the CLI
@@ -172,21 +199,25 @@ func (e *Engine) verifyTTYLogs(ctx context.Context, req LogRequest, data []byte)
 		}
 	}
 
-	probe := ttyLogProbe{timestamps: req.Timestamps}
-	probeCtx := context.WithValue(ctx, dockerAcceptKey{}, "application/jsonl")
-	if err := e.Run(probeCtx, "", &probe, "container", "logs", "--tail", req.Tail, "--timestamps", req.ID); err != nil || !probe.flush() {
-		return false
-	}
-	for line := range bytes.Lines(probe.text.buf.Bytes()) {
-		if len(pending) > 0 && bytes.Equal(pending[0], line) {
-			pending = pending[1:]
+	for _, accept := range []string{"application/jsonl", "*/*"} {
+		probe := ttyLogProbe{timestamps: req.Timestamps, plaintextOnly: accept == "*/*"}
+		probeCtx := context.WithValue(ctx, dockerAcceptKey{}, accept)
+		if err := e.Run(probeCtx, "", &probe, "container", "logs", "--tail", req.Tail, "--timestamps", req.ID); err != nil || !probe.flush() {
+			return false
+		}
+		if probe.bytesSinceDiagnostic > 0 && probe.bytesSinceDiagnostic <= MaxLogBytes {
+			return false
+		}
+		if probe.matches(pending) {
+			id, err := e.capture(ctx, "container", "inspect", "--format", "{{.Id}}", req.ID)
+			return err == nil && strings.TrimSpace(id) == req.ID
+		}
+		// Only a potentially lossy JSON read warrants an exact timestamped plaintext retry.
+		if !probe.maybeSplitUTF8 {
+			return false
 		}
 	}
-	if len(pending) != 0 {
-		return false
-	}
-	id, err := e.capture(ctx, "container", "inspect", "--format", "{{.Id}}", req.ID)
-	return err == nil && strings.TrimSpace(id) == req.ID
+	return false
 }
 
 func (s *Server) containerLogs(w http.ResponseWriter, r *http.Request) {
