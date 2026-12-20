@@ -238,7 +238,7 @@ const path = require("node:path");
       assert(await row("web-running").locator(".badge-unhealthy").isVisible());
       assert(await row("web-stopped").getByText("OOM killed", { exact: true }).isVisible());
       assert(await row("docklight-ui-2").getByText("Health unknown", { exact: true }).isVisible());
-      assert.doesNotMatch(await row("docklight-ui-2").textContent(), /\d+ restarts?/);
+      assert.doesNotMatch(await row("docklight-ui-2").textContent(), /Automatic restarts/);
       assert.equal(await row("web-running").getByLabel("Target").isVisible(), true, "primary action target hidden behind secondary actions");
       for (const summary of await page.locator(".secondary-actions > summary").all()) await summary.click();
       assert.equal(await page.locator("#containers .resource-id:visible").count(), 6, "container identifiers hidden");
