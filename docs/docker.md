@@ -129,7 +129,9 @@ Discovery defaults to off and works independently of email, health event deliver
 
 The fleet device reports online and offline hosts, running and unhealthy containers, available container updates, active incidents and a problem indicator. Host devices report connectivity, running, stopped and unhealthy containers, updates and incidents. Stopped includes `exited`, `created` and `dead`, excluding paused and restarting containers. Offline container counts and disabled or incomplete image checks are unknown. Fleet totals cover online hosts.
 
-Device configuration is retained on `<prefix>/device/docklight_<installation>[_<host>]/config`. State on `docklight/<device>/state` is not retained and expires after three collection intervals. Each cycle reconnects and republishes discovery and state with QoS 1. Removing a host clears its retained configuration on the next verified cycle. Keep the UI database to preserve device identities and cleanup tracking. Disabling discovery stops publishing; remove any remaining retained configuration on the broker if decommissioning an installation.
+Device configuration is retained on `<prefix>/device/docklight_<installation>[_<host>]/config`. State on `docklight/<device>/state` is not retained and expires after three collection intervals. Each cycle reconnects and republishes discovery and state with QoS 1. At startup and when device topics change, Docklight repeats the state two seconds later to give Home Assistant time to subscribe.
+
+Removing a host clears its retained configuration on the next verified cycle. Keep the UI database to preserve device identities and cleanup tracking. Disabling discovery stops publishing; remove any remaining retained configuration on the broker if decommissioning an installation.
 
 ## Container health
 

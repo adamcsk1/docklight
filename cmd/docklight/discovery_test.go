@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"docklight/internal/imageupdates"
@@ -54,7 +55,9 @@ func TestDiscoveryDeviceAndState(t *testing.T) {
 	f.tick(t, hostOffline)
 	var batch []imageupdates.Publication
 	publish := func(_ context.Context, messages ...imageupdates.Publication) error {
-		batch = messages
+		if messages[0].Retain {
+			batch = messages
+		}
 		return nil
 	}
 	if err := f.publishDiscovery(t.Context(), f.now, publish); err != nil || len(batch) != 6 {
@@ -118,6 +121,55 @@ func TestDiscoveryDeviceAndState(t *testing.T) {
 	}
 }
 
+func TestDiscoveryReplaysInitialStateForLateSubscribers(t *testing.T) {
+	a := fleetApp(t)
+	a.cfg.DiscoveryPrefix = "homeassistant"
+	now := time.Now()
+	synctest.Test(t, func(t *testing.T) {
+		a.verifiedAt = time.Now()
+		var batches [][]imageupdates.Publication
+		var subscribed time.Time
+		send := func(_ context.Context, batch ...imageupdates.Publication) error {
+			if batch[0].Retain {
+				subscribed = time.Now().Add(time.Second)
+			} else if time.Now().Before(subscribed) {
+				t.Fatal("state replayed before subscription")
+			}
+			batches = append(batches, batch)
+			return nil
+		}
+		if err := a.publishDiscovery(t.Context(), now, send); err != nil || len(batches) != 2 || len(batches[0]) != 6 || len(batches[1]) != 3 {
+			t.Fatal("missing initial state replay", len(batches), err)
+		}
+		for i, replay := range batches[1] {
+			state := batches[0][2*i+1]
+			if replay.Retain || replay.Topic != state.Topic || string(replay.Payload) != string(state.Payload) {
+				t.Fatal("replay must contain only the original non-retained state")
+			}
+		}
+		if err := a.publishDiscovery(t.Context(), now, send); err != nil || len(batches) != 3 {
+			t.Fatal("unchanged devices should need only one batch", err)
+		}
+		a.cfg.DiscoveryPrefix = "other"
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		if err := a.publishDiscovery(ctx, now, send); !errors.Is(err, context.DeadlineExceeded) || len(batches) != 4 {
+			t.Fatal("cancellation did not interrupt the replay delay", err)
+		}
+		if err := a.publishDiscovery(t.Context(), now, send); err != nil || len(batches) != 6 {
+			t.Fatal("cancelled replay lost on next cycle", err)
+		}
+		a.cfg.DiscoveryPrefix = "new"
+		loseOwnership := func(ctx context.Context, batch ...imageupdates.Publication) error {
+			a.verification.Conflict = true
+			return send(ctx, batch...)
+		}
+		if err := a.publishDiscovery(t.Context(), now, loseOwnership); err == nil || len(batches) != 7 {
+			t.Fatal("state replayed after losing ownership", err)
+		}
+	})
+}
+
 func TestDiscoveryStoppedCounts(t *testing.T) {
 	a := fleetApp(t)
 	a.cfg.DiscoveryPrefix = "homeassistant"
@@ -143,7 +195,9 @@ func TestDiscoveryRetriesRetainedCleanup(t *testing.T) {
 	var messages []imageupdates.Publication
 	fail := true
 	send := func(_ context.Context, batch ...imageupdates.Publication) error {
-		messages = batch
+		if batch[0].Retain {
+			messages = batch
+		}
 		if fail {
 			return errors.New("broker disconnected")
 		}

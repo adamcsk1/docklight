@@ -46,6 +46,7 @@ type App struct {
 	fleet          []fleetHost
 	healthWake     chan struct{}
 	discoveryWake  chan struct{}
+	replayedTopics []string
 	// Only the health worker advances the retry cursor and writes acknowledgements.
 	healthNext    string
 	unsavedHealth map[string]healthAck

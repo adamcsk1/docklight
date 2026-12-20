@@ -146,11 +146,6 @@ func (app *App) publishDiscovery(ctx context.Context, now time.Time, publish fun
 	if v.IncidentError {
 		return errors.New("incident state unavailable")
 	}
-	for _, h := range v.Rows {
-		if h.Status == fleetOnline && !app.fleetIdentity(h.ID, h.FleetSnapshot) {
-			return errors.New("fleet identity changed")
-		}
-	}
 	messages, err := app.discoveryMessages(v)
 	if err != nil {
 		return err
@@ -195,14 +190,47 @@ func (app *App) publishDiscovery(ctx context.Context, now time.Time, publish fun
 			return err
 		}
 	}
-	if !app.coordinatorVerified() {
-		return nil
+	send := func(batch []imageupdates.Publication) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if !app.coordinatorVerified() {
+			return errors.New("coordinator verification lost")
+		}
+		for _, h := range v.Rows {
+			if h.Status == fleetOnline && !app.fleetIdentity(h.ID, h.FleetSnapshot) {
+				return errors.New("fleet identity changed")
+			}
+		}
+		return publish(ctx, batch...)
 	}
-	if err := publish(ctx, append(remove, messages...)...); err != nil {
+	if err := send(append(remove, messages...)); err != nil {
+		app.replayedTopics = nil
 		return err
 	}
 	if len(remove) > 0 {
-		return app.maintenanceValue(key, current)
+		if err := app.maintenanceValue(key, current); err != nil {
+			return err
+		}
 	}
+	if slices.Equal(current, app.replayedTopics) {
+		return nil
+	}
+	// A broker PUBACK can arrive before Home Assistant subscribes to new state topics.
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(2 * time.Second):
+	}
+	var states []imageupdates.Publication
+	for _, m := range messages {
+		if !m.Retain {
+			states = append(states, m)
+		}
+	}
+	if err := send(states); err != nil {
+		return err
+	}
+	app.replayedTopics = current
 	return nil
 }
