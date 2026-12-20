@@ -24,6 +24,7 @@ const (
 
 type incident struct {
 	LastRestart                               time.Time `json:",omitzero"`
+	RestartCount                              *int      `json:",omitempty"`
 	ID, Kind, Host, HostName, Container, Name string
 	Opened, Resolved                          time.Time
 }
@@ -146,7 +147,11 @@ func (app *App) checkIncidents(tracker *incidentTracker, now time.Time) error {
 					next.streaks[key] = n
 					return
 				}
-				state.Active[key] = incident{ID: uuid.NewString(), Kind: kind, Host: row.ID, HostName: row.Name, Container: c.ID, Name: c.Name, Opened: now}
+				i = incident{ID: uuid.NewString(), Kind: kind, Host: row.ID, HostName: row.Name, Container: c.ID, Name: c.Name, Opened: now}
+				if kind == restartLoop {
+					i.LastRestart, i.RestartCount = now, new(c.Diagnostics.RestartCount)
+				}
+				state.Active[key] = i
 			} else if active && clear {
 				if tracker.streaks[key] == 0 {
 					next.streaks[key] = 1
@@ -175,6 +180,12 @@ func (app *App) checkIncidents(tracker *incidentTracker, now time.Time) error {
 			d := c.Diagnostics
 			current := observation{Running: c.State == "running", OOM: d.OOMKilled, Finished: d.FinishedAt, Restarts: d.RestartCount, At: now}
 			next.previous[key] = current
+			// A gap can erase the sample baseline, but not an active loop's quiet window.
+			loopKey := key + "/" + restartLoop
+			if i, ok := state.Active[loopKey]; ok && (i.RestartCount == nil || *i.RestartCount != current.Restarts) {
+				i.LastRestart, i.RestartCount = now, new(current.Restarts)
+				state.Active[loopKey] = i
+			}
 			if changed {
 				continue
 			}
@@ -200,13 +211,8 @@ func (app *App) checkIncidents(tracker *incidentTracker, now time.Time) error {
 				current.Increases = current.Increases[len(current.Increases)-3:]
 			}
 			next.previous[key] = current
-			loopKey := key + "/" + restartLoop
 			quiet := current.Restarts == prev.Restarts && now.Sub(state.Active[loopKey].LastRestart) > 10*time.Minute
 			observe(c, restartLoop, len(current.Increases) >= 3, current.Running && quiet, 1)
-			if i, ok := state.Active[loopKey]; ok && current.Restarts > prev.Restarts {
-				i.LastRestart = now
-				state.Active[loopKey] = i
-			}
 		}
 		// Retirement is not evidence that the old container recovered.
 		for key, i := range state.Active {

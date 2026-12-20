@@ -185,6 +185,36 @@ func TestRestartLoopSurvivesLostBaselines(t *testing.T) {
 	f.tick(t, "")
 }
 
+func TestRestartDuringMonitoringGapDelaysRecovery(t *testing.T) {
+	for _, gap := range []string{"unavailable", "UI restart", "counter reset"} {
+		t.Run(gap, func(t *testing.T) {
+			f := incidentApp(t)
+			f.tick(t, "")
+			f.c.Diagnostics.RestartCount = 3
+			f.tick(t, restartLoop)
+			f.now = f.now.Add(11 * time.Minute)
+			if gap == "unavailable" {
+				f.host.Status = fleetUnavailable
+				f.tick(t, restartLoop)
+				f.host.Status = fleetOnline
+			} else if gap == "UI restart" {
+				f.tracker = incidentTracker{}
+			}
+			f.c.Diagnostics.RestartCount++
+			if gap == "counter reset" {
+				f.c.Diagnostics.RestartCount = 0
+			}
+			f.tick(t, restartLoop)
+			for range 11 {
+				f.tick(t, restartLoop)
+			}
+			if state := f.tick(t, ""); len(state.History) != 1 {
+				t.Fatal("expected one recovery after the new quiet window")
+			}
+		})
+	}
+}
+
 func TestFleetAliasOutageAfterRestart(t *testing.T) {
 	a := fleetApp(t)
 	a.fleet[1].FleetSnapshot = a.fleet[0].FleetSnapshot
