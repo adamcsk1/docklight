@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"log"
 	"net/http"
 	"sync"
 	"time"
@@ -40,6 +41,7 @@ func (app *App) fleetLoop(ctx context.Context) {
 	if app.cfg.FleetInterval == 0 {
 		return
 	}
+	var tracker incidentTracker
 	for ctx.Err() == nil {
 		app.verificationMu.RLock()
 		started := !app.verifiedAt.IsZero()
@@ -47,6 +49,13 @@ func (app *App) fleetLoop(ctx context.Context) {
 		delay := time.Second
 		if started {
 			app.collectFleet(ctx)
+			if ctx.Err() != nil {
+				return
+			}
+			if err := app.checkIncidents(&tracker, time.Now().UTC()); err != nil {
+				log.Print("Cannot read or persist fleet incidents")
+				tracker = incidentTracker{}
+			}
 			delay = app.cfg.FleetInterval
 		}
 		select {

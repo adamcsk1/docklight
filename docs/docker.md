@@ -97,6 +97,14 @@ The UI reads up to four agents concurrently with a 15-second deadline per host, 
 
 Open **Fleet** to see a read-only overview, filter hosts and containers, and follow a container name to its management page. The overview reads the cache, including deployed container update results when image checks are enabled. Totals cover all online hosts, even with filters applied. Offline, unsupported, stale and unverified hosts do not contribute container counts. **Refresh fleet** reads the latest cache without contacting agents. Automatic refresh pauses while the tab is hidden or focus is inside the results.
 
+### Health incidents
+
+Fleet distinguishes current symptoms from persistent incidents. The UI opens an incident after three consecutive connectivity failures for a previously verified host, two consecutive unhealthy checks, or three observed automatic restarts within ten minutes. A previously running container that exits with a nonzero code triggers an unexpected exit; Docker's explicit OOM flag takes precedence. The first snapshot establishes the baseline for exits and restart counters. Long polling intervals can miss short-lived problems; use the default one-minute interval for restart monitoring.
+
+Two consecutive valid recovery samples resolve an incident. An unavailable agent, a missing health result or an ownership failure cannot establish recovery. A restart loop must first age out of the ten-minute window. Replaced containers are retired without a recovery. Compose one-offs, Docklight updater helpers and containers labeled `io.docklight.monitor=false` are excluded from detection. Management activity resets container baselines. The dashboard still counts all containers.
+
+Active incidents, verified host bindings and up to 500 recoveries from the last 30 days are stored in the UI database. The latest 20 recoveries appear on Fleet. Restarting the UI clears pending streaks, not active incidents.
+
 ## Container health
 
 On **Containers**, a stack can show `4/4 running` and `1 unhealthy` at the same time. The running count describes processes. The unhealthy count includes only running containers whose Docker health check reports `unhealthy`. Expand a group to see each container's status. **Starting** means Docker is still checking, **No health check** means the check is absent or disabled, and **Health unknown** means the result is unavailable, including on older agents.

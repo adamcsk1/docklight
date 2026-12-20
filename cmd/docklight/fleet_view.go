@@ -2,6 +2,7 @@ package main
 
 import (
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -26,6 +27,8 @@ type fleetView struct {
 	Filter, Status, Search string
 	Statuses               []string
 	Interval               int
+	Active, History        []incident
+	IncidentError          bool
 }
 
 func (app *App) fleetView(query url.Values, now time.Time) fleetView {
@@ -34,6 +37,22 @@ func (app *App) fleetView(query url.Values, now time.Time) fleetView {
 		Statuses: []string{fleetOnline, fleetOffline, fleetStale, fleetUnsupported, fleetUnverified, fleetUnavailable,
 			"running", "unhealthy", "restarting", "exited", "dead", "paused", "created"}}
 	search := strings.ToLower(v.Search)
+	state, _, err := app.loadIncidents()
+	v.IncidentError = err != nil
+	if err == nil {
+		for _, i := range state.Active {
+			v.Active = append(v.Active, i)
+		}
+		slices.SortFunc(v.Active, func(a, b incident) int {
+			if a.Opened.Equal(b.Opened) {
+				return strings.Compare(a.ID, b.ID)
+			}
+			return b.Opened.Compare(a.Opened)
+		})
+		for i := len(state.History) - 1; i >= 0 && len(v.History) < 20; i-- {
+			v.History = append(v.History, state.History[i])
+		}
+	}
 	for _, row := range app.fleetHosts(now) {
 		h := fleetHostView{fleetHost: row}
 		v.Hosts++

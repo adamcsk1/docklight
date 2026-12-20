@@ -1,0 +1,171 @@
+package main
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"docklight/internal/management"
+)
+
+type incidentFixture struct {
+	*App
+	tracker incidentTracker
+	now     time.Time
+	host    *fleetHost
+	c       *management.FleetContainer
+}
+
+func incidentApp(t *testing.T) *incidentFixture {
+	a := fleetApp(t)
+	for _, row := range a.fleet {
+		row.Containers[0].Diagnostics.Health = "healthy"
+	}
+	return &incidentFixture{App: a, now: time.Now().UTC(), host: &a.fleet[1], c: &a.fleet[1].Containers[0]}
+}
+
+func (f *incidentFixture) tick(t *testing.T, want string) incidentState {
+	t.Helper()
+	f.now = f.now.Add(time.Minute)
+	for i := range f.fleet {
+		f.fleet[i].Checked = f.now
+		if f.fleet[i].Status == fleetOnline {
+			f.fleet[i].Seen = f.now
+		}
+	}
+	if err := f.checkIncidents(&f.tracker, f.now); err != nil {
+		t.Fatal(err)
+	}
+	state, _, err := f.loadIncidents()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kinds []string
+	for _, i := range state.Active {
+		kinds = append(kinds, i.Kind)
+	}
+	if strings.Join(kinds, ",") != want {
+		t.Fatalf("at %v got %v, want %s", f.now, kinds, want)
+	}
+	return state
+}
+
+func TestIncidentOfflineAndRecovery(t *testing.T) {
+	f := incidentApp(t)
+	f.tick(t, "")
+	f.host.Status = fleetOffline
+	f.tick(t, "")
+	f.tick(t, "")
+	f.host.Status = fleetUnverified
+	f.tick(t, "")
+	f.host.Status = fleetOffline
+	f.tick(t, "")
+	f.tick(t, "")
+	f.tick(t, hostOffline)
+	f.tracker = incidentTracker{}
+	f.host.Status = fleetOnline
+	f.tick(t, hostOffline)
+	f.host.Status = fleetUnavailable
+	f.tick(t, hostOffline)
+	f.host.Status = fleetOnline
+	f.tick(t, hostOffline)
+	if state := f.tick(t, ""); len(state.History) != 1 || state.History[0].Resolved != f.now {
+		t.Fatal("missing recovery")
+	}
+	f.now = f.now.Add(31 * 24 * time.Hour)
+	if len(f.tick(t, "").History) != 0 {
+		t.Fatal("old history retained")
+	}
+}
+
+func TestIncidentUnhealthyAndReplacement(t *testing.T) {
+	f := incidentApp(t)
+	f.c.Diagnostics.Health = "unhealthy"
+	f.tick(t, "")
+	f.tick(t, unhealthy)
+	f.host.Status = fleetOffline
+	f.tick(t, unhealthy)
+	f.host.Status = fleetOnline
+	f.c.Diagnostics.Health = "starting"
+	f.tick(t, unhealthy)
+	f.tick(t, unhealthy)
+	f.c.Diagnostics.Health = "healthy"
+	f.tick(t, unhealthy)
+	f.tick(t, "")
+	f.c.Diagnostics.Health = "unhealthy"
+	f.tick(t, "")
+	f.tick(t, unhealthy)
+	f.c.ID = "new"
+	if len(f.tick(t, "").History) != 1 {
+		t.Fatal("replacement reported recovery")
+	}
+	f.c.OneOff = true
+	f.tick(t, "")
+	f.tick(t, "")
+	f.c.OneOff, f.c.Excluded = false, true
+	f.tick(t, "")
+	f.tick(t, "")
+}
+
+func TestIncidentExitAndMaintenance(t *testing.T) {
+	for _, tc := range []struct {
+		code int
+		oom  bool
+		want string
+	}{{137, true, oomKilled}, {137, false, exited}, {0, false, ""}} {
+		f := incidentApp(t)
+		f.c.State = "exited"
+		f.c.Diagnostics.ExitCode, f.c.Diagnostics.OOMKilled = &tc.code, tc.oom
+		f.tick(t, "")
+		f.c.State = "running"
+		f.tick(t, "")
+		f.c.State = "exited"
+		f.host.LastOperation = "stop"
+		f.tick(t, "")
+		f.c.State = "running"
+		f.tick(t, "")
+		f.c.State, f.host.Busy = "exited", true
+		f.tick(t, "")
+		f.host.Busy = false
+		f.tick(t, "")
+		f.c.State = "running"
+		f.tick(t, "")
+		f.c.State = "exited"
+		f.tick(t, tc.want)
+		f.tick(t, tc.want)
+		f.c.State = "running"
+		f.tick(t, tc.want)
+		f.tick(t, "")
+	}
+}
+
+func TestIncidentRestartWindow(t *testing.T) {
+	f := incidentApp(t)
+	f.c.Diagnostics.RestartCount = 99
+	f.tick(t, "")
+	f.c.Diagnostics.RestartCount = 1
+	f.tick(t, "")
+	f.c.Diagnostics.RestartCount = 3
+	f.tick(t, "")
+	f.now = f.now.Add(10 * time.Minute)
+	f.c.Diagnostics.RestartCount = 4
+	f.tick(t, "")
+	f.c.Diagnostics.RestartCount = 6
+	f.tick(t, "")
+	f.c.Diagnostics.RestartCount = 7
+	f.tick(t, restartLoop)
+	f.now = f.now.Add(10 * time.Minute)
+	f.tick(t, restartLoop)
+	f.tick(t, "")
+}
+
+func TestIncidentNewOOMDuringRestart(t *testing.T) {
+	f := incidentApp(t)
+	f.c.State = "restarting"
+	f.tick(t, "")
+	f.c.Diagnostics.OOMKilled = true
+	f.tick(t, oomKilled)
+	if view := f.fleetView(nil, f.now); len(view.Active) != 1 || view.Active[0].Reason() != "OOM killed" {
+		t.Fatal("new OOM not visible on Fleet")
+	}
+}
