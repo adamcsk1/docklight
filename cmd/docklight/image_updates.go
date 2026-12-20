@@ -103,6 +103,10 @@ func (app *App) imageUpdateLoop(ctx context.Context) {
 }
 
 func (app *App) imageUpdatesAllowed() bool {
+	return app.coordinatorVerified()
+}
+
+func (app *App) coordinatorVerified() bool {
 	master := app.masterHost()
 	if master == nil || !app.imageUpdateHostAllowed(master.ID, "") {
 		return false

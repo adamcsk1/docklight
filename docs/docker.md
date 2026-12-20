@@ -89,6 +89,12 @@ The agent rechecks each selected running container immediately before restarting
 
 After ten minutes the agent stops issuing new restarts. Docker can still be finishing a restart, so the agent keeps the host locked until that command returns. If the deadline prevents a remaining replica from restarting, the job reports a failure.
 
+## Fleet monitoring
+
+Set `FLEET_ENABLED=true` on the coordinating UI and mark one host `master: true` in `hosts.yml`. Monitoring is off by default. `FLEET_INTERVAL` defaults to `60s` and accepts durations from `15s` to `1h`. Use an agent with `GET /v1/fleet` support on each host. Older agents remain manageable but report unsupported monitoring.
+
+The UI reads up to four agents concurrently with a 15-second deadline per host, waits for the cycle to finish, then waits one interval. The authenticated endpoint inspects containers without loading resources, parsing Compose files, reading logs or contacting registries. The UI checks agent and Docker identities against background ownership verification, groups aliases of the same daemon and keeps the last successful snapshot in memory. A missed refresh does not erase it. Data older than three intervals is stale.
+
 ## Container health
 
 On **Containers**, a stack can show `4/4 running` and `1 unhealthy` at the same time. The running count describes processes. The unhealthy count includes only running containers whose Docker health check reports `unhealthy`. Expand a group to see each container's status. **Starting** means Docker is still checking, **No health check** means the check is absent or disabled, and **Health unknown** means the result is unavailable, including on older agents.

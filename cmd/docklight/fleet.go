@@ -1,0 +1,173 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"sync"
+	"time"
+
+	"docklight/internal/management"
+)
+
+type fleetHost struct {
+	hostView
+	management.FleetSnapshot
+	Checked, Seen time.Time
+	Status        string
+}
+
+const (
+	fleetOnline      = "Online"
+	fleetOffline     = "Offline"
+	fleetUnsupported = "Unsupported agent"
+	fleetUnverified  = "Verification failed"
+	fleetUnavailable = "Snapshot unavailable"
+	fleetStale       = "Stale"
+)
+
+func (h fleetHost) status(now time.Time, interval time.Duration) string {
+	if h.Checked.IsZero() {
+		return "Pending"
+	}
+	if now.Before(h.Checked) || now.Sub(h.Checked) >= 3*interval || h.Status == fleetOnline && (now.Before(h.Seen) || now.Sub(h.Seen) >= 3*interval) {
+		return fleetStale
+	}
+	return h.Status
+}
+
+func (app *App) fleetLoop(ctx context.Context) {
+	if app.cfg.FleetInterval == 0 {
+		return
+	}
+	for ctx.Err() == nil {
+		app.verificationMu.RLock()
+		started := !app.verifiedAt.IsZero()
+		app.verificationMu.RUnlock()
+		delay := time.Second
+		if started {
+			app.collectFleet(ctx)
+			delay = app.cfg.FleetInterval
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(delay):
+		}
+	}
+}
+
+func (app *App) fleetIdentity(id string, s management.FleetSnapshot) bool {
+	app.verificationMu.RLock()
+	defer app.verificationMu.RUnlock()
+	v := app.verification
+	info := v.Infos[id]
+	return !v.Conflict && v.VerifiedHosts[id] && info.HostID == s.HostID && info.State.NodeID == s.NodeID
+}
+
+func (app *App) readFleet(ctx context.Context, h *Host, row *fleetHost) string {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	var s management.FleetSnapshot
+	err := h.maintenanceCall(ctx, http.MethodGet, "/v1/fleet", nil, &s, nil)
+	if err != nil {
+		var rejection maintenanceHTTPError
+		switch {
+		case errors.Is(err, errMaintenanceUnavailable):
+			return fleetOffline
+		case errors.Is(err, errMaintenanceTLS), errors.Is(err, errMaintenanceSSH):
+			return fleetUnverified
+		case errors.As(err, &rejection):
+			switch rejection.Status {
+			case 404, 405, 501:
+				return fleetUnsupported
+			case 401, 403:
+				return fleetUnverified
+			}
+		}
+		return fleetUnavailable
+	}
+	if s.Version != management.FleetSnapshotVersion {
+		return fleetUnsupported
+	}
+	if !app.fleetIdentity(h.ID, s) {
+		return fleetUnverified
+	}
+	if s.Containers == nil {
+		return fleetUnavailable
+	}
+	seen := map[string]bool{}
+	for _, c := range s.Containers {
+		if c.ID == "" || seen[c.ID] || c.State == "" || c.Diagnostics == nil || c.Diagnostics.RestartCount < 0 {
+			return fleetUnavailable
+		}
+		seen[c.ID] = true
+	}
+	row.FleetSnapshot, row.Seen = s, time.Now().UTC()
+	return fleetOnline
+}
+
+// The loop is the only writer. Publish immutable snapshots; never hold fleetMu over I/O.
+func (app *App) collectFleet(ctx context.Context) {
+	allowed := app.coordinatorVerified()
+	rows := make([]fleetHost, len(app.cfg.Hosts))
+	app.fleetMu.RLock()
+	copy(rows, app.fleet)
+	app.fleetMu.RUnlock()
+	var wg sync.WaitGroup
+	slots := make(chan struct{}, 4)
+	for i := range rows {
+		h := &app.cfg.Hosts[i]
+		row := &rows[i]
+		row.hostView = hostView{h.ID, h.Name}
+		row.Status, row.Checked = fleetUnverified, time.Now().UTC()
+		if !allowed || ctx.Err() != nil {
+			continue
+		}
+		slots <- struct{}{}
+		wg.Go(func() {
+			defer func() { <-slots }()
+			row.Status = app.readFleet(ctx, h, row)
+			row.Checked = time.Now().UTC()
+		})
+	}
+	wg.Wait()
+	if ctx.Err() != nil {
+		return
+	}
+	if !app.coordinatorVerified() {
+		for i := range rows {
+			rows[i].Status = fleetUnverified
+		}
+	}
+	app.fleetMu.Lock()
+	app.fleet = rows
+	app.fleetMu.Unlock()
+}
+
+// Count each Docker daemon once, preferring a working alias.
+func (app *App) fleetHosts(now time.Time) []fleetHost {
+	app.fleetMu.RLock()
+	rows := app.fleet
+	app.fleetMu.RUnlock()
+	byDocker := map[string]int{}
+	var hosts []fleetHost
+	for i, h := range app.cfg.Hosts {
+		row := fleetHost{hostView: hostView{h.ID, h.Name}}
+		if i < len(rows) {
+			row = rows[i]
+		}
+		row.Status = row.status(now, app.cfg.FleetInterval)
+		if row.HostID != "" {
+			if index, exists := byDocker[row.HostID]; exists {
+				if hosts[index].Status != fleetOnline && row.Status == fleetOnline {
+					hosts[index] = row
+				}
+				continue
+			}
+			byDocker[row.HostID] = len(hosts)
+		}
+		hosts = append(hosts, row)
+	}
+	return hosts
+}

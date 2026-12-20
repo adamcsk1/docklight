@@ -229,6 +229,10 @@ func TestSSHAgentRequestsReuseAndReconnect(t *testing.T) {
 			t.Fatal("SSH inventory failed", err)
 		}
 	}
+	var fleet map[string]bool
+	if err := h.maintenanceCall(t.Context(), "GET", "/v1/fleet", nil, &fleet, nil); err != nil || !fleet["ok"] {
+		t.Fatal("SSH fleet read failed", err)
+	}
 	if f.handshakes.Load() != 1 {
 		t.Fatal("HTTP keep-alive did not reuse SSH connection")
 	}

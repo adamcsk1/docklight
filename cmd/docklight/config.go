@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -23,6 +24,7 @@ type Config struct {
 	CookieSecure                         bool
 	Hosts                                []Host
 	Updates                              imageupdates.Config
+	FleetInterval                        time.Duration
 }
 type Host struct {
 	ID        string     `yaml:"id"`
@@ -78,12 +80,25 @@ func loadConfig() (Config, error) {
 	if err != nil {
 		return c, err
 	}
-	if c.Updates.Enabled {
+	fleet, err := strconv.ParseBool(env("FLEET_ENABLED", "false"))
+	if err != nil {
+		return c, errors.New("invalid FLEET_ENABLED")
+	}
+	if fleet {
+		c.FleetInterval, err = time.ParseDuration(env("FLEET_INTERVAL", "60s"))
+		if err != nil || c.FleetInterval < 15*time.Second || c.FleetInterval > time.Hour {
+			return c, errors.New("FLEET_INTERVAL must be between 15s and 1h")
+		}
+	}
+	if c.Updates.Enabled || fleet {
 		master := false
 		for _, host := range c.Hosts {
 			master = master || host.Master
 		}
 		if !master {
+			if fleet {
+				return c, errors.New("fleet monitoring requires one master host")
+			}
 			return c, errors.New("image update checks require one master host")
 		}
 	}

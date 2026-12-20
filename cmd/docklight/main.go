@@ -42,6 +42,8 @@ type App struct {
 	imageCheckMu   sync.RWMutex
 	imageCheck     imageCheckRun
 	imageCheckWake chan struct{}
+	fleetMu        sync.RWMutex
+	fleet          []fleetHost
 }
 type loginAttempt struct {
 	Count     int
@@ -81,6 +83,7 @@ func main() {
 	workers.Go(func() { app.sessionCleanupLoop(ctx) })
 	workers.Go(func() { app.maintenanceLoop(ctx) })
 	workers.Go(func() { app.imageUpdateLoop(ctx) })
+	workers.Go(func() { app.fleetLoop(ctx) })
 	server := &http.Server{Addr: cfg.Addr, Handler: app.routes(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: time.Minute, IdleTimeout: time.Minute, MaxHeaderBytes: 16 << 10}
 	log.Printf("Docklight listening on %s%s", cfg.Addr, cfg.BaseURL)
 	serveErr := make(chan error, 1)
