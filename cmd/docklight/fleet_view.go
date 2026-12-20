@@ -56,7 +56,7 @@ func (app *App) fleetView(query url.Values, now time.Time) fleetView {
 	for _, row := range app.fleetHosts(now) {
 		h := fleetHostView{fleetHost: row}
 		v.Hosts++
-		matchHost := v.Filter == "" || v.Filter == row.ID
+		matchHost := v.Filter == "" || v.Filter == row.ID || slices.Contains(row.aliases, v.Filter)
 		if row.Status != fleetOnline {
 			// A verified identity survives a UI restart even if the agent is down.
 			if id := state.Hosts[row.ID]; err == nil && h.HostID == "" && id.Docker != "" {

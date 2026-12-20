@@ -112,3 +112,33 @@ func TestHealthDeliveryPersistsIndependentAcknowledgements(t *testing.T) {
 		t.Fatal("retried the wrong channel")
 	}
 }
+
+func TestHealthRetryAfterAliasFailover(t *testing.T) {
+	f := incidentApp(t)
+	f.cfg.HealthNotifications = true
+	f.cfg.Updates.MQTT.Broker = "ssl://mqtt.example:8883"
+	f.fleet[1].FleetSnapshot = f.fleet[0].FleetSnapshot
+	f.verification.Infos["remote"] = f.verification.Infos["main"]
+	check := f.fleet[0].Containers[0].Diagnostics
+	check.Health = "unhealthy"
+	f.tick(t, "")
+	f.tick(t, unhealthy)
+	check.Health = "healthy"
+	f.tick(t, unhealthy)
+	f.tick(t, "")
+	// Both events are still pending when the original route stops responding.
+	f.fleet[0].Status = fleetOffline
+	f.tick(t, "")
+	var events []string
+	publish := func(_ context.Context, batch ...imageupdates.Publication) error {
+		var event healthEvent
+		if err := json.Unmarshal(batch[0].Payload, &event); err != nil {
+			return err
+		}
+		events = append(events, event.Type)
+		return nil
+	}
+	if err := f.deliverHealth(t.Context(), f.now, nil, publish); err != nil || strings.Join(events, ",") != "container_unhealthy,incident_resolved" {
+		t.Fatal("alias failover stranded pending events", events, err)
+	}
+}
