@@ -159,6 +159,32 @@ func TestIncidentRestartWindow(t *testing.T) {
 	f.tick(t, "")
 }
 
+func TestIncidentRestartWindowSpansMissedPolls(t *testing.T) {
+	for _, tc := range []struct {
+		name, operation, want string
+		delay                 time.Duration
+	}{
+		{"brief outage", "", restartLoop, 0},
+		{"expired window", "", "", 10 * time.Minute},
+		{"management restart", "restart", "", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := incidentApp(t)
+			f.tick(t, "")
+			f.c.Diagnostics.RestartCount = 2
+			f.c.Diagnostics.Health = "unhealthy"
+			f.tick(t, "")
+			f.host.Status = fleetUnavailable
+			f.tick(t, "")
+			f.now = f.now.Add(tc.delay)
+			f.host.Status, f.host.LastOperation = fleetOnline, tc.operation
+			f.c.Diagnostics.RestartCount++
+			// Restarts are cumulative, but the unhealthy checks are not consecutive.
+			f.tick(t, tc.want)
+		})
+	}
+}
+
 func TestIncidentNewOOMDuringRestart(t *testing.T) {
 	f := incidentApp(t)
 	f.c.State = "restarting"
