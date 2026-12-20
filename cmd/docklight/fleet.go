@@ -36,6 +36,20 @@ func (h fleetHost) status(now time.Time, interval time.Duration) string {
 	return h.Status
 }
 
+// Only report an outage when every known route failed to connect.
+func (h fleetHost) aliasPriority() int {
+	switch h.Status {
+	case fleetOnline:
+		return 3
+	case fleetUnverified:
+		return 2
+	case fleetOffline:
+		return 0
+	default:
+		return 1
+	}
+}
+
 func (app *App) fleetLoop(ctx context.Context) {
 	if app.cfg.FleetInterval == 0 {
 		return
@@ -165,7 +179,7 @@ func (app *App) fleetHosts(now time.Time) []fleetHost {
 		}
 		if row.HostID != "" {
 			if index, exists := byDocker[row.HostID]; exists {
-				if hosts[index].Status != fleetOnline && row.Status == fleetOnline {
+				if row.aliasPriority() > hosts[index].aliasPriority() {
 					hosts[index] = row
 				}
 				continue
