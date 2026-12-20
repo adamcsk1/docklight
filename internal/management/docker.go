@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -60,11 +62,13 @@ type inspectContainer struct {
 	RestartCount            int
 	ImageManifestDescriptor *imageDescriptor
 	Config                  struct {
-		Image       string
-		Labels      map[string]string
-		Healthcheck *struct{ Test []string }
+		Image        string
+		Labels       map[string]string
+		Healthcheck  *struct{ Test []string }
+		ExposedPorts map[string]struct{}
 	}
-	State struct {
+	HostConfig struct{ NetworkMode string }
+	State      struct {
 		Status                string
 		Health                *struct{ Status string }
 		StartedAt, FinishedAt string
@@ -72,7 +76,46 @@ type inspectContainer struct {
 		OOMKilled             bool
 	}
 	Mounts          []struct{ Type, Name string }
-	NetworkSettings struct{ Networks map[string]struct{} }
+	NetworkSettings struct {
+		Networks map[string]struct{}
+		Ports    map[string][]struct{ HostIP, HostPort string }
+	}
+}
+
+func (c *inspectContainer) ports() map[string][]string {
+	if c.HostConfig.NetworkMode == "host" {
+		return nil
+	}
+	ports := make(map[string][]string, len(c.Config.ExposedPorts))
+	for port := range c.Config.ExposedPorts {
+		ports[port] = nil
+	}
+	// HostConfig contains requested bindings, not the ports Docker actually allocated.
+	for port, bindings := range c.NetworkSettings.Ports {
+		var hosts []string
+		for _, b := range bindings {
+			// Docker uses a wildcard address without a host port for routed publications.
+			if b.HostPort == "" {
+				switch b.HostIP {
+				case "0.0.0.0":
+					hosts = append(hosts, "IPv4 routed (no host port)")
+				case "::":
+					hosts = append(hosts, "IPv6 routed (no host port)")
+				}
+				continue
+			}
+			if n, err := strconv.ParseUint(b.HostPort, 10, 16); err != nil || n == 0 {
+				continue
+			}
+			if b.HostIP == "" {
+				b.HostIP = "*"
+			}
+			hosts = append(hosts, net.JoinHostPort(b.HostIP, b.HostPort))
+		}
+		sort.Strings(hosts)
+		ports[port] = hosts
+	}
+	return ports
 }
 
 func (c *inspectContainer) diagnostics() *ContainerDiagnostics {
@@ -153,6 +196,8 @@ func (e *Engine) enrichContainers(ctx context.Context, containers []inspectConta
 	for i, c := range containers {
 		view := &inv.Containers[i]
 		view.Diagnostics = c.diagnostics()
+		view.HostNetwork = c.HostConfig.NetworkMode == "host"
+		view.Ports = c.ports()
 		t, err := e.composeTarget(c)
 		view.ComposeAvailable = err == nil
 		if err != nil {

@@ -85,6 +85,16 @@
           {{if not .Diagnostics.FinishedAt.IsZero}}<p class="muted">Finished {{.Diagnostics.FinishedAt.UTC.Format "2006-01-02 15:04:05 UTC"}}</p>{{end}}
         {{end}}
         <p class="muted resource-id">{{.ID}}</p>
+        {{if .HostNetwork}}<p class="muted">Host network</p>
+        {{else if .Ports}}
+          <details class="container-ports" data-ports-id="{{.ID}}">
+            <summary aria-label="Ports for {{.Name}}">Ports ({{len .Ports}})</summary>
+            {{range $port, $hosts := .Ports}}
+              {{range $hosts}}<p>{{.}} → {{$port}}</p>
+              {{else}}<p class="muted">{{$port}} · No host binding</p>{{end}}
+            {{end}}
+          </details>
+        {{end}}
       </div>
       <div role="cell" class="resource-break"><span class="cell-label" aria-hidden="true">image</span>{{.Image}}{{with index $.ImageUpdates .ID}}{{template "image_update" .}}{{end}}</div>
       <div role="cell" class="container-state">

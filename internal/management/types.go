@@ -16,6 +16,8 @@ type Container struct {
 	Buildable        bool
 	BuildError       string
 	Diagnostics      *ContainerDiagnostics `json:",omitempty"`
+	HostNetwork      bool                  `json:",omitempty"`
+	Ports            map[string][]string   `json:",omitempty"` // Container port/protocol to host bindings and routed publications.
 }
 
 // ContainerDiagnostics is absent on older agents. Docker probe output stays on the host.

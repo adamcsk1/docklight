@@ -239,6 +239,16 @@ const path = require("node:path");
       assert(await row("web-stopped").getByText("OOM killed", { exact: true }).isVisible());
       assert(await row("docklight-ui-2").getByText("Health unknown", { exact: true }).isVisible());
       assert.doesNotMatch(await row("docklight-ui-2").textContent(), /Automatic restarts/);
+      const ports = row("web-running").locator(".container-ports");
+      assert.equal(await ports.evaluate(item => item.open), false);
+      await ports.locator("summary").press("Enter");
+      assert.deepEqual(await ports.locator("p").allTextContents(), [
+        "53/udp · No host binding", "0.0.0.0:8080 → 80/tcp", "[2001:db8::1]:8080 → 80/tcp",
+        "0.0.0.0:8081 → 81/tcp", "IPv6 routed (no host port) → 81/tcp",
+      ]);
+      assert.equal(await ports.locator("a").count(), 0);
+      assert(await row("standalone").getByText("Host network", { exact: true }).isVisible());
+      await assertLayout();
       assert.equal(await row("web-running").getByLabel("Target").isVisible(), true, "primary action target hidden behind secondary actions");
       for (const summary of await page.locator(".secondary-actions > summary").all()) await summary.click();
       assert.equal(await page.locator("#containers .resource-id:visible").count(), 6, "container identifiers hidden");
@@ -582,6 +592,7 @@ const path = require("node:path");
       await page.evaluate(() => { window.operationPageMarker = "unchanged"; });
       const web = page.locator('details.stack-group[data-project="web"]');
       await web.locator(":scope > summary").click();
+      await web.locator(".container-ports summary").press("Enter");
       for (let poll = 0; poll < 2; poll++) {
         await page.waitForResponse(response => response.url().includes("/operation?") && response.ok());
         assert.equal(await output.textContent(), original, "paused output changed");
@@ -675,6 +686,7 @@ const path = require("node:path");
       assert.equal(await web.locator('[name="id"][value="updated-id"]').count(), 1, "update kept old container ID");
       assert.equal(await web.getByRole("row").filter({ has: page.getByText("web-running", { exact: true }) }).locator(".badge-exited").count(), 1, "stop left stale running state");
       assert.equal(await web.locator(".badge-unhealthy").count(), 0, "inventory refresh left stale health in the row or stack summary");
+      assert(await web.locator(".container-ports[open]").getByText("80/tcp · No host binding", { exact: true }).isVisible(), "refresh lost the disclosure or retained a stale binding");
       assert.equal(await page.locator('details.stack-group[data-project=""]').count(), 0, "deleted container remained listed");
       assert.equal(await page.locator('[name="id"][value="unused-volume"]').count(), 0, "deleted resource remained listed");
       await summary.press("Enter");

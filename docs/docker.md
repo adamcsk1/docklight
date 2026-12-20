@@ -111,6 +111,14 @@ Inspect health with `docker ps`, or see the current status and recent probe resu
 
 If coordinated maintenance reports `update target unavailable or unhealthy`, the message lists each failing check: container state, health status, missing Compose service metadata, or the agent's update diagnostic. Inspect the named container on the affected host with `docker inspect --format '{{json .State}}' <container>`. Resolve the reported condition before retrying; `starting` is not yet healthy. A container without a health check remains eligible if the other checks pass. Missing Compose metadata requires checking the agent's mounted Compose files and environment, not disabling health checks.
 
+## Container ports
+
+Expand **Ports** under a container name to see the host address and port followed by the container port and protocol. For example, `[::]:8080 → 80/tcp` shows a binding on all IPv6 interfaces of the Docker host. These are Docker's current bindings, including dynamically assigned ports. They are not links or reachability checks.
+
+**IPv4 routed (no host port)** and **IPv6 routed (no host port)** mean Docker publishes the port directly on the container's address for that IP family. A port can have an IPv4 host binding and a routed IPv6 publication at the same time.
+
+**No host binding** means Docker reports an exposed port without a host binding or routed publication. This can happen when a container is stopped. **Host network** means the container shares the host's network namespace. Docker does not provide per-container port mappings in that mode.
+
 ## Removing unused resources
 
 Open **Cleanup** to manage Images, Volumes and Networks. Each provides **Remove all unused**, with a required confirmation checkbox. The count excludes protected resources and anything referenced by a container, including stopped containers. Empty cleanup controls are disabled. Cleanup applies only to the selected host and resource type; individual deletion remains available.
