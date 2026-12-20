@@ -111,7 +111,9 @@ Set `HEALTH_NOTIFICATIONS_ENABLED=true` alongside `FLEET_ENABLED=true` on the co
 
 Email groups new events into a digest. MQTT publishes non-retained QoS 1 JSON to `docklight/health/events`. The `type` is `host_offline`, `container_unhealthy`, `container_restart_loop`, `container_exited`, `container_oom_killed` or `incident_resolved`. A recovery keeps the original `kind` and `incident_id`. Each event has a stable `id`, UTC `at`, host ID and name, and container ID and name when applicable.
 
-The UI records successful deliveries per channel and retries pending events on subsequent collection cycles while the incident or its recovery is retained. After a route change, retries use the current host ID and name only if both the Docker daemon and agent identities match. A crash after remote acceptance but before the acknowledgement is saved can cause a duplicate; use `id` for deduplication. Only incidents opened with notifications enabled are eligible. Delivery pauses without verified master ownership. A previously verified remote can still trigger an offline alert while unreachable.
+The UI records successful deliveries per channel and retries pending events on subsequent collection cycles while the incident or its recovery is retained. A failed MQTT event does not block unrelated incidents. Each recovery waits for its own opening event to be acknowledged. If a database write fails after delivery, the UI keeps the acknowledgement in memory and retries the write before sending more events. A crash before that write succeeds can cause a duplicate; use `id` for deduplication.
+
+Only incidents opened with notifications enabled are eligible. Delivery pauses without verified master ownership. A previously verified remote can still trigger an offline alert while unreachable. After a route change, retries use the current host ID and name only if both the Docker daemon and agent identities match.
 
 ## Container health
 
