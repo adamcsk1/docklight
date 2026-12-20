@@ -169,3 +169,33 @@ func TestIncidentNewOOMDuringRestart(t *testing.T) {
 		t.Fatal("new OOM not visible on Fleet")
 	}
 }
+
+func TestRestartLoopSurvivesLostBaselines(t *testing.T) {
+	f := incidentApp(t)
+	f.tick(t, "")
+	f.c.Diagnostics.RestartCount = 3
+	f.tick(t, restartLoop)
+	f.c.Diagnostics.RestartCount++
+	f.tick(t, restartLoop)
+	f.tracker = incidentTracker{}
+	for range 10 {
+		f.tick(t, restartLoop)
+	}
+	f.tick(t, restartLoop)
+	f.tick(t, "")
+}
+
+func TestFleetAliasOutageAfterRestart(t *testing.T) {
+	a := fleetApp(t)
+	a.fleet[1].FleetSnapshot = a.fleet[0].FleetSnapshot
+	a.verification.Infos["remote"] = a.verification.Infos["main"]
+	if err := a.checkIncidents(&incidentTracker{}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	a.fleet = nil
+	failImageHost(a, 1, "offline")
+	a.collectFleet(t.Context())
+	if rows := a.fleetHosts(time.Now()); len(rows) != 1 || rows[0].Status != fleetOnline {
+		t.Fatal("an offline alias counted as another host after a UI restart")
+	}
+}
