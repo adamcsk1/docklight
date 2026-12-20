@@ -89,7 +89,9 @@ The agent rechecks each selected running container immediately before restarting
 
 On **Containers**, a stack can show `4/4 running` and `1 unhealthy` at the same time. The running count describes processes. The unhealthy count includes only running containers whose Docker health check reports `unhealthy`. Expand a group to see each container's status. **Starting** means Docker is still checking, **No health check** means the check is absent or disabled, and **Health unknown** means the result is unavailable, including on older agents.
 
-Uptime and Docker's restart count reflect the most recent inventory refresh. Select **Reconnect** to refresh them. Start and finish times are shown in UTC when available. Exited, dead or restarting containers can show an exit code, including zero. **OOM killed** appears only when Docker reports an out-of-memory kill. Exit code 137 alone does not establish the cause. The agent does not send health check commands or probe output to the UI.
+**Automatic restarts** counts restarts triggered by Docker's restart policy. A manual start or restart resets the counter to zero. Select **Reconnect** to refresh the count and uptime.
+
+Start and finish times are shown in UTC when available. Exited, dead or restarting containers can show an exit code, including zero. **OOM killed** appears only when Docker reports an out-of-memory kill. Exit code 137 alone does not establish the cause. The agent does not send health check commands or probe output to the UI.
 
 ### Docklight's own health checks
 
