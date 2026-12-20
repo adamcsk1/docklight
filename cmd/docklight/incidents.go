@@ -25,6 +25,8 @@ const (
 type incident struct {
 	ID, Kind, Host, HostName, Container, Name string
 	Opened, Resolved                          time.Time
+	Node, Docker                              string
+	Email, MQTT                               bool
 }
 
 func (i incident) Reason() string {
@@ -134,7 +136,12 @@ func (app *App) checkIncidents(tracker *incidentTracker, now time.Time) error {
 					next.streaks[key] = n
 					return
 				}
-				state.Active[key] = incident{ID: uuid.NewString(), Kind: kind, Host: row.ID, HostName: row.Name, Container: c.ID, Name: c.Name, Opened: now}
+				state.Active[key] = incident{
+					ID: uuid.NewString(), Kind: kind, Host: row.ID, HostName: row.Name, Container: c.ID, Name: c.Name, Opened: now,
+					Node: identity.Node, Docker: identity.Docker,
+					Email: app.cfg.HealthNotifications && app.cfg.Updates.SMTP.Host != "",
+					MQTT:  app.cfg.HealthNotifications && app.cfg.Updates.MQTT.Broker != "",
+				}
 			} else if active && clear {
 				if tracker.streaks[key] == 0 {
 					next.streaks[key] = 1

@@ -55,6 +55,11 @@ func (app *App) fleetLoop(ctx context.Context) {
 			if err := app.checkIncidents(&tracker, time.Now().UTC()); err != nil {
 				log.Print("Cannot read or persist fleet incidents")
 				tracker = incidentTracker{}
+			} else {
+				select {
+				case app.healthWake <- struct{}{}:
+				default:
+				}
 			}
 			delay = app.cfg.FleetInterval
 		}

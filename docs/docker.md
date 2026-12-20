@@ -105,6 +105,14 @@ Two consecutive valid recovery samples resolve an incident. An unavailable agent
 
 Active incidents, verified host bindings and up to 500 recoveries from the last 30 days are stored in the UI database. The latest 20 recoveries appear on Fleet. Restarting the UI clears pending streaks, not active incidents.
 
+### Health notifications
+
+Set `HEALTH_NOTIFICATIONS_ENABLED=true` alongside `FLEET_ENABLED=true` on the coordinating UI. Configure at least one of `smtp.yml` and `mqtt.yml` as described under image updates, and allow outbound access to the chosen services. Image checks can stay disabled. With only fleet monitoring enabled, `mqtt.yml` does not require an image update `topic`.
+
+Email groups new events into a digest. MQTT publishes non-retained QoS 1 JSON to `docklight/health/events`. The `type` is `host_offline`, `container_unhealthy`, `container_restart_loop`, `container_exited`, `container_oom_killed` or `incident_resolved`. A recovery keeps the original `kind` and `incident_id`. Each event has a stable `id`, UTC `at`, host ID and name, and container ID and name when applicable.
+
+The UI records successful deliveries per channel and retries pending events on subsequent collection cycles while the incident or its recovery is retained. A crash after remote acceptance but before the acknowledgement is saved can cause a duplicate; use `id` for deduplication. Only incidents opened with notifications enabled are eligible. Delivery pauses without verified master ownership. A previously verified remote can still trigger an offline alert while unreachable.
+
 ## Container health
 
 On **Containers**, a stack can show `4/4 running` and `1 unhealthy` at the same time. The running count describes processes. The unhealthy count includes only running containers whose Docker health check reports `unhealthy`. Expand a group to see each container's status. **Starting** means Docker is still checking, **No health check** means the check is absent or disabled, and **Health unknown** means the result is unavailable, including on older agents.

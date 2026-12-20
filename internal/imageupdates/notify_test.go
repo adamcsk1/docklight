@@ -42,7 +42,7 @@ func notificationEvent() Event {
 
 func TestSMTPTLSDeliveryAndPartialRefusal(t *testing.T) {
 	for _, implicit := range []bool{false, true} {
-		for _, mode := range []string{"ok", "recipient", "auth", "untrusted-tls", "insecure-tls", "hostname-mismatch", "insecure-hostname", "tls-unavailable"} {
+		for _, mode := range []string{"ok", "health", "recipient", "auth", "untrusted-tls", "insecure-tls", "hostname-mismatch", "insecure-hostname", "tls-unavailable"} {
 			refuse := mode == "recipient"
 			t.Run(strconv.FormatBool(implicit)+"/"+mode, func(t *testing.T) {
 				tlsConfig, ca := testTLS(t)
@@ -140,8 +140,12 @@ func TestSMTPTLSDeliveryAndPartialRefusal(t *testing.T) {
 				event.Host.Name += " – árvíz"
 				second := notificationEvent()
 				second.ID, second.Host.ID, second.Host.Name = "second", "other", "Other host"
-				err = c.Send(context.Background(), []Event{event, second})
-				accepted := mode == "ok" || mode == "insecure-tls" || mode == "insecure-hostname"
+				if mode == "health" {
+					err = c.SendReport(t.Context(), "Agent offline", "Host <script> – árvíz")
+				} else {
+					err = c.Send(context.Background(), []Event{event, second})
+				}
+				accepted := mode == "ok" || mode == "health" || mode == "insecure-tls" || mode == "insecure-hostname"
 				if (err == nil) != accepted {
 					t.Fatalf("SMTP result %v", err)
 				}
@@ -166,6 +170,12 @@ func TestSMTPTLSDeliveryAndPartialRefusal(t *testing.T) {
 					t.Fatal(err)
 				}
 				body := subject + "\n" + plain
+				if mode == "health" {
+					if subject != "[Docklight] Agent offline" || !strings.Contains(plain, "<script> – árvíz") || !strings.Contains(html, "&lt;script&gt;") || strings.Contains(html, "<script>") {
+						t.Fatal("invalid health digest")
+					}
+					return
+				}
 				for _, part := range []string{"Main NAS", "árvíz", "Other host", "nas-main", "192.0.2.10", "web-1", "Stack: web", "Service: app", oldSHA, newSHA, "[Docklight] 2 image updates across 2 hosts"} {
 					if !strings.Contains(body, part) {
 						t.Fatalf("email missing %q: %s", part, body)

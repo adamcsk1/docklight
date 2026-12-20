@@ -109,27 +109,38 @@ func makeDigest(events []Event) digest {
 
 func (c SMTPConfig) message(events []Event) ([]byte, error) {
 	d := makeDigest(events)
+	subject := countLabel(d.Updates, "image update") + " across " + countLabel(len(d.Hosts), "host")
+	var text, html bytes.Buffer
+	if err := textEmail.Execute(&text, d); err != nil {
+		return nil, err
+	}
+	if err := htmlEmail.Execute(&html, d); err != nil {
+		return nil, err
+	}
+	return c.multipartMessage(subject, text.Bytes(), html.Bytes())
+}
+
+func (c SMTPConfig) multipartMessage(subject string, text, html []byte) ([]byte, error) {
+	if strings.ContainsAny(subject, "\r\n") {
+		return nil, fmt.Errorf("invalid email subject")
+	}
 	var body bytes.Buffer
 	related := multipart.NewWriter(&body)
 	var alternatives bytes.Buffer
 	alternative := multipart.NewWriter(&alternatives)
 	for _, part := range []struct {
 		contentType string
-		render      func(*bytes.Buffer) error
+		rendered    []byte
 	}{
-		{"text/plain", func(b *bytes.Buffer) error { return textEmail.Execute(b, d) }},
-		{"text/html", func(b *bytes.Buffer) error { return htmlEmail.Execute(b, d) }},
+		{"text/plain", text},
+		{"text/html", html},
 	} {
-		var rendered bytes.Buffer
-		if err := part.render(&rendered); err != nil {
-			return nil, err
-		}
 		w, err := alternative.CreatePart(textproto.MIMEHeader{"Content-Type": {part.contentType + "; charset=utf-8"}, "Content-Transfer-Encoding": {"quoted-printable"}})
 		if err != nil {
 			return nil, err
 		}
 		encoder := quotedprintable.NewWriter(w)
-		if _, err = encoder.Write(rendered.Bytes()); err != nil {
+		if _, err = encoder.Write(part.rendered); err != nil {
 			return nil, err
 		}
 		if err = encoder.Close(); err != nil {
@@ -162,7 +173,7 @@ func (c SMTPConfig) message(events []Event) ([]byte, error) {
 		return nil, err
 	}
 	var message bytes.Buffer
-	fmt.Fprintf(&message, "From: %s\r\nTo: %s\r\nSubject: [Docklight] %s across %s\r\nDate: %s\r\nMessage-ID: <%s@docklight>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/related;\r\n type=\"multipart/alternative\";\r\n boundary=\"%s\"\r\n\r\n", c.From, strings.Join(c.To, ", "), countLabel(d.Updates, "image update"), countLabel(len(d.Hosts), "host"), time.Now().UTC().Format(time.RFC1123Z), uuid.NewString(), related.Boundary())
+	fmt.Fprintf(&message, "From: %s\r\nTo: %s\r\nSubject: [Docklight] %s\r\nDate: %s\r\nMessage-ID: <%s@docklight>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/related;\r\n type=\"multipart/alternative\";\r\n boundary=\"%s\"\r\n\r\n", c.From, strings.Join(c.To, ", "), subject, time.Now().UTC().Format(time.RFC1123Z), uuid.NewString(), related.Boundary())
 	message.Write(body.Bytes())
 	return message.Bytes(), nil
 }

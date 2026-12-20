@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"errors"
+	"html"
 	"net"
 	"net/smtp"
 	"net/url"
@@ -19,6 +20,18 @@ func (c SMTPConfig) Send(ctx context.Context, events []Event) error {
 		return nil
 	}
 	message, err := c.message(events)
+	return c.sendMessage(ctx, message, err)
+}
+
+// SendReport uses the same MIME envelope and transport as image update digests.
+func (c SMTPConfig) SendReport(ctx context.Context, subject, text string) error {
+	body := `<html lang="en"><body><img alt="Docklight logo" width="48" height="48" src="cid:docklight-logo"><h1>` + html.EscapeString(subject) +
+		`</h1><pre style="white-space:pre-wrap">` + html.EscapeString(text) + `</pre></body></html>`
+	message, err := c.multipartMessage(subject, []byte(text), []byte(body))
+	return c.sendMessage(ctx, message, err)
+}
+
+func (c SMTPConfig) sendMessage(ctx context.Context, message []byte, err error) error {
 	if err != nil {
 		return errors.New("SMTP message encoding failed")
 	}
@@ -94,12 +107,23 @@ func (c SMTPConfig) submit(client *smtp.Client, message []byte) error {
 }
 
 func (c MQTTConfig) Send(ctx context.Context, event Event) error {
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
 	payload, err := json.Marshal(event)
 	if err != nil {
 		return err
 	}
+	return c.Publish(ctx, Publication{Topic: c.Topic, Payload: payload})
+}
+
+type Publication struct {
+	Topic   string
+	Payload []byte
+	Retain  bool
+}
+
+// Publish waits for each QoS 1 acknowledgement before sending the next message.
+func (c MQTTConfig) Publish(ctx context.Context, messages ...Publication) error {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
 	opts := mqtt.NewClientOptions().AddBroker(c.Broker).SetClientID("docklight-" + uuid.NewString()).SetUsername(c.User).SetPassword(c.Password).SetCleanSession(true).SetAutoReconnect(false).SetConnectRetry(false).SetConnectTimeout(10 * time.Second).SetWriteTimeout(10 * time.Second).SetKeepAlive(15 * time.Second).SetOrderMatters(false)
 	broker, err := url.Parse(c.Broker)
 	if err != nil {
@@ -129,8 +153,10 @@ func (c MQTTConfig) Send(ctx context.Context, event Event) error {
 	if err = waitMQTT(ctx, client.Connect()); err != nil {
 		return errors.New("MQTT connection failed")
 	}
-	if err = waitMQTT(ctx, client.Publish(c.Topic, 1, false, payload)); err != nil {
-		return errors.New("MQTT publish not acknowledged")
+	for _, m := range messages {
+		if ctx.Err() != nil || waitMQTT(ctx, client.Publish(m.Topic, 1, m.Retain, m.Payload)) != nil {
+			return errors.New("MQTT publish not acknowledged")
+		}
 	}
 	return nil
 }

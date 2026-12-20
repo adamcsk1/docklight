@@ -1,0 +1,114 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"docklight/internal/imageupdates"
+)
+
+func TestHealthNotificationConfig(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("ADMIN_PASSWORD", "test")
+	t.Setenv("HOSTS_FILE", filepath.Join(dir, "hosts.yml"))
+	t.Setenv("MQTT_FILE", filepath.Join(dir, "mqtt.yml"))
+	t.Setenv("SMTP_FILE", filepath.Join(dir, "smtp.yml"))
+	t.Setenv("IMAGE_UPDATES_ENABLED", "false")
+	t.Setenv("FLEET_ENABLED", "true")
+	t.Setenv("HEALTH_NOTIFICATIONS_ENABLED", "true")
+	if err := os.WriteFile(os.Getenv("HOSTS_FILE"), []byte("hosts:\n  - id: pi\n    name: Pi\n    master: true\n    url: https://pi\n    token: "+strings.Repeat("x", 32)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadConfig(); err == nil {
+		t.Fatal("accepted notifications without a destination")
+	}
+	if err := os.WriteFile(os.Getenv("MQTT_FILE"), []byte("broker: ssl://mqtt.example:8883\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if c, err := loadConfig(); err != nil || c.Updates.Enabled || !c.HealthNotifications || c.Updates.MQTT.Broker == "" {
+		t.Fatal("health-only MQTT configuration failed", err)
+	}
+	t.Setenv("FLEET_ENABLED", "false")
+	if _, err := loadConfig(); err == nil {
+		t.Fatal("accepted alerts without monitoring")
+	}
+}
+
+func TestHealthDeliveryPersistsIndependentAcknowledgements(t *testing.T) {
+	f := incidentApp(t)
+	f.cfg.HealthNotifications = true
+	f.cfg.Updates.SMTP.Host, f.cfg.Updates.MQTT.Broker = "smtp.example", "ssl://mqtt.example:8883"
+	f.tick(t, "")
+	f.host.Status = fleetOffline
+	delete(f.verification.VerifiedHosts, "remote")
+	delete(f.verification.Infos, "remote")
+	f.verification.Errors["remote"] = errMaintenanceUnavailable.Error()
+	f.tick(t, "")
+	f.tick(t, "")
+	f.tick(t, hostOffline)
+	var subjects []string
+	var messages []healthEvent
+	failMQTT, failSMTP := true, false
+	email := func(_ context.Context, subject, body string) error {
+		if !strings.Contains(body, "remote") {
+			t.Fatal("missing host in digest")
+		}
+		subjects = append(subjects, subject)
+		if failSMTP {
+			return errors.New("SMTP unavailable")
+		}
+		return nil
+	}
+	publish := func(_ context.Context, batch ...imageupdates.Publication) error {
+		var e healthEvent
+		if len(batch) != 1 || batch[0].Retain || batch[0].Topic != healthTopic || json.Unmarshal(batch[0].Payload, &e) != nil {
+			t.Fatal("wrong publication")
+		}
+		messages = append(messages, e)
+		if failMQTT {
+			return errors.New("no PUBACK")
+		}
+		return nil
+	}
+	deliver := func() error { return f.deliverHealth(t.Context(), f.now, email, publish) }
+	f.verification.Conflict = true
+	if deliver() != nil || len(subjects)+len(messages) != 0 {
+		t.Fatal("conflict did not pause delivery")
+	}
+	f.verification.Conflict = false
+	f.verification.Errors["remote"] = errMaintenanceTLS.Error()
+	if deliver() != nil || len(subjects)+len(messages) != 0 {
+		t.Fatal("TLS error treated as offline")
+	}
+	f.verification.Errors["remote"] = errMaintenanceUnavailable.Error()
+	if deliver() == nil || len(subjects) != 1 || len(messages) != 1 {
+		t.Fatal("missing offline attempt")
+	}
+	failMQTT = false
+	// Restart with the same database and newly verified master.
+	f.App = &App{db: f.db, cfg: f.cfg, fleet: f.fleet, verification: f.verification, verifiedAt: f.verifiedAt}
+	if deliver() != nil || deliver() != nil || len(subjects) != 1 || len(messages) != 2 || messages[0] != messages[1] || messages[0].Type != hostOffline {
+		t.Fatal("attempt identity or channel acknowledgement lost")
+	}
+	f.host.Status = fleetOnline
+	f.verification.VerifiedHosts["remote"] = true
+	info := f.verification.Infos["remote"]
+	info.HostID, info.State.NodeID = f.host.HostID, f.host.NodeID
+	f.verification.Infos["remote"] = info
+	delete(f.verification.Errors, "remote")
+	f.tick(t, hostOffline)
+	f.tick(t, "")
+	failSMTP = true
+	if deliver() == nil || len(messages) != 3 || messages[2].Type != "incident_resolved" || messages[2].Incident != messages[0].Incident {
+		t.Fatal("missing MQTT recovery despite SMTP failure")
+	}
+	failSMTP = false
+	if deliver() != nil || deliver() != nil || len(subjects) != 3 || len(messages) != 3 || subjects[2] != "Recovered: Agent offline" {
+		t.Fatal("retried the wrong channel")
+	}
+}

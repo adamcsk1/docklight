@@ -85,27 +85,33 @@ func Load(enabled, interval, smtpFile, mqttFile string) (Config, error) {
 	if !c.Enabled {
 		return c, nil
 	}
+	err = c.LoadNotifications(smtpFile, mqttFile)
+	return c, err
+}
+
+// LoadNotifications also supports fleet-only installations without registry checks.
+func (c *Config) LoadNotifications(smtpFile, mqttFile string) error {
 	smtpPresent, err := readYAML(smtpFile, &c.SMTP)
 	if err != nil {
-		return c, err
+		return err
 	}
 	mqttPresent, err := readYAML(mqttFile, &c.MQTT)
 	if err != nil {
-		return c, err
+		return err
 	}
 	if smtpPresent && c.SMTP.Host == "" {
-		return c, errors.New("SMTP host is required in smtp.yml")
+		return errors.New("SMTP host is required in smtp.yml")
 	}
 	if mqttPresent && c.MQTT.Broker == "" {
-		return c, errors.New("MQTT broker is required in mqtt.yml")
+		return errors.New("MQTT broker is required in mqtt.yml")
+	}
+	if mqttPresent && !c.Enabled && c.MQTT.Topic == "" {
+		c.MQTT.Topic = "docklight/image-updates"
 	}
 	if err = c.SMTP.validate(); err != nil {
-		return c, err
+		return err
 	}
-	if err = c.MQTT.validate(); err != nil {
-		return c, err
-	}
-	return c, nil
+	return c.MQTT.validate()
 }
 
 func (c *SMTPConfig) validate() error {
