@@ -4,22 +4,23 @@ package management
 import "time"
 
 type Container struct {
-	ID               string
-	Name             string
-	Image            string
-	ImageID          string
-	State            string
-	Project          string
-	Service          string
-	OneOff           bool `json:",omitempty"`
-	AutoRemove       bool `json:",omitempty"`
-	Protected        bool
-	ComposeAvailable bool
-	Buildable        bool
-	BuildError       string
-	Diagnostics      *ContainerDiagnostics `json:",omitempty"`
-	HostNetwork      bool                  `json:",omitempty"`
-	Ports            map[string][]string   `json:",omitempty"` // Container port/protocol to host bindings and routed publications.
+	ID                  string
+	Name                string
+	Image               string
+	ImageID             string
+	State               string
+	Project             string
+	Service             string
+	OneOff              bool `json:",omitempty"`
+	AutoRemove          bool `json:",omitempty"`
+	InfiniteStopTimeout bool `json:",omitempty"`
+	Protected           bool
+	ComposeAvailable    bool
+	Buildable           bool
+	BuildError          string
+	Diagnostics         *ContainerDiagnostics `json:",omitempty"`
+	HostNetwork         bool                  `json:",omitempty"`
+	Ports               map[string][]string   `json:",omitempty"` // Container port/protocol to host bindings and routed publications.
 }
 
 // ContainerDiagnostics is absent on older agents. Docker probe output stays on the host.

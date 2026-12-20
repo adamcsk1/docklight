@@ -70,6 +70,7 @@ type inspectContainer struct {
 	Config                  struct {
 		Image        string
 		Labels       map[string]string
+		StopTimeout  int
 		Healthcheck  *struct{ Test []string }
 		ExposedPorts map[string]struct{}
 	}
@@ -220,6 +221,7 @@ func (e *Engine) enrichContainers(ctx context.Context, containers []inspectConta
 		view.Ports = c.ports()
 		view.OneOff = c.oneOff()
 		view.AutoRemove = c.HostConfig.AutoRemove
+		view.InfiniteStopTimeout = c.Config.StopTimeout < 0
 		t, err := e.composeTarget(c)
 		view.ComposeAvailable = err == nil
 		if err != nil {

@@ -371,6 +371,12 @@ func TestProtectedAndUnsafeActionsNeverMutate(t *testing.T) {
 			second.ID, second.Name, second.HostConfig.AutoRemove = "second", "/web-2", true
 			f.containers = append(f.containers, second)
 		}},
+		{"restart infinite stop timeout", Action{Kind: "container", ID: testID, Operation: "restart"}, func(f *fixture) { f.containers[0].Config.StopTimeout = -1 }},
+		{"restart infinite stop timeout last", Action{Kind: "container", ID: testID, Operation: "restart", Scope: "stack"}, func(f *fixture) {
+			second := f.containers[0]
+			second.ID, second.Name, second.Config.StopTimeout = "second", "/web-2", -1
+			f.containers = append(f.containers, second)
+		}},
 		{"restart without service label", Action{Kind: "container", ID: testID, Operation: "restart", Scope: "service"}, func(f *fixture) { delete(f.containers[0].Config.Labels, ServiceLabel) }},
 		{"restart stack via one-off task", Action{Kind: "container", ID: testID, Operation: "restart", Scope: "stack"}, func(f *fixture) { f.containers[0].Config.Labels[OneOffLabel] = "true" }},
 		{"partial ID", Action{Kind: "container", ID: testID[:12], Operation: "stop"}, nil},
@@ -431,7 +437,9 @@ func TestRestartTargetsRunningContainersOnly(t *testing.T) {
 		f.containers = append(f.containers, c)
 	}
 	add("replica", "web", "web", "running")
+	f.containers[len(f.containers)-1].Config.StopTimeout = 30
 	add("stopped", "web", "web", "exited")
+	f.containers[len(f.containers)-1].Config.StopTimeout = -1
 	add("paused", "web", "worker", "paused")
 	add("worker", "web", "worker", "running")
 	add("other", "other", "web", "running")
@@ -441,14 +449,20 @@ func TestRestartTargetsRunningContainersOnly(t *testing.T) {
 	add("temporary-task", "web", "web", "running")
 	f.containers[len(f.containers)-1].Config.Labels[OneOffLabel] = "True"
 	f.containers[len(f.containers)-1].HostConfig.AutoRemove = true
+	add("infinite-task", "web", "web", "running")
+	f.containers[len(f.containers)-1].Config.Labels[OneOffLabel] = "True"
+	f.containers[len(f.containers)-1].Config.StopTimeout = -1
 	add("no-service", "web", "", "running")
 	inv, err := f.e.Inventory(t.Context())
 	if err != nil || !inv.Capabilities.Restart {
 		t.Fatalf("restart capability missing: %v", err)
 	}
 	for _, c := range inv.Containers {
-		if c.OneOff != (c.ID == "task" || c.ID == "temporary-task") || c.AutoRemove != (c.ID == "temporary-task") {
+		if c.OneOff != (c.ID == "task" || c.ID == "temporary-task" || c.ID == "infinite-task") || c.AutoRemove != (c.ID == "temporary-task") {
 			t.Fatalf("wrong task or auto-remove status for %s", c.ID)
+		}
+		if c.InfiniteStopTimeout != (c.ID == "infinite-task" || c.ID == "stopped") {
+			t.Fatalf("wrong stop timeout status for %s", c.ID)
 		}
 	}
 	for _, tc := range []struct {

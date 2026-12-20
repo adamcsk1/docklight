@@ -96,9 +96,14 @@ func (e *Engine) Execute(ctx context.Context, a Action, out io.Writer) error {
 				fmt.Fprintf(out, "Skipped %s: not a service replica\n", c.ID)
 				continue
 			}
-			// A failed start can remove an --rm container and its anonymous volumes.
-			if a.Operation == "restart" && c.State.Status == "running" && c.HostConfig.AutoRemove {
-				return fmt.Errorf("cannot restart %s: Docker auto-removal (--rm) is enabled", c.ID)
+			if a.Operation == "restart" && c.State.Status == "running" {
+				// A failed start can remove an --rm container and its anonymous volumes.
+				if c.HostConfig.AutoRemove {
+					return fmt.Errorf("cannot restart %s: Docker auto-removal (--rm) is enabled", c.ID)
+				}
+				if c.Config.StopTimeout < 0 {
+					return fmt.Errorf("cannot restart %s: Docker could wait indefinitely for shutdown (--stop-timeout=%d)", c.ID, c.Config.StopTimeout)
+				}
 			}
 			if a.Operation == "delete" && c.State.Status != "exited" && c.State.Status != "created" && c.State.Status != "dead" {
 				return errors.New("stop containers before deletion")
