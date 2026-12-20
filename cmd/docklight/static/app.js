@@ -646,9 +646,22 @@ function initPage(states, accepted = false) {
         if (document.hidden || fleet.contains(document.activeElement)) return;
         const response = await fetch(location.href, { cache: "no-store" });
         if (loginRedirect(response)) return;
-        const next = parsePage(await response.text()).querySelector("[data-fleet-results]");
+        const page = parsePage(await response.text());
+        const next = page.querySelector("[data-fleet-results]");
         if (signal.aborted || fleet.contains(document.activeElement)) return;
         if (!response.ok || !next) throw new Error();
+        const previous = document.querySelector("[data-master-conflict]");
+        const conflict = page.querySelector("[data-master-conflict]");
+        if (previous?.textContent !== conflict?.textContent) {
+          previous?.remove();
+          if (conflict) document.querySelector(".fleet-filters").before(conflict);
+          fleet.closest("[data-dashboard]").toggleAttribute("data-dashboard-error", !!conflict);
+          const link = document.querySelector("[data-maintenance-link]");
+          const nextLink = page.querySelector("[data-maintenance-link]");
+          if (link === document.activeElement) document.querySelector("h1").focus({ preventScroll: true });
+          link?.remove();
+          if (nextLink) document.querySelector(".nav").append(nextLink);
+        }
         const open = new Set([...fleet.querySelectorAll("details[open]")].map(el => el.dataset.fleetHost));
         for (const host of next.querySelectorAll("details")) host.open = open.has(host.dataset.fleetHost);
         fleet.replaceChildren(...next.childNodes);
