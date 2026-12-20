@@ -14,6 +14,7 @@ Small, single-admin Docker manager for a home lab. One password-protected web UI
 - Delete selected unused images, volumes and networks. Referenced resources remain read-only, including references from stopped containers.
 - Update Docklight and its agents through detached helpers.
 - Optionally check deployed image tags from the master coordinator, show update badges, and notify by email and MQTT without pulling or deploying images.
+- Enable [Fleet monitoring](docs/docker.md#fleet-monitoring) for a cross-host dashboard, incident history, email and MQTT health alerts, and read-only Home Assistant discovery.
 - Connect to remote agents over verified SSH using a dedicated key or password file, without a VPN, sidecar or local forwarded port.
 - Show progress and errors for the current operation, restoring it from the agent after a reload or UI restart, without an Activity menu or history list.
 - Use separate container, cleanup and maintenance screens, with expandable secondary actions and touch-sized mobile controls.

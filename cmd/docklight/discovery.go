@@ -88,7 +88,7 @@ func (app *App) discoveryMessages(v fleetView) ([]imageupdates.Publication, erro
 		}
 		var running, stopped, bad, updates any
 		if status == fleetOnline {
-			running, stopped, bad = counts.Running, counts.Total-counts.Running, counts.Unhealthy
+			running, stopped, bad = counts.Running, counts.Stopped, counts.Unhealthy
 			if app.imageMonitor != nil && counts.UnknownUpdates == 0 {
 				updates = counts.Updates
 			}

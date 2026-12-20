@@ -10,7 +10,7 @@ import (
 )
 
 type fleetCounts struct {
-	Running, Total, Unhealthy, Updates, UnknownUpdates int
+	Running, Stopped, Total, Unhealthy, Updates, UnknownUpdates int
 }
 
 type fleetHostView struct {
@@ -58,13 +58,6 @@ func (app *App) fleetView(query url.Values, now time.Time) fleetView {
 		v.Hosts++
 		matchHost := v.Filter == "" || v.Filter == row.ID || slices.Contains(row.aliases, v.Filter)
 		if row.Status != fleetOnline {
-			// A verified identity survives a UI restart even if the agent is down.
-			if id := state.Hosts[row.ID]; err == nil && h.HostID == "" && id.Docker != "" {
-				host, _ := app.host(row.ID)
-				if id.Endpoint == host.monitorEndpoint() {
-					h.HostID, h.NodeID = id.Docker, id.Node
-				}
-			}
 			if row.Status == fleetOffline {
 				v.Offline++
 			}
@@ -88,8 +81,11 @@ func (app *App) fleetView(query url.Values, now time.Time) fleetView {
 		for _, c := range data.Inventory.Containers {
 			h.Total++
 			unhealthy := c.State == "running" && c.Diagnostics.Health == "unhealthy"
-			if c.State == "running" {
+			switch c.State {
+			case "running":
 				h.Running++
+			case "exited", "created", "dead":
+				h.Stopped++
 			}
 			if unhealthy {
 				h.Unhealthy++

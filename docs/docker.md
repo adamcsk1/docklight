@@ -125,7 +125,7 @@ HOME_ASSISTANT_DISCOVERY_PREFIX: homeassistant
 
 Discovery defaults to off and works independently of email, health event delivery and registry checks. The optional prefix must match Home Assistant. Each segment accepts letters, digits, hyphens and underscores. The UI publishes a read-only fleet device and a device for each verified Docker host. There are no switches or per-container entities.
 
-The fleet device reports online and offline hosts, running and unhealthy containers, available container updates, active incidents and a problem indicator. Host devices report connectivity, running, stopped and unhealthy containers, updates and incidents. Offline container counts and disabled or incomplete image checks are unknown. Fleet totals cover online hosts.
+The fleet device reports online and offline hosts, running and unhealthy containers, available container updates, active incidents and a problem indicator. Host devices report connectivity, running, stopped and unhealthy containers, updates and incidents. Stopped includes `exited`, `created` and `dead`, excluding paused and restarting containers. Offline container counts and disabled or incomplete image checks are unknown. Fleet totals cover online hosts.
 
 Device configuration is retained on `<prefix>/device/docklight_<installation>[_<host>]/config`. State on `docklight/<device>/state` is not retained and expires after three collection intervals. Each cycle reconnects and republishes discovery and state with QoS 1. Removing a host clears its retained configuration on the next verified cycle. Keep the UI database to preserve device identities and cleanup tracking. Disabling discovery stops publishing; remove any remaining retained configuration on the broker if decommissioning an installation.
 
@@ -513,6 +513,8 @@ Only one agent instance may use a given data directory and Docker daemon for mut
 ## Environment
 
 UI: `ADDR` (`:8080`), `BASE_URL` (`/`), required `ADMIN_PASSWORD`, `DB_PATH` (`/data/sessions.db`), `HOSTS_FILE` (`/data/hosts.yml`), `COOKIE_SECURE` (`false`), `IMAGE_UPDATES_ENABLED` (`false`), `IMAGE_UPDATES_INTERVAL` (`6h`), `SMTP_FILE` (`/data/smtp.yml`), `MQTT_FILE` (`/data/mqtt.yml`), optional `DOCKER_CONFIG` for dedicated registry credentials. Login is password-only.
+
+Optional [fleet monitoring](#fleet-monitoring) on the coordinating UI: `FLEET_ENABLED` (`false`), `FLEET_INTERVAL` (`60s`), `HEALTH_NOTIFICATIONS_ENABLED` (`false`), `HOME_ASSISTANT_DISCOVERY_ENABLED` (`false`) and `HOME_ASSISTANT_DISCOVERY_PREFIX` (`homeassistant`).
 
 Agent: `ADDR` (`:8081`), required `AGENT_TOKEN`, `STACKS_ROOT` (`/stacks`), `DATA_DIR` (`/data`), optional paired `TLS_CERT`/`TLS_KEY`. Operations have a ten-minute timeout, except Build (two hours). A restart already in progress can finish after the deadline. Compose paths must be absolute and resolve within `STACKS_ROOT`; symlink escapes are rejected.
 

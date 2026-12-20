@@ -101,14 +101,39 @@ func TestDiscoveryDeviceAndState(t *testing.T) {
 	}
 	remote := batch[4].Topic
 	f.host.Containers[0].ID = "recreated"
-	f.host.HostID, f.host.NodeID = "", ""
+	f.host.Status, f.host.Seen = fleetOnline, f.now
 	if err := f.publishDiscovery(t.Context(), f.now, publish); err != nil || len(batch) != 6 || batch[4].Topic != remote {
+		t.Fatal("container recreation changed a device ID", err)
+	}
+	f.fleet = nil
+	failImageHost(f.App, 1, "offline")
+	f.collectFleet(t.Context())
+	if err := f.publishDiscovery(t.Context(), time.Now(), publish); err != nil || len(batch) != 6 || batch[4].Topic != remote {
 		t.Fatal("offline identity lost across UI restart", err)
 	}
 	f.verification.Conflict = true
 	batch = nil
 	if err := f.publishDiscovery(t.Context(), f.now, publish); err != nil || batch != nil {
 		t.Fatal("published despite master conflict")
+	}
+}
+
+func TestDiscoveryStoppedCounts(t *testing.T) {
+	a := fleetApp(t)
+	a.cfg.DiscoveryPrefix = "homeassistant"
+	row := &a.fleet[0]
+	for _, status := range []string{"paused", "restarting", "exited", "dead", "created"} {
+		c := row.Containers[0]
+		c.ID, c.State = status, status
+		row.Containers = append(row.Containers, c)
+	}
+	batch, err := a.discoveryMessages(a.fleetView(nil, time.Now()))
+	if err != nil || len(batch) != 6 {
+		t.Fatal("expected discovery messages", err)
+	}
+	var counts struct{ Running, Stopped int }
+	if json.Unmarshal(batch[3].Payload, &counts) != nil || counts.Running != 1 || counts.Stopped != 3 {
+		t.Fatal("paused or restarting containers counted as stopped", counts)
 	}
 }
 
