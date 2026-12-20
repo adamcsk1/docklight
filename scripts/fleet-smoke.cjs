@@ -18,6 +18,18 @@ const assert = require("node:assert/strict");
       const hosts = page.locator("[data-fleet-host]");
       await hosts.first().waitFor();
       assert.equal(await hosts.count(), 2);
+      if (javaScriptEnabled) {
+        const conflict = page.getByRole("alert").filter({ hasText: "Another coordinator" });
+        const maintenance = page.getByRole("link", { name: "maintenance", exact: true });
+        await page.getByLabel("Container name").focus();
+        await page.setExtraHTTPHeaders({ "X-Test-Conflict": "Another coordinator" });
+        await conflict.waitFor();
+        assert.equal(await maintenance.count(), 0);
+        await page.setExtraHTTPHeaders({});
+        await conflict.waitFor({ state: "hidden" });
+        await maintenance.waitFor();
+        assert(await page.getByLabel("Container name").evaluate(el => el === document.activeElement));
+      }
       await page.getByLabel("Filter by host").selectOption("remote");
       await page.getByLabel("Container name").fill("api");
       await page.getByRole("button", { name: "Refresh fleet" }).press("Enter");

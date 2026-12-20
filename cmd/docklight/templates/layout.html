@@ -30,7 +30,7 @@
       {{if .FleetEnabled}}<a href="{{.Base}}/?host={{.HostID}}&amp;view=fleet{{if .Full}}&amp;full=1{{end}}" {{if eq .View "fleet"}}aria-current="page"{{end}}>fleet</a>{{end}}
       <a href="{{.Base}}/?host={{.HostID}}{{if .Full}}&amp;full=1{{end}}" {{if not .View}}aria-current="page"{{end}}>containers</a>
       <a href="{{.Base}}/?host={{.HostID}}&amp;view=cleanup{{if .Full}}&amp;full=1{{end}}" {{if eq .View "cleanup"}}aria-current="page"{{end}}>cleanup</a>
-      {{if and .Master (not .Blocked)}}<a href="{{.Base}}/?host={{.HostID}}&amp;view=maintenance{{if .Full}}&amp;full=1{{end}}" {{if eq .View "maintenance"}}aria-current="page"{{end}}>maintenance</a>{{end}}
+      {{if and .Master (not .Blocked)}}<a data-maintenance-link href="{{.Base}}/?host={{.HostID}}&amp;view=maintenance{{if .Full}}&amp;full=1{{end}}" {{if eq .View "maintenance"}}aria-current="page"{{end}}>maintenance</a>{{end}}
     </nav>
     <form method="post" action="{{.Base}}/logout">
       {{template "csrf" .}}
