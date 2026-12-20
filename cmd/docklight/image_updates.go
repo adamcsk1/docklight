@@ -117,6 +117,10 @@ func (app *App) coordinatorVerified() bool {
 }
 
 func (app *App) imageUpdateHostAllowed(id, node string) bool {
+	return app.verifiedAgent(id, node, "")
+}
+
+func (app *App) verifiedAgent(id, node, docker string) bool {
 	master := app.masterHost()
 	if master == nil {
 		return false
@@ -126,7 +130,8 @@ func (app *App) imageUpdateHostAllowed(id, node string) bool {
 	v, checked := app.verification, app.verifiedAt
 	return !v.Conflict && v.VerifiedHosts[master.ID] && v.VerifiedHosts[id] &&
 		!checked.IsZero() && time.Since(checked) <= 2*time.Minute && !time.Now().Before(checked) &&
-		(node == "" || v.Infos[id].State.NodeID == node)
+		(node == "" || v.Infos[id].State.NodeID == node) &&
+		(docker == "" || v.Infos[id].HostID == docker)
 }
 
 func (app *App) populateImageUpdates(h *Host, d *PageData) {

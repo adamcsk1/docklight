@@ -23,6 +23,7 @@ const (
 )
 
 type incident struct {
+	LastRestart                               time.Time `json:",omitzero"`
 	ID, Kind, Host, HostName, Container, Name string
 	Opened, Resolved                          time.Time
 	Node, Docker                              string
@@ -102,7 +103,8 @@ func (app *App) checkIncidents(tracker *incidentTracker, now time.Time) error {
 	}
 	next := incidentTracker{map[string]int{}, map[string]observation{}, map[string]string{}}
 	keep := map[string]bool{}
-	for _, row := range app.fleetHosts(now) {
+	endpoints := app.fleetEndpoints(now)
+	for _, row := range endpoints {
 		h, _ := app.host(row.ID)
 		identity := state.Hosts[row.ID]
 		if row.Status == fleetOnline {
@@ -112,6 +114,12 @@ func (app *App) checkIncidents(tracker *incidentTracker, now time.Time) error {
 		}
 		state.Hosts[row.ID] = identity
 		keep[row.ID] = true
+	}
+	for _, row := range distinctFleetHosts(endpoints) {
+		if !keep[row.ID] {
+			continue
+		}
+		identity := state.Hosts[row.ID]
 		prefix := identity.Docker + "/" + identity.Node + "/"
 		for key, i := range state.Active {
 			if strings.HasPrefix(key, prefix) {
@@ -195,7 +203,13 @@ func (app *App) checkIncidents(tracker *incidentTracker, now time.Time) error {
 				current.Increases = current.Increases[len(current.Increases)-3:]
 			}
 			next.previous[key] = current
-			observe(c, restartLoop, len(current.Increases) >= 3, current.Running && current.Restarts == prev.Restarts && len(current.Increases) == 0, 1)
+			loopKey := key + "/" + restartLoop
+			quiet := current.Restarts == prev.Restarts && now.Sub(state.Active[loopKey].LastRestart) > 10*time.Minute
+			observe(c, restartLoop, len(current.Increases) >= 3, current.Running && quiet, 1)
+			if i, ok := state.Active[loopKey]; ok && current.Restarts > prev.Restarts {
+				i.LastRestart = now
+				state.Active[loopKey] = i
+			}
 		}
 		// Retirement is not evidence that the old container recovered.
 		for key, i := range state.Active {
