@@ -20,6 +20,8 @@ const (
 	restartLoop = "container_restart_loop"
 	exited      = "container_exited"
 	oomKilled   = "container_oom_killed"
+
+	restartWindow = 10 * time.Minute
 )
 
 type incident struct {
@@ -81,14 +83,19 @@ type observation struct {
 	Finished  time.Time
 	Restarts  int
 	Increases []time.Time
-	At        time.Time
+}
+
+type hostObservation struct {
+	at         time.Time
+	operation  string
+	containers map[string]observation
+	gap        bool
 }
 
 // Only the fleet loop advances these baselines. A restart breaks consecutive samples.
 type incidentTracker struct {
-	streaks    map[string]int
-	previous   map[string]observation
-	operations map[string]string
+	streaks  map[string]int
+	previous map[string]hostObservation
 }
 
 func (app *App) checkIncidents(tracker *incidentTracker, now time.Time) error {
@@ -100,7 +107,7 @@ func (app *App) checkIncidents(tracker *incidentTracker, now time.Time) error {
 	if err != nil {
 		return err
 	}
-	next := incidentTracker{map[string]int{}, map[string]observation{}, map[string]string{}}
+	next := incidentTracker{map[string]int{}, map[string]hostObservation{}}
 	oldHosts, oldActive := state.Hosts, state.Active
 	state.Hosts = make(map[string]monitoredHost, len(oldHosts))
 	state.Active = make(map[string]incident, len(oldActive))
@@ -135,6 +142,12 @@ func (app *App) checkIncidents(tracker *incidentTracker, now time.Time) error {
 		if maintenance[identity.Docker] {
 			continue
 		}
+		last, known := tracker.previous[prefix]
+		if row.Status != fleetOnline && known && !now.Before(last.at) && now.Sub(last.at) <= restartWindow {
+			// A cumulative restart counter can bridge a gap; consecutive checks cannot.
+			last.gap = true
+			next.previous[prefix] = last
+		}
 		if row.Status != fleetOnline && row.Status != fleetOffline {
 			continue
 		}
@@ -166,22 +179,19 @@ func (app *App) checkIncidents(tracker *incidentTracker, now time.Time) error {
 		if row.Status != fleetOnline || row.Busy {
 			continue
 		}
-		next.operations[prefix] = row.LastOperation
-		last, known := tracker.operations[prefix]
-		changed := known && last != row.LastOperation
-		present := map[string]bool{}
+		changed := known && last.operation != row.LastOperation
+		present := make(map[string]observation, len(row.Containers))
+		next.previous[prefix] = hostObservation{at: now, operation: row.LastOperation, containers: present}
 		for _, c := range row.Containers {
 			if c.OneOff || c.Excluded {
 				continue
 			}
-			present[c.ID] = true
-			key := prefix + c.ID
-			prev, seen := tracker.previous[key]
+			prev, seen := last.containers[c.ID]
 			d := c.Diagnostics
-			current := observation{Running: c.State == "running", OOM: d.OOMKilled, Finished: d.FinishedAt, Restarts: d.RestartCount, At: now}
-			next.previous[key] = current
+			current := observation{Running: c.State == "running", OOM: d.OOMKilled, Finished: d.FinishedAt, Restarts: d.RestartCount}
+			present[c.ID] = current
 			// A gap can erase the sample baseline, but not an active loop's quiet window.
-			loopKey := key + "/" + restartLoop
+			loopKey := prefix + c.ID + "/" + restartLoop
 			if i, ok := state.Active[loopKey]; ok && (i.RestartCount == nil || *i.RestartCount != current.Restarts) {
 				i.LastRestart, i.RestartCount = now, new(current.Restarts)
 				state.Active[loopKey] = i
@@ -190,19 +200,19 @@ func (app *App) checkIncidents(tracker *incidentTracker, now time.Time) error {
 				continue
 			}
 			observe(c, unhealthy, current.Running && d.Health == "unhealthy", current.Running && d.Health == "healthy", 2)
-			badExit := c.State == "exited" || c.State == "dead" || c.State == "restarting"
+			badExit := !last.gap && (c.State == "exited" || c.State == "dead" || c.State == "restarting")
 			newOOM := seen && badExit && d.OOMKilled && (prev.Running || !prev.OOM || d.FinishedAt.After(prev.Finished))
 			observe(c, oomKilled, newOOM, current.Running, 1)
 			observe(c, exited, prev.Running && badExit && !d.OOMKilled && d.ExitCode != nil && *d.ExitCode != 0, current.Running, 1)
-			if !seen || now.Before(prev.At) || current.Restarts < prev.Restarts {
+			if !seen || now.Before(last.at) || current.Restarts < prev.Restarts {
 				continue
 			}
 			for _, at := range prev.Increases {
-				if now.Sub(at) <= 10*time.Minute {
+				if now.Sub(at) <= restartWindow {
 					current.Increases = append(current.Increases, at)
 				}
 			}
-			if now.Sub(prev.At) <= 10*time.Minute {
+			if now.Sub(last.at) <= restartWindow {
 				for range min(3, current.Restarts-prev.Restarts) {
 					current.Increases = append(current.Increases, now)
 				}
@@ -210,13 +220,13 @@ func (app *App) checkIncidents(tracker *incidentTracker, now time.Time) error {
 			if len(current.Increases) > 3 {
 				current.Increases = current.Increases[len(current.Increases)-3:]
 			}
-			next.previous[key] = current
-			quiet := current.Restarts == prev.Restarts && now.Sub(state.Active[loopKey].LastRestart) > 10*time.Minute
+			present[c.ID] = current
+			quiet := !last.gap && current.Restarts == prev.Restarts && now.Sub(state.Active[loopKey].LastRestart) > restartWindow
 			observe(c, restartLoop, len(current.Increases) >= 3, current.Running && quiet, 1)
 		}
 		// Retirement is not evidence that the old container recovered.
 		for key, i := range state.Active {
-			if i.Host == row.ID && i.Container != "" && !present[i.Container] {
+			if _, found := present[i.Container]; i.Host == row.ID && i.Container != "" && !found {
 				delete(state.Active, key)
 			}
 		}
