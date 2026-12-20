@@ -15,6 +15,7 @@ type fleetHost struct {
 	management.FleetSnapshot
 	Checked, Seen time.Time
 	Status        string
+	aliases       []string
 }
 
 const (
@@ -165,8 +166,12 @@ func (app *App) fleetHosts(now time.Time) []fleetHost {
 		}
 		if row.HostID != "" {
 			if index, exists := byDocker[row.HostID]; exists {
+				current := &hosts[index]
 				if hosts[index].Status != fleetOnline && row.Status == fleetOnline {
-					hosts[index] = row
+					row.aliases = append(current.aliases, current.ID)
+					*current = row
+				} else {
+					current.aliases = append(current.aliases, row.ID)
 				}
 				continue
 			}
