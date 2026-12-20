@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -19,13 +18,12 @@ func TestDockerIntegration(t *testing.T) {
 		t.Skip("set DOCKLIGHT_TEST_DOCKER_HOST to disposable DinD daemon")
 	}
 	ctx := context.Background()
+	// Compose's Buildx subprocess must use the same isolated daemon as the CLI.
+	t.Setenv("DOCKER_HOST", host)
+	t.Setenv("DOCKER_CONTEXT", "")
+	t.Setenv("BUILDX_BUILDER", "default")
 	run := func(ctx context.Context, dir string, out io.Writer, args ...string) error {
-		cmd := exec.CommandContext(ctx, "docker", append([]string{"--host", host}, args...)...)
-		// Compose's Buildx subprocess must use the same isolated daemon as the CLI.
-		cmd.Env = append(os.Environ(), "DOCKER_HOST="+host, "DOCKER_CONTEXT=", "BUILDX_BUILDER=default")
-		cmd.Dir = dir
-		cmd.Stdout, cmd.Stderr = out, out
-		return cmd.Run()
+		return Command(ctx, dir, out, append([]string{"--host", host}, args...)...)
 	}
 	docker := func(args ...string) string {
 		t.Helper()
@@ -41,7 +39,7 @@ func TestDockerIntegration(t *testing.T) {
 	}
 	root := t.TempDir()
 	file := filepath.Join(root, "compose.yml")
-	content := "services:\n  web:\n    image: docklight-test-image:mutable\n    command: [sh, -c, 'sleep 3600']\n    environment:\n      DEPLOYMENT: ${DEPLOYMENT:-wrong}\n    volumes: [data:/data]\nvolumes:\n  data: {}\n"
+	content := "services:\n  web:\n    image: docklight-test-image:mutable\n    command: [sh, -c, 'echo log-stdout; echo log-stderr >&2; exec sleep 3600']\n    environment:\n      DEPLOYMENT: ${DEPLOYMENT:-wrong}\n    volumes: [data:/data]\nvolumes:\n  data: {}\n"
 	envFile := filepath.Join(root, "production.env")
 	if err := os.WriteFile(envFile, []byte("DEPLOYMENT=production\n"), 0600); err != nil {
 		t.Fatal(err)
@@ -141,6 +139,42 @@ func TestDockerIntegration(t *testing.T) {
 	if err = e.Execute(ctx, Action{Kind: "container", ID: newID, Operation: "stop"}, &output); err != nil {
 		t.Fatal(err)
 	}
+	t.Run("container-logs", func(t *testing.T) {
+		server, err := NewServer(e, testToken)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := agentRequest(server, "GET", "/v1/containers/"+newID+"/logs?tail=100&timestamps=true", "", testToken)
+		if w.Code != 200 || !strings.Contains(w.Body.String(), "Z log-stdout") || !strings.Contains(w.Body.String(), "Z log-stderr") {
+			t.Fatalf("stopped container logs: HTTP %d %q", w.Code, w.Body.String())
+		}
+		const message = "Error grabbing logs: application text"
+		// A split first line and enough ordinary lines to exceed 256 KiB only in JSON.
+		tty := docker("run", "-td", "alpine:3.23", "sh", "-c", `
+			printf 'Error grabbing logs: %16980s\n' first
+			for i in $(seq 1 497); do printf '%448d\n' "$i"; done
+			echo "$1"`, "sh", message)
+		t.Cleanup(func() { _ = run(ctx, "", io.Discard, "container", "rm", "-f", tty) })
+		docker("wait", tty)
+		// Inherited format preferences must not turn the display read into JSON.
+		t.Setenv("DOCKER_CUSTOM_HEADERS", "Accept=application/jsonl")
+		for _, option := range []string{"", "?timestamps=true"} {
+			w = agentRequest(server, "GET", "/v1/containers/"+tty+"/logs"+option, "", testToken)
+			text := w.Body.String()
+			if w.Code != 200 || w.Header().Get(LogTruncatedHeader) != "" || strings.Count(text, "Error grabbing logs: ") != 2 ||
+				!strings.Contains(text, "first") || !strings.HasSuffix(strings.TrimSpace(text), message) {
+				t.Fatalf("legitimate TTY message lost: HTTP %d, %d bytes", w.Code, w.Body.Len())
+			}
+		}
+		// The original container is gone, but Docker still resolves its ID as a name.
+		alias := docker("run", "-d", "--name", id, "alpine:3.23", "echo", "different container")
+		t.Cleanup(func() { _ = run(ctx, "", io.Discard, "container", "rm", "-f", alias) })
+		docker("wait", alias)
+		w = agentRequest(server, "GET", "/v1/containers/"+id+"/logs", "", testToken)
+		if w.Code == 200 || strings.Contains(w.Body.String(), "different container") {
+			t.Fatal("returned logs from a different container named after the removed ID")
+		}
+	})
 	inv, err = e.Inventory(ctx)
 	if err != nil {
 		t.Fatal(err)

@@ -296,7 +296,10 @@ pre {
 .operation-tools > :first-child { min-width: 0; flex: 1 1 14rem; }
 /* Keep the live region present before the first pause announcement. */
 [data-output-state]:empty { position: absolute; }
-.operation-output { margin: var(--space-2) 0 0; max-height: 55vh; overflow: auto; resize: vertical; }
+.operation-output, .container-output { margin: var(--space-2) 0 0; max-height: 55vh; overflow: auto; resize: vertical; }
+.log-tools { margin-block: var(--space-3); }
+.log-tools .scope-label { min-width: 0; }
+[data-log-name] { text-transform: none; }
 .stack-group, .operation-bar { border: var(--line-width) solid var(--color-line); background: var(--color-surface); min-width: 0; }
 .stack-summary, .operation-summary { padding: var(--space-3); color: var(--color-text); cursor: pointer; }
 .stack-summary:hover, .operation-summary:hover { background: var(--color-surface-2); }
@@ -375,7 +378,7 @@ input[type="checkbox"] { width: var(--checkbox-size); height: var(--checkbox-siz
   .stack-status { margin-inline-start: 0; justify-content: flex-start; }
   .switch-label { min-height: 2.75rem; align-items: center; }
   .nav a { min-height: 2.75rem; display: inline-flex; align-items: center; }
-  .operation-output { min-height: 6rem; max-height: 35vh; }
+  .operation-output, .container-output { min-height: 6rem; max-height: 35vh; }
   .resource-row-containers, .resource-row-cleanup { grid-template-columns: minmax(0, 1fr); }
   .delete-action { grid-template-columns: minmax(0, 1fr); }
 }

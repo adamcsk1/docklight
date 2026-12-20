@@ -127,6 +127,20 @@ Expand **Ports** under a container name to see the host address and port followe
 
 **No host binding** means Docker reports an exposed port without a host binding or routed publication. This can happen when a container is stopped. **Host network** means the container shares the host's network namespace. Docker does not provide per-container port mappings in that mode.
 
+## Container logs
+
+On **Containers**, expand **More actions** and choose **View logs**. Protected and read-only rows show the link directly. Logs always come from the selected container, even when **Target** is set to **Service** or **Whole stack**. The viewer works for stopped containers while Docker retains their logs. If the link is missing, check that the agent is up to date.
+
+Choose the last 100, 500 (default) or 1,000 lines of standard output and standard error. **Timestamps** adds Docker's timestamps. Each snapshot is limited to 256 KiB; a notice marks earlier output dropped to fit. Following fetches a new snapshot three seconds after the last one finishes, so busy containers can produce more lines than the viewer shows between reads. Scroll up or select **Pause logs** to stop polling. **Jump to latest** resumes it. Closing the viewer or changing hosts stops reads. Without JavaScript, choose **Refresh logs** to apply options and read the latest snapshot.
+
+**Filter lines** matches text in the browser, ignoring case. **Copy** and **Download** use only the visible log lines. The truncation notice stays visible above the output even when no lines match. Logs may contain sensitive application data. Docklight does not save these snapshots in job history, the database or the offline cache. Docker's logging and retention settings still apply.
+
+While a change to the line limit or timestamps is loading, Copy and Download are disabled. If the read fails or you pause it, the viewer restores the settings of the last successful snapshot and keeps that output visible.
+
+For containers with a terminal (TTY), Docker can mix logging-driver errors into application output. Docklight verifies messages that look like these errors. If it cannot confirm they came from the application, the viewer pauses, keeps the last successful snapshot and shows an error above the filter results. Select **Jump to latest** to retry.
+
+If logs are unavailable, check the selected agent and confirm that `docker logs --tail 100 <container-id>` works on that host. Some logging drivers cannot read logs locally. A recreated container has a new ID; reconnect and open its logs from the new row.
+
 ## Removing unused resources
 
 Open **Cleanup** to manage Images, Volumes and Networks. Each provides **Remove all unused**, with a required confirmation checkbox. The count excludes protected resources and anything referenced by a container, including stopped containers. Empty cleanup controls are disabled. Cleanup applies only to the selected host and resource type; individual deletion remains available.

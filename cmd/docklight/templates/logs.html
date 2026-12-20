@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>{{template "head" .}}</head>
+<body>
+  <main class="page">
+    <div class="page-head"><h1>Container logs</h1><a class="button" href="{{.Base}}/?host={{.HostID}}&amp;full=1">Return to containers</a></div>
+    <p class="form-hint">{{.HostID}} · {{.LogRequest.ID}}</p>
+    <form class="actions log-tools" method="get" action="{{.Base}}/logs">
+      <input type="hidden" name="host" value="{{.HostID}}">
+      <input type="hidden" name="id" value="{{.LogRequest.ID}}">
+      {{template "log_options" .LogRequest}}
+      <button class="button button-primary" type="submit">Refresh logs</button>
+    </form>
+    {{if .LogTruncated}}<p class="form-hint">Earlier output truncated (256 KiB limit).</p>{{end}}
+    {{if not .LogOutput}}<p class="form-hint">No log output.</p>{{end}}
+    <pre class="container-output" role="region" tabindex="0" aria-label="Container log output"><span>{{.LogOutput}}</span></pre>
+  </main>
+</body>
+</html>
+
+{{define "log_options"}}
+<label class="scope-label">Lines
+  <select name="tail">
+    <option {{if eq .Tail "100"}}selected{{end}}>100</option>
+    <option {{if or (not .Tail) (eq .Tail "500")}}selected{{end}}>500</option>
+    <option {{if eq .Tail "1000"}}selected{{end}}>1000</option>
+  </select>
+</label>
+<label class="switch-label"><input type="checkbox" name="timestamps" value="true" {{if .Timestamps}}checked{{end}}>Timestamps</label>
+{{end}}
+
+{{define "log_viewer"}}
+<section class="panel" data-container-logs aria-labelledby="log-title" hidden>
+  <div class="section-head">
+    <h2 tabindex="-1" id="log-title">Container logs: <span data-log-name></span></h2>
+    <button class="button button-ghost" type="button" data-log-close>Close logs</button>
+  </div>
+  <p class="form-hint">{{.HostID}} · <span data-log-id></span></p>
+  <div class="actions log-tools">
+    {{template "log_options" .LogRequest}}
+    <label class="scope-label">Filter lines<input type="search" autocomplete="off" spellcheck="false"></label>
+    <button class="button" type="button" data-log-follow aria-controls="container-output">Pause logs</button>
+    <button class="button" type="button" data-log-copy>Copy</button>
+    <button class="button" type="button" data-log-download>Download</button>
+  </div>
+  <p class="form-hint" role="status"><span data-log-status></span> <span data-copy-status></span></p>
+  <pre class="container-output" id="container-output" role="region" tabindex="0" aria-label="Container log output"></pre>
+</section>
+{{end}}

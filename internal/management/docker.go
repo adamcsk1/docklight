@@ -2,6 +2,7 @@ package management
 
 import (
 	"context"
+	"encoding/csv"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/docker/cli/cli/config"
 )
 
 const maxOutput = 256 << 10
@@ -28,9 +31,46 @@ type Engine struct {
 	Run          Runner
 }
 
+type dockerAcceptKey struct{}
+
+// Docker 29 reads custom headers from the environment instead of config.json
+// when both are set. Keep the effective headers and override only the log format.
+func dockerLogHeaders(accept string) (string, error) {
+	var fields []string
+	if raw := os.Getenv("DOCKER_CUSTOM_HEADERS"); raw != "" {
+		var err error
+		fields, err = csv.NewReader(strings.NewReader(raw)).Read()
+		if err != nil {
+			return "", err
+		}
+	} else {
+		cfg, err := config.Load(os.Getenv("DOCKER_CONFIG"))
+		if err != nil {
+			return "", err
+		}
+		for key, value := range cfg.HTTPHeaders {
+			fields = append(fields, key+"="+value)
+		}
+	}
+	fields = slices.DeleteFunc(fields, func(field string) bool {
+		key, _, ok := strings.Cut(field, "=")
+		return ok && strings.EqualFold(strings.TrimSpace(key), "Accept")
+	})
+	var headers strings.Builder
+	err := csv.NewWriter(&headers).WriteAll([][]string{append(fields, "Accept="+accept)})
+	return strings.TrimSuffix(headers.String(), "\n"), err
+}
+
 func Command(ctx context.Context, dir string, out io.Writer, args ...string) error {
 	cmd := exec.CommandContext(ctx, "docker", args...)
 	cmd.Dir = dir
+	if accept, ok := ctx.Value(dockerAcceptKey{}).(string); ok {
+		headers, err := dockerLogHeaders(accept)
+		if err != nil {
+			return errors.New("cannot configure Docker log headers")
+		}
+		cmd.Env = append(cmd.Environ(), "DOCKER_CUSTOM_HEADERS="+headers)
+	}
 	cmd.Stdout, cmd.Stderr = out, out
 	return cmd.Run()
 }
@@ -191,7 +231,7 @@ func (e *Engine) Inventory(ctx context.Context) (Inventory, error) {
 	if err != nil {
 		return inv, err
 	}
-	inv.Capabilities.Restart = true
+	inv.Capabilities = Capabilities{Restart: true, Logs: true}
 	// Capability discovery must not consume the Docker snapshot's deadline.
 	discoveryCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()

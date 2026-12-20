@@ -154,11 +154,17 @@ const incompatibleScope = button => {
 };
 const mutationsLocked = () => submittingHost || navigating || uncertainHosts.has(renderedHost) ||
   document.querySelector('[data-reconnect-required], [data-operation-loading], [data-inventory-loading], [data-reconnecting], [data-operation-url][data-status="unavailable"]');
-const updateControls = () => {
-  for (const control of disabledControls) {
-    control.disabled = false;
+const setControlDisabled = (control, disabled) => {
+  // Native disabling drops button focus. Its handler must also guard activation.
+  if (disabled && control === document.activeElement && control.matches("button")) {
+    control.setAttribute("aria-disabled", "true");
+  } else {
     control.removeAttribute("aria-disabled");
+    control.disabled = disabled;
   }
+};
+const updateControls = () => {
+  for (const control of disabledControls) setControlDisabled(control, false);
   disabledControls.clear();
   const frozen = submittingHost || uncertainHosts.has(renderedHost);
   const locked = mutationsLocked();
@@ -167,9 +173,7 @@ const updateControls = () => {
     const disable = button ? locked || incompatibleScope(control) : frozen;
     if (!disable) continue;
     disabledControls.add(control);
-    // Disabling the focused submitter sends focus to body. The submit guard also blocks repeats.
-    if (button && control === document.activeElement) control.setAttribute("aria-disabled", "true");
-    else control.disabled = true;
+    setControlDisabled(control, true);
   }
 };
 const parsePage = text => new DOMParser().parseFromString(text, "text/html");
@@ -452,6 +456,158 @@ document.addEventListener("submit", async event => {
   }
 });
 
+function focusInventoryLink(href, options) {
+  // A refresh can remove the container or move its log link into a closed disclosure.
+  const link = [...document.querySelectorAll("[data-inventory] a")].find(item => item.href === href);
+  link?.focus(options);
+  if (document.activeElement !== link) document.querySelector("#containers-title")?.focus();
+}
+
+function initLogs(signal) {
+  const panel = document.querySelector("[data-container-logs]");
+  if (!panel) return;
+  const output = panel.querySelector("pre");
+  const status = panel.querySelector("[data-log-status]");
+  const copyStatus = panel.querySelector("[data-copy-status]");
+  const tail = panel.querySelector("[name=tail]");
+  const timestamps = panel.querySelector("[name=timestamps]");
+  const filter = panel.querySelector("[type=search]");
+  const follow = panel.querySelector("[data-log-follow]");
+  const copy = panel.querySelector("[data-log-copy]");
+  const download = panel.querySelector("[data-log-download]");
+  let url, snapshot, truncated, applied, request, timer, paused, failed, loading;
+  const exportsDisabled = () => loading || !output.textContent;
+  const stop = () => {
+    window.clearTimeout(timer);
+    request?.abort();
+    loading = false;
+  };
+  const render = () => {
+    const term = filter.value.toLowerCase();
+    const text = term && snapshot ? snapshot.split("\n").filter(line => line.toLowerCase().includes(term)).join("\n") : snapshot || "";
+    if (output.textContent !== text) setText(copyStatus, "");
+    setText(output, text);
+    for (const button of [copy, download]) setControlDisabled(button, exportsDisabled());
+    setText(follow, paused ? "Jump to latest" : "Pause logs");
+    let message = paused ? "Paused." : "Following every 3 seconds.";
+    if (loading) {
+      message = snapshot ? "Refreshing logs. Showing the last successful snapshot." : "Loading logs…";
+    } else if (failed) {
+      message = "Logs unavailable. Check the agent, container and Docker logging driver. Jump to latest to retry.";
+      if (snapshot) message += " Showing the last successful snapshot.";
+    } else if (!text && snapshot !== null) {
+      message += snapshot ? " No matching lines." : " No log output.";
+    }
+    if (truncated) message += " Earlier output truncated (256 KiB limit).";
+    setText(status, message);
+    if (!paused) output.scrollTop = output.scrollHeight;
+  };
+  const refresh = async (manual = false) => {
+    stop();
+    if (manual) {
+      loading = true;
+      render();
+    }
+    request = new AbortController();
+    const { signal } = request;
+    const target = new URL(url);
+    target.searchParams.set("tail", tail.value);
+    target.searchParams.set("timestamps", timestamps.checked);
+    try {
+      const response = await fetch(target, { headers: readHeaders, cache: "no-store", signal });
+      if (signal.aborted || loginRedirect(response)) return;
+      if (response.status !== 200 || !/^text\/plain(?:;|$)/i.test(response.headers.get("Content-Type"))) throw new Error();
+      const text = await response.text();
+      if (signal.aborted) return;
+      snapshot = text;
+      truncated = response.headers.get("X-Docklight-Log-Truncated") === "1";
+      applied = target.searchParams;
+      failed = false;
+      if (!paused) timer = window.setTimeout(refresh, 3000);
+    } catch {
+      if (signal.aborted) return;
+      failed = true;
+      return pause();
+    }
+    loading = false;
+    render();
+  };
+  const pause = () => {
+    if (loading && applied) {
+      tail.value = applied.get("tail");
+      timestamps.checked = applied.get("timestamps") === "true";
+    }
+    stop();
+    paused = true;
+    render();
+  };
+  const close = () => {
+    stop();
+    panel.hidden = true;
+    url = snapshot = applied = null;
+    truncated = false;
+    output.textContent = copyStatus.textContent = filter.value = "";
+  };
+  const dismiss = () => {
+    const href = url.href;
+    close();
+    focusInventoryLink(href);
+  };
+  signal.addEventListener("abort", close);
+  window.addEventListener("pagehide", close, { signal });
+  document.addEventListener("click", event => {
+    const link = event.target.closest("[data-view-logs]");
+    if (!link || event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    close();
+    url = new URL(link.href);
+    setText(panel.querySelector("[data-log-name]"), link.dataset.viewLogs);
+    setText(panel.querySelector("[data-log-id]"), url.searchParams.get("id"));
+    tail.value = "500";
+    timestamps.checked = failed = paused = false;
+    panel.hidden = false;
+    refresh(true);
+    panel.querySelector("h2").focus({ preventScroll: true });
+    panel.scrollIntoView({ block: "start" });
+  }, { signal });
+  panel.querySelector("[data-log-close]").addEventListener("click", dismiss, { signal });
+  panel.addEventListener("keydown", event => {
+    if (event.key === "Escape" && !(event.target === filter && filter.value)) dismiss();
+  }, { signal });
+  for (const field of [tail, timestamps]) field.addEventListener("change", () => refresh(true), { signal });
+  filter.addEventListener("input", render, { signal });
+  output.addEventListener("scroll", () => {
+    if (!paused && !panel.hidden && output.scrollHeight - output.clientHeight - output.scrollTop > 2) pause();
+  }, { signal });
+  follow.addEventListener("click", () => {
+    if (!paused) return pause();
+    paused = false;
+    refresh(true);
+  }, { signal });
+  copy.addEventListener("click", async () => {
+    if (exportsDisabled()) return;
+    const source = url;
+    const text = output.textContent;
+    setText(copyStatus, "");
+    let message;
+    try {
+      await navigator.clipboard.writeText(text);
+      message = "Visible logs copied.";
+    } catch {
+      message = "Clipboard unavailable. Select and copy the text manually.";
+    }
+    if (source === url && text === output.textContent) setText(copyStatus, message);
+  }, { signal });
+  download.addEventListener("click", () => {
+    if (exportsDisabled()) return;
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(new Blob([output.textContent], { type: "text/plain;charset=utf-8" }));
+    link.download = "docklight-" + url.searchParams.get("id").slice(0, 12) + ".log";
+    link.click();
+    URL.revokeObjectURL(link.href);
+  }, { signal });
+}
+
 function initPage(states, accepted = false) {
   if (submittingHost) showSubmission(submittingHost, "Waiting for agent acceptance on " + submittingHost + "; do not resubmit.");
   deferredOutcome?.();
@@ -480,6 +636,7 @@ function initPage(states, accepted = false) {
     return dispose;
   }
   initGroups(document, states, signal);
+  initLogs(signal);
   const uiStatus = document.querySelector("[data-ui-status]");
   const setBuildCommit = (component, commit) => {
     if (signal.aborted) return;
@@ -670,7 +827,7 @@ function initPage(states, accepted = false) {
         }
         const focused = document.activeElement;
         const focusedStack = focused.closest("summary.stack-summary")?.parentElement.dataset.project;
-        const focusedLink = current.contains(focused) && focused.getAttribute("href");
+        const focusedLink = current.contains(focused) && focused.href;
         const reset = restoreConfirmations(current, next);
         setBuildCommit("agent", next.dataset.agentCommit);
         setBuildCommit("ui", next.dataset.uiCommit);
@@ -686,7 +843,7 @@ function initPage(states, accepted = false) {
         } else if (focused.id === "containers-title") {
           next.querySelector("#containers-title").focus({ preventScroll: true });
         }
-        if (focusedLink) [...next.querySelectorAll("nav a")].find(link => link.getAttribute("href") === focusedLink)?.focus({ preventScroll: true });
+        if (focusedLink) focusInventoryLink(focusedLink, { preventScroll: true });
         setMessage(result + ". Inventory refreshed.", reset ? "Targets changed or could not be verified. Review and confirm again." : "");
       } catch {
         if (signal.aborted) return;

@@ -21,7 +21,7 @@ func presentationApp(t *testing.T, uniqueJobs ...bool) (*App, chan management.Ac
 	actions := make(chan management.Action, 32)
 	inv := management.Inventory{
 		Containers: []management.Container{
-			{ID: "running-id", Name: "web-running", Image: "registry.example/web:latest", State: "running", Project: "web", Service: "web", ComposeAvailable: true, BuildError: "Compose config unavailable; check mounted files, .env and required variables on the agent",
+			{ID: strings.Repeat("a", 64), Name: "web-running", Image: "registry.example/web:latest", State: "running", Project: "web", Service: "web", ComposeAvailable: true, BuildError: "Compose config unavailable; check mounted files, .env and required variables on the agent",
 				Ports: map[string][]string{
 					"53/udp": nil,
 					"80/tcp": {"0.0.0.0:8080", "[2001:db8::1]:8080"},
@@ -56,7 +56,7 @@ func presentationApp(t *testing.T, uniqueJobs ...bool) (*App, chan management.Ac
 			snapshot.Commit = strings.Repeat("a", 40)
 			if r.Header.Get("Authorization") == "Bearer "+strings.Repeat("p", 32) {
 				snapshot.Commit = strings.Repeat("b", 40)
-				snapshot.Capabilities.Restart = true
+				snapshot.Capabilities = management.Capabilities{Restart: true, Logs: true}
 			}
 			if completed.Load() {
 				n := inventoryChecks.Add(1)
@@ -83,6 +83,16 @@ func presentationApp(t *testing.T, uniqueJobs ...bool) (*App, chan management.Ac
 				})
 			}
 			_ = json.NewEncoder(w).Encode(snapshot)
+		case r.URL.Path == "/v1/containers/"+inv.Containers[0].ID+"/logs":
+			if r.Header.Get("Authorization") != "Bearer "+strings.Repeat("p", 32) {
+				t.Error("logs reached the wrong host")
+			}
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			prefix := ""
+			if r.URL.Query().Get("timestamps") == "true" {
+				prefix = "2026-03-01T10:42:11Z "
+			}
+			_, _ = w.Write([]byte("\n" + strings.Repeat("container line\n", 90) + prefix + "<script>container message</script>\n"))
 		case r.URL.Path == "/v1/jobs" && r.Method == "POST":
 			var action management.Action
 			if err := json.NewDecoder(r.Body).Decode(&action); err != nil {

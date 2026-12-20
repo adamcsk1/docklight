@@ -52,6 +52,9 @@ type PageData struct {
 	ContainerGroups                  []containerGroup
 	ResourceSections                 []resourceSection
 	Job                              *management.Job
+	LogRequest                       management.LogRequest
+	LogOutput                        string
+	LogTruncated                     bool
 	OpenOutput                       bool
 	NoScript                         bool
 	Loading                          bool
@@ -227,7 +230,8 @@ func (app *App) browserErrors(next http.Handler) http.Handler {
 			}
 		}
 		w.Header().Del("Content-Length")
-		app.renderStatus(w, r, "error", PageData{Title: "Request failed", Error: message, HostID: hostID, NoScript: true, Full: values.Get("full") == "1"}, response.status)
+		full := values.Get("full") == "1" || r.URL.Path == app.withBase("/logs")
+		app.renderStatus(w, r, "error", PageData{Title: "Request failed", Error: message, HostID: hostID, NoScript: true, Full: full}, response.status)
 	})
 }
 
@@ -256,6 +260,7 @@ func (app *App) routes() http.Handler {
 	mux.Handle("GET "+app.withBase("/operation"), app.requireAuth(http.HandlerFunc(app.operation)))
 	mux.Handle("GET "+app.withBase("/operation-panel"), app.requireAuth(http.HandlerFunc(app.operationPanel)))
 	mux.Handle("GET "+app.withBase("/inventory"), app.requireAuth(http.HandlerFunc(app.inventory)))
+	mux.Handle("GET "+app.withBase("/logs"), app.requireAuth(http.HandlerFunc(app.containerLogs)))
 	mux.Handle("POST "+app.withBase("/action"), app.requireAuth(http.HandlerFunc(app.action)))
 	mux.Handle("POST "+app.withBase("/maintenance"), app.requireAuth(http.HandlerFunc(app.maintenanceStart)))
 	mux.Handle("GET "+app.withBase("/maintenance"), app.requireAuth(http.HandlerFunc(app.maintenanceStatus)))
@@ -292,6 +297,15 @@ func (app *App) host(id string) (*Host, error) {
 }
 
 func (h *Host) request(r *http.Request, method, path string, body any, result any) error {
+	return h.requestWith(r, method, path, body, func(res *http.Response) error {
+		if result == nil {
+			return nil
+		}
+		return json.NewDecoder(io.LimitReader(res.Body, 16<<20)).Decode(result)
+	})
+}
+
+func (h *Host) requestWith(r *http.Request, method, path string, body any, read func(*http.Response) error) error {
 	var b bytes.Buffer
 	if body != nil {
 		if err := json.NewEncoder(&b).Encode(body); err != nil {
@@ -336,10 +350,7 @@ func (h *Host) request(r *http.Request, method, path string, body any, result an
 		}
 		return fmt.Errorf("agent request failed (HTTP %d)", res.StatusCode)
 	}
-	if result == nil {
-		return nil
-	}
-	return json.NewDecoder(io.LimitReader(res.Body, 16<<20)).Decode(result)
+	return read(res)
 }
 
 func (app *App) dashboard(w http.ResponseWriter, r *http.Request) {
