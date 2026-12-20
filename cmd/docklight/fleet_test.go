@@ -1,12 +1,14 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -109,5 +111,65 @@ func TestFleetHostIsolation(t *testing.T) {
 	a.collectFleet(t.Context())
 	if a.fleetHosts(time.Now())[0].Status != fleetUnverified {
 		t.Fatal("durable conflict ignored")
+	}
+}
+
+func TestFleetRejectsCachedReplacementBeforeNextPoll(t *testing.T) {
+	a := fleetApp(t)
+	info := a.verification.Infos["remote"]
+	info.HostID = "different-docker-daemon"
+	a.verification.Infos["remote"] = info
+	rows := a.fleetHosts(time.Now())
+	if rows[0].Status != fleetOnline || rows[1].Status != fleetUnverified {
+		t.Fatal("cached containers attributed to a replacement Docker host")
+	}
+	a.verifiedAt = time.Now().Add(-3 * time.Minute)
+	if a.fleetHosts(time.Now())[0].Status != fleetUnverified {
+		t.Fatal("expired ownership still presented as current")
+	}
+}
+
+func TestFleetCancellationBoundsInFlightReads(t *testing.T) {
+	a := fleetApp(t)
+	var active atomic.Int32
+	ready := make(chan struct{}, 10)
+	transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if deadline, ok := r.Context().Deadline(); !ok || time.Until(deadline) > 15*time.Second {
+			t.Error("missing host deadline")
+		}
+		n := active.Add(1)
+		defer active.Add(-1)
+		if n > 4 {
+			t.Error("exceeded four simultaneous reads")
+		}
+		ready <- struct{}{}
+		<-r.Context().Done()
+		return nil, r.Context().Err()
+	})
+	for len(a.cfg.Hosts) < 8 {
+		a.cfg.Hosts = append(a.cfg.Hosts, a.cfg.Hosts[1])
+	}
+	for i := range a.cfg.Hosts {
+		a.cfg.Hosts[i].client = &http.Client{Transport: transport}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan struct{})
+	go func() { defer close(done); a.collectFleet(ctx) }()
+	for range 4 {
+		select {
+		case <-ready:
+		case <-time.After(2 * time.Second):
+			t.Fatal("a hanging host blocked other requests")
+		}
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("shutdown blocked on agent reads")
+	}
+	if active.Load() != 0 || len(a.fleet) != 2 || a.fleet[0].Status != fleetOnline {
+		t.Fatal("unbounded reads or interrupted cycle published")
 	}
 }
