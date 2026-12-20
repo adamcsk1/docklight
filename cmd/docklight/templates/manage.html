@@ -81,7 +81,7 @@
       <div role="cell" class="resource-break">
         <span class="cell-label" aria-hidden="true">container</span><strong data-container-id="{{.ID}}">{{.Name}}</strong>
         {{if .Diagnostics}}
-          <p>{{if eq .State "running"}}{{with uptime .Diagnostics.StartedAt}}Up {{.}} · {{end}}{{end}}{{.Diagnostics.RestartCount}} restart{{if ne .Diagnostics.RestartCount 1}}s{{end}}</p>
+          <p>{{if eq .State "running"}}{{with uptime .Diagnostics.StartedAt}}Up {{.}} · {{end}}{{end}}Automatic restarts: {{.Diagnostics.RestartCount}}</p>
           {{if not .Diagnostics.StartedAt.IsZero}}<p class="muted">Started {{.Diagnostics.StartedAt.UTC.Format "2006-01-02 15:04:05 UTC"}}</p>{{end}}
           {{if not .Diagnostics.FinishedAt.IsZero}}<p class="muted">Finished {{.Diagnostics.FinishedAt.UTC.Format "2006-01-02 15:04:05 UTC"}}</p>{{end}}
         {{end}}

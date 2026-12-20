@@ -382,7 +382,7 @@ async function checkContainerLogs(page, base, javaScriptEnabled) {
       assert(await row("web-running").locator(".badge-unhealthy").isVisible());
       assert(await row("web-stopped").getByText("OOM killed", { exact: true }).isVisible());
       assert(await row("docklight-ui-2").getByText("Health unknown", { exact: true }).isVisible());
-      assert.doesNotMatch(await row("docklight-ui-2").textContent(), /\d+ restarts?/);
+      assert.doesNotMatch(await row("docklight-ui-2").textContent(), /Automatic restarts/);
       const ports = row("web-running").locator(".container-ports");
       assert.equal(await ports.evaluate(item => item.open), false);
       await ports.locator("summary").press("Enter");

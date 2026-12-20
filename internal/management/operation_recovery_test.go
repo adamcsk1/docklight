@@ -15,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/google/uuid"
@@ -73,6 +74,53 @@ func testConcurrentOrdinaryRequests(t *testing.T, operation string) {
 	if job := waitJob(t, s, id); job.Status != "success" || accepted != 1 || executions.Load() != 1 {
 		t.Fatalf("job=%+v accepted=%d executions=%d", job, accepted, executions.Load())
 	}
+}
+
+func TestRestartDeadlineKeepsHostBusyUntilDockerReturns(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture(t)
+		second := f.containers[0]
+		second.ID, second.Name = strings.Repeat("c", 64), "/web-2"
+		f.containers = append(f.containers, second)
+		release := make(chan struct{})
+		var restarted []string
+		f.e.Run = func(ctx context.Context, dir string, out io.Writer, args ...string) error {
+			if args[1] == "restart" {
+				restarted = append(restarted, args[2])
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-release:
+				}
+			}
+			return f.run(ctx, dir, out, args...)
+		}
+		s, err := NewServer(f.e, testToken)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := `{"kind":"container","id":"` + testID + `","operation":"restart","scope":"service"}`
+		w := agentRequest(s, "POST", "/v1/jobs", body, testToken)
+		var job Job
+		if w.Code != http.StatusAccepted || json.Unmarshal(w.Body.Bytes(), &job) != nil {
+			t.Fatal(w.Body.String())
+		}
+		time.Sleep(2 * f.e.Timeout)
+		synctest.Wait()
+		if got := ordinaryRequest(s, uuid.NewString(), "stop").Code; got != http.StatusConflict {
+			t.Errorf("host unlocked while Docker was still restarting: HTTP %d", got)
+		}
+		close(release)
+		synctest.Wait()
+		job = waitJob(t, s, job.ID)
+		if job.Status != "failed" || !strings.Contains(job.Output, "deadline exceeded") || !slices.Equal(restarted, []string{testID}) {
+			t.Fatalf("restart deadline: job=%+v restarted=%v", job, restarted)
+		}
+		if got := ordinaryRequest(s, uuid.NewString(), "stop").Code; got != http.StatusAccepted {
+			t.Fatalf("host still locked after Docker returned: HTTP %d", got)
+		}
+		synctest.Wait()
+	})
 }
 
 func TestOrdinaryAcceptanceRacesMaintenanceReservation(t *testing.T) {

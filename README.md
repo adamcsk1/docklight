@@ -6,7 +6,7 @@ Small, single-admin Docker manager for a home lab. One password-protected web UI
 
 - Start, stop, restart and delete containers, individually or by Compose service/stack. Restart targets only running containers.
 - Show containers in Compose-stack groups with running/total counts and a separate standalone group. Groups start collapsed; browser-local storage remembers each host/stack's expanded or collapsed state across reloads.
-- See unhealthy containers in stack summaries and inspect Docker health, uptime, restarts, exit codes and out-of-memory kills.
+- See unhealthy containers in stack summaries and inspect Docker health, uptime, automatic restarts, exit codes and out-of-memory kills.
 - Expand **Ports** to see published IPv4 and IPv6 bindings and exposed ports without a host binding.
 - View a container's recent [logs](docs/docker.md#container-logs), follow or pause updates, filter lines locally and copy or download the visible text.
 - Recreate Compose services using the **exact image IDs currently in use**, without pulling or building.
