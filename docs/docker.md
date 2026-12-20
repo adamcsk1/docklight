@@ -113,6 +113,22 @@ Email groups new events into a digest. MQTT publishes non-retained QoS 1 JSON to
 
 The UI records successful deliveries per channel and retries pending events on subsequent collection cycles while the incident or its recovery is retained. A crash after remote acceptance but before the acknowledgement is saved can cause a duplicate; use `id` for deduplication. Only incidents opened with notifications enabled are eligible. Delivery pauses without verified master ownership. A previously verified remote can still trigger an offline alert while unreachable.
 
+### Home Assistant MQTT discovery
+
+Enable the MQTT integration in Home Assistant and mount `mqtt.yml` on the coordinating UI. Give Docklight permission to publish to the discovery prefix and its `docklight/` state topics. Set these UI environment variables:
+
+```yaml
+FLEET_ENABLED: "true"
+HOME_ASSISTANT_DISCOVERY_ENABLED: "true"
+HOME_ASSISTANT_DISCOVERY_PREFIX: homeassistant
+```
+
+Discovery defaults to off and works independently of email, health event delivery and registry checks. The optional prefix must match Home Assistant. Each segment accepts letters, digits, hyphens and underscores. The UI publishes a read-only fleet device and a device for each verified Docker host. There are no switches or per-container entities.
+
+The fleet device reports online and offline hosts, running and unhealthy containers, available container updates, active incidents and a problem indicator. Host devices report connectivity, running, stopped and unhealthy containers, updates and incidents. Offline container counts and disabled or incomplete image checks are unknown. Fleet totals cover online hosts.
+
+Device configuration is retained on `<prefix>/device/docklight_<installation>[_<host>]/config`. State on `docklight/<device>/state` is not retained and expires after three collection intervals. Each cycle reconnects and republishes discovery and state with QoS 1. Removing a host clears its retained configuration on the next verified cycle. Keep the UI database to preserve device identities and cleanup tracking. Disabling discovery stops publishing; remove any remaining retained configuration on the broker if decommissioning an installation.
+
 ## Container health
 
 On **Containers**, a stack can show `4/4 running` and `1 unhealthy` at the same time. The running count describes processes. The unhealthy count includes only running containers whose Docker health check reports `unhealthy`. Expand a group to see each container's status. **Starting** means Docker is still checking, **No health check** means the check is absent or disabled, and **Health unknown** means the result is unavailable, including on older agents.

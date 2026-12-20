@@ -58,6 +58,13 @@ func (app *App) fleetView(query url.Values, now time.Time) fleetView {
 		v.Hosts++
 		matchHost := v.Filter == "" || v.Filter == row.ID
 		if row.Status != fleetOnline {
+			// A verified identity survives a UI restart even if the agent is down.
+			if id := state.Hosts[row.ID]; err == nil && h.HostID == "" && id.Docker != "" {
+				host, _ := app.host(row.ID)
+				if id.Endpoint == host.monitorEndpoint() {
+					h.HostID, h.NodeID = id.Docker, id.Node
+				}
+			}
 			if row.Status == fleetOffline {
 				v.Offline++
 			}

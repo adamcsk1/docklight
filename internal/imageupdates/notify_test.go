@@ -303,3 +303,47 @@ func TestMQTTQoS1PayloadAcknowledgementAndTLS(t *testing.T) {
 		})
 	}
 }
+
+func TestMQTTDiscoveryBatch(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	config := MQTTConfig{Broker: "tcp://" + listener.Addr().String()}
+	messages := []Publication{
+		{Topic: "ha/device/old/config", Retain: true},
+		{Topic: "ha/device/new/config", Retain: true, Payload: []byte(`{"name":"new"}`)},
+		{Topic: "docklight/new/state", Payload: []byte(`{"running":2}`)},
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		conn, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+		reader := bufio.NewReader(conn)
+		if header, _, err := readPacket(reader); err != nil || header != 0x10 {
+			return
+		}
+		_, _ = conn.Write([]byte{0x20, 2, 0, 0})
+		for _, m := range messages {
+			header, data, err := readPacket(reader)
+			end := 2 + len(m.Topic)
+			if err != nil || header&0xfe != 0x32 || (header&1 != 0) != m.Retain || len(data) < end+2 ||
+				string(data[2:end]) != m.Topic || string(data[end+2:]) != string(m.Payload) {
+				t.Error("unexpected discovery packet", header, err)
+				return
+			}
+			_, _ = conn.Write([]byte{0x40, 2, data[end], data[end+1]})
+		}
+		_, _, _ = readPacket(reader)
+	}()
+	if err := config.Publish(t.Context(), messages...); err != nil {
+		t.Fatal(err)
+	}
+	<-done
+}

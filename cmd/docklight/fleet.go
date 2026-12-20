@@ -56,9 +56,11 @@ func (app *App) fleetLoop(ctx context.Context) {
 				log.Print("Cannot read or persist fleet incidents")
 				tracker = incidentTracker{}
 			} else {
-				select {
-				case app.healthWake <- struct{}{}:
-				default:
+				for _, wake := range []chan struct{}{app.healthWake, app.discoveryWake} {
+					select {
+					case wake <- struct{}{}:
+					default:
+					}
 				}
 			}
 			delay = app.cfg.FleetInterval

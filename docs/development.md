@@ -104,6 +104,8 @@ Optionally set `PLAYWRIGHT_BROWSER_CHANNEL=chrome` to use an installed Chrome br
 
 Run `go test ./internal/management ./cmd/docklight -run 'TestFleet|TestSSH'` for fleet authentication, minimal Docker reads, ownership, transport, older agents and host isolation. The isolated integration test also checks the snapshot against a running Compose container.
 
+Run `go test ./cmd/docklight ./internal/imageupdates -run 'TestIncident|TestHealth|TestDiscovery|TestMQTT|TestSMTP'` for controlled incident timelines, durable notification retries, discovery expiration, topic cleanup and local SMTP/MQTT protocol fixtures. `TestBrowserFleet` exercises the mobile page with and without JavaScript using the browser setup above. No live Home Assistant instance is needed.
+
 ## Isolated Docker integration tests
 
 Never run destructive integration tests against a real host. Create a disposable nested daemon:

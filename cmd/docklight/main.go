@@ -45,6 +45,7 @@ type App struct {
 	fleetMu        sync.RWMutex
 	fleet          []fleetHost
 	healthWake     chan struct{}
+	discoveryWake  chan struct{}
 }
 type loginAttempt struct {
 	Count     int
@@ -84,6 +85,10 @@ func main() {
 	if cfg.HealthNotifications {
 		app.healthWake = make(chan struct{}, 1)
 		workers.Go(func() { app.healthLoop(ctx) })
+	}
+	if cfg.DiscoveryPrefix != "" {
+		app.discoveryWake = make(chan struct{}, 1)
+		workers.Go(func() { app.discoveryLoop(ctx) })
 	}
 	workers.Go(func() { app.sessionCleanupLoop(ctx) })
 	workers.Go(func() { app.maintenanceLoop(ctx) })

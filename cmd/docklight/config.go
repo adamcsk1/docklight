@@ -26,6 +26,7 @@ type Config struct {
 	Updates                              imageupdates.Config
 	FleetInterval                        time.Duration
 	HealthNotifications                  bool
+	DiscoveryPrefix                      string
 }
 type Host struct {
 	ID        string     `yaml:"id"`
@@ -96,12 +97,25 @@ func loadConfig() (Config, error) {
 	if err != nil || c.HealthNotifications && !fleet {
 		return c, errors.New("HEALTH_NOTIFICATIONS_ENABLED must be a boolean and requires FLEET_ENABLED when enabled")
 	}
-	if c.HealthNotifications {
-		if !c.Updates.Enabled {
-			if err := c.Updates.LoadNotifications(smtpFile, mqttFile); err != nil {
-				return c, err
-			}
+	discovery, err := strconv.ParseBool(env("HOME_ASSISTANT_DISCOVERY_ENABLED", "false"))
+	if err != nil || discovery && !fleet {
+		return c, errors.New("HOME_ASSISTANT_DISCOVERY_ENABLED must be a boolean and requires FLEET_ENABLED when enabled")
+	}
+	if !c.Updates.Enabled && (c.HealthNotifications || discovery) {
+		if !c.HealthNotifications {
+			smtpFile = ""
 		}
+		if err := c.Updates.LoadNotifications(smtpFile, mqttFile); err != nil {
+			return c, err
+		}
+	}
+	if discovery {
+		c.DiscoveryPrefix = env("HOME_ASSISTANT_DISCOVERY_PREFIX", "homeassistant")
+		if !validDiscoveryPrefix(c.DiscoveryPrefix) || c.Updates.MQTT.Broker == "" {
+			return c, errors.New("Home Assistant discovery requires MQTT and a valid HOME_ASSISTANT_DISCOVERY_PREFIX")
+		}
+	}
+	if c.HealthNotifications {
 		if c.Updates.SMTP.Host == "" && c.Updates.MQTT.Broker == "" {
 			return c, errors.New("health notifications require SMTP or MQTT")
 		}

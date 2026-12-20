@@ -47,6 +47,9 @@ type MQTTConfig struct {
 }
 
 func readYAML(path string, value any) (bool, error) {
+	if path == "" {
+		return false, nil
+	}
 	f, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return false, nil
