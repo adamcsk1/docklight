@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"docklight/internal/management"
 )
@@ -20,12 +21,14 @@ func presentationApp(t *testing.T, uniqueJobs ...bool) (*App, chan management.Ac
 	actions := make(chan management.Action, 32)
 	inv := management.Inventory{
 		Containers: []management.Container{
-			{ID: "running-id", Name: "web-running", Image: "registry.example/web:latest", State: "running", Project: "web", Service: "web", ComposeAvailable: true, BuildError: "Compose config unavailable; check mounted files, .env and required variables on the agent"},
-			{ID: "stopped-id", Name: "web-stopped", Image: "local-worker:latest", State: "exited", Project: "web", Service: "worker", ComposeAvailable: true, Buildable: true},
-			{ID: "agent-id", Name: "docklight-agent", Image: "ghcr.io/adamcsk1/docklight-agent:latest", State: "running", Project: "docklight", Service: "agent", Protected: true, ComposeAvailable: true},
-			{ID: "ui-1", Name: "docklight-ui-1", Image: "docklight:latest", State: "running", Project: "docklight", Service: "ui", Protected: true, ComposeAvailable: true},
+			{ID: "running-id", Name: "web-running", Image: "registry.example/web:latest", State: "running", Project: "web", Service: "web", ComposeAvailable: true, BuildError: "Compose config unavailable; check mounted files, .env and required variables on the agent",
+				Diagnostics: &management.ContainerDiagnostics{Health: "unhealthy", RestartCount: 8, StartedAt: time.Now().Add(-25 * time.Hour)}},
+			{ID: "stopped-id", Name: "web-stopped", Image: "local-worker:latest", State: "exited", Project: "web", Service: "worker", ComposeAvailable: true, Buildable: true,
+				Diagnostics: &management.ContainerDiagnostics{ExitCode: new(137), OOMKilled: true, FinishedAt: time.Date(2026, 1, 2, 3, 30, 0, 0, time.UTC)}},
+			{ID: "agent-id", Name: "docklight-agent", Image: "ghcr.io/adamcsk1/docklight-agent:latest", State: "running", Project: "docklight", Service: "agent", Protected: true, ComposeAvailable: true, Diagnostics: &management.ContainerDiagnostics{Health: "healthy"}},
+			{ID: "ui-1", Name: "docklight-ui-1", Image: "docklight:latest", State: "running", Project: "docklight", Service: "ui", Protected: true, ComposeAvailable: true, Diagnostics: &management.ContainerDiagnostics{Health: "starting"}},
 			{ID: "ui-2", Name: "docklight-ui-2", Image: "docklight:latest", State: "running", Project: "docklight", Service: "ui", Protected: true, ComposeAvailable: true},
-			{ID: "standalone-id", Name: "standalone", Image: strings.Repeat("very-long-image-name-", 12), State: "exited"},
+			{ID: "standalone-id", Name: "standalone", Image: strings.Repeat("very-long-image-name-", 12), State: "exited", Diagnostics: &management.ContainerDiagnostics{ExitCode: new(0)}},
 		},
 		Resources: []management.Resource{
 			{Kind: "image", ID: "image-id", Name: "web:latest", UsedBy: []string{"web-running", "web-stopped"}},
@@ -60,6 +63,7 @@ func presentationApp(t *testing.T, uniqueJobs ...bool) (*App, chan management.Ac
 				if n >= 3 {
 					snapshot.Commit = strings.Repeat("c", 40)
 					snapshot.Containers[0].State = "exited"
+					snapshot.Containers[0].Diagnostics = &management.ContainerDiagnostics{ExitCode: new(0)}
 					snapshot.Containers[1].Name = "web-updated"
 					snapshot.Containers[1].ID = "updated-id"
 					snapshot.Containers[4].ID = "replacement-ui-2"
@@ -138,6 +142,26 @@ func presentationApp(t *testing.T, uniqueJobs ...bool) (*App, chan management.Ac
 		t.Fatal(err)
 	}
 	return a, actions
+}
+
+func TestContainerDiagnosticsPresentation(t *testing.T) {
+	a, _ := presentationApp(t)
+	r := httptest.NewRequest("GET", a.withBase("/inventory?host=pi"), nil)
+	r.AddCookie(session(t, a))
+	w := httptest.NewRecorder()
+	a.routes().ServeHTTP(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("inventory: HTTP %d", w.Code)
+	}
+	body := w.Body.String()
+	for _, want := range []string{"1/2 running", "1 unhealthy", "badge-healthy", "badge-starting", "Health unknown", "Up 1d 1h · Automatic restarts: 8", "Exit 137", "OOM killed", "Finished 2026-01-02 03:30:00 UTC", "Exit 0"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("inventory missing %q", want)
+		}
+	}
+	if strings.Contains(body, "0001-01-01") || strings.Contains(body, "No health check") {
+		t.Error("missing timestamps or legacy health data rendered as known values")
+	}
 }
 
 func TestRestoredPresentationAndEmbeddedAssets(t *testing.T) {

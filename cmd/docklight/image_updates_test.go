@@ -359,7 +359,7 @@ func TestBrowserImageUpdates(t *testing.T) {
 			a, _ := imageUpdateApp(t,
 				management.Container{ID: "current", Name: "current-1", Image: "registry.example/web:latest", ImageID: current, Project: "a", Service: "app", State: "running"},
 				management.Container{ID: "unknown", Name: "unknown-1", Image: "registry.example/web:latest", Project: "medium-stack-name", Service: "app", State: "running"},
-				management.Container{ID: "mixed-update", Name: "mixed-1", Image: "registry.example/web:latest", ImageID: old, Project: "stack-with-mixed-update-states", Service: "app", State: "running"},
+				management.Container{ID: "mixed-update", Name: "mixed-1", Image: "registry.example/web:latest", ImageID: old, Project: "stack-with-mixed-update-states", Service: "app", State: "running", Diagnostics: &management.ContainerDiagnostics{Health: "unhealthy"}},
 				management.Container{ID: "mixed-unknown", Name: "mixed-2", Image: "registry.example/web:latest", Project: "stack-with-mixed-update-states", Service: "worker", State: "exited"},
 				management.Container{ID: "long-name", Name: "long-1", Image: "registry.example/web:latest", ImageID: current, Project: strings.Repeat("longstack", 20), Service: "app", State: "running"},
 				management.Container{ID: "standalone", Name: "standalone-1", Image: "registry.example/web:latest", ImageID: current, State: "running"},

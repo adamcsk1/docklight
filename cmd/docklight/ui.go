@@ -33,7 +33,7 @@ func (e *agentRejection) Error() string { return e.message }
 type containerGroup struct {
 	Project                 string
 	Containers              []management.Container
-	Running                 int
+	Running, Unhealthy      int
 	Updates, UnknownUpdates int
 }
 type resourceSection struct {
@@ -87,6 +87,9 @@ func groupContainers(containers []management.Container) []containerGroup {
 		groups[i].Containers = append(groups[i].Containers, container)
 		if container.State == "running" {
 			groups[i].Running++
+			if container.Diagnostics != nil && container.Diagnostics.Health == "unhealthy" {
+				groups[i].Unhealthy++
+			}
 		}
 	}
 	for i := range groups {
@@ -118,8 +121,27 @@ func (app *App) withBase(path string) string {
 }
 func (app *App) loadTemplates() error {
 	var err error
-	app.templates, err = template.New("").Funcs(template.FuncMap{"assetVersion": assetVersion, "shortCommit": shortCommit, "newRequestID": uuid.NewString}).ParseFS(webFS, "templates/*.html")
+	app.templates, err = template.New("").Funcs(template.FuncMap{
+		"assetVersion": assetVersion, "shortCommit": shortCommit, "newRequestID": uuid.NewString,
+		"uptime": uptime,
+	}).ParseFS(webFS, "templates/*.html")
 	return err
+}
+
+func uptime(started time.Time) string {
+	elapsed := time.Since(started)
+	switch {
+	case started.IsZero() || elapsed < 0:
+		return ""
+	case elapsed < time.Minute:
+		return "<1m"
+	case elapsed < time.Hour:
+		return fmt.Sprintf("%dm", elapsed/time.Minute)
+	case elapsed < 24*time.Hour:
+		return fmt.Sprintf("%dh %dm", elapsed/time.Hour, elapsed/time.Minute%60)
+	default:
+		return fmt.Sprintf("%dd %dh", elapsed/(24*time.Hour), elapsed/time.Hour%24)
+	}
 }
 
 func shortCommit(commit string) string {

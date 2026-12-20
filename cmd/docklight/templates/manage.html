@@ -65,6 +65,7 @@
         <span class="stack-name">{{if .Project}}{{.Project}}{{else}}Standalone containers{{end}}</span>
         <span class="stack-status">
           <span class="badge {{if eq .Running (len .Containers)}}badge-running{{else if .Running}}badge-partial{{else}}badge-stopped{{end}}">{{.Running}}/{{len .Containers}} running</span>
+          {{if .Unhealthy}}<span class="badge badge-unhealthy">{{.Unhealthy}} unhealthy</span>{{end}}
           {{if .Updates}}<span class="badge badge-update-available" role="img" aria-label="{{.Updates}} {{if .Project}}service{{if ne .Updates 1}}s{{end}}{{else}}container{{if ne .Updates 1}}s{{end}}{{end}} with updates" title="{{.Updates}} {{if .Project}}service{{if ne .Updates 1}}s{{end}}{{else}}container{{if ne .Updates 1}}s{{end}}{{end}} with updates">↑ {{.Updates}} update{{if ne .Updates 1}}s{{end}}</span>{{end}}
           {{if .UnknownUpdates}}<span class="badge badge-unknown" role="img" aria-label="{{.UnknownUpdates}} update checks unknown/stale" title="{{.UnknownUpdates}} update checks unknown/stale">{{.UnknownUpdates}} unknown</span>{{end}}
         </span>
@@ -76,9 +77,28 @@
     </div>
     {{range .Containers}}
     <article class="resource-row resource-row-containers {{if eq (index $.ImageUpdates .ID).Status "available"}}has-image-update{{end}}" role="row">
-      <div role="cell" class="resource-break"><span class="cell-label" aria-hidden="true">container</span><strong data-container-id="{{.ID}}">{{.Name}}</strong><p class="muted resource-id">{{.ID}}</p></div>
+      <div role="cell" class="resource-break">
+        <span class="cell-label" aria-hidden="true">container</span><strong data-container-id="{{.ID}}">{{.Name}}</strong>
+        {{if .Diagnostics}}
+          <p>{{if eq .State "running"}}{{with uptime .Diagnostics.StartedAt}}Up {{.}} · {{end}}{{end}}Automatic restarts: {{.Diagnostics.RestartCount}}</p>
+          {{if not .Diagnostics.StartedAt.IsZero}}<p class="muted">Started {{.Diagnostics.StartedAt.UTC.Format "2006-01-02 15:04:05 UTC"}}</p>{{end}}
+          {{if not .Diagnostics.FinishedAt.IsZero}}<p class="muted">Finished {{.Diagnostics.FinishedAt.UTC.Format "2006-01-02 15:04:05 UTC"}}</p>{{end}}
+        {{end}}
+        <p class="muted resource-id">{{.ID}}</p>
+      </div>
       <div role="cell" class="resource-break"><span class="cell-label" aria-hidden="true">image</span>{{.Image}}{{with index $.ImageUpdates .ID}}{{template "image_update" .}}{{end}}</div>
-      <div role="cell"><span class="cell-label" aria-hidden="true">state</span><span class="badge badge-{{.State}}">{{.State}}</span></div>
+      <div role="cell" class="container-state">
+        <span class="cell-label" aria-hidden="true">state</span><span class="badge badge-{{.State}}">{{.State}}</span>
+        {{if eq .State "running"}}
+          {{if and .Diagnostics (eq .Diagnostics.Health "healthy" "unhealthy" "starting")}}
+            <span class="badge badge-{{.Diagnostics.Health}}">{{.Diagnostics.Health}}</span>
+          {{else if and .Diagnostics (eq .Diagnostics.Health "none")}}<span class="muted">No health check</span>
+          {{else}}<span class="muted">Health unknown</span>{{end}}
+        {{else if .Diagnostics}}
+          {{if .Diagnostics.ExitCode}}<span>Exit {{.Diagnostics.ExitCode}}</span>{{end}}
+          {{if .Diagnostics.OOMKilled}}<span class="badge badge-danger">OOM killed</span>{{end}}
+        {{end}}
+      </div>
       <div role="cell" class="resource-break"><span class="cell-label" aria-hidden="true">service</span>{{if .Service}}{{.Service}}{{else}}-{{end}}{{if .Protected}}<p class="muted">protected: management</p>{{end}}</div>
       <div role="cell">
         <span class="cell-label" aria-hidden="true">actions</span>

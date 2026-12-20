@@ -57,17 +57,39 @@ func (e *Engine) capture(ctx context.Context, args ...string) (string, error) {
 
 type inspectContainer struct {
 	ID, Name, Image         string
+	RestartCount            int
 	ImageManifestDescriptor *imageDescriptor
 	Config                  struct {
-		Image  string
-		Labels map[string]string
+		Image       string
+		Labels      map[string]string
+		Healthcheck *struct{ Test []string }
 	}
 	State struct {
-		Status string
-		Health *struct{ Status string }
+		Status                string
+		Health                *struct{ Status string }
+		StartedAt, FinishedAt string
+		ExitCode              *int
+		OOMKilled             bool
 	}
 	Mounts          []struct{ Type, Name string }
 	NetworkSettings struct{ Networks map[string]struct{} }
+}
+
+func (c *inspectContainer) diagnostics() *ContainerDiagnostics {
+	d := &ContainerDiagnostics{RestartCount: c.RestartCount}
+	d.StartedAt, _ = time.Parse(time.RFC3339Nano, c.State.StartedAt)
+	switch c.State.Status {
+	case "running":
+		if c.State.Health != nil {
+			d.Health = c.State.Health.Status
+		} else if check := c.Config.Healthcheck; check == nil || len(check.Test) == 0 || check.Test[0] == "NONE" {
+			d.Health = "none"
+		}
+	case "exited", "dead", "restarting":
+		d.FinishedAt, _ = time.Parse(time.RFC3339Nano, c.State.FinishedAt)
+		d.ExitCode, d.OOMKilled = c.State.ExitCode, c.State.OOMKilled
+	}
+	return d
 }
 
 type imageDescriptor struct {
@@ -114,7 +136,7 @@ func (e *Engine) Inventory(ctx context.Context) (Inventory, error) {
 	// Capability discovery must not consume the Docker snapshot's deadline.
 	discoveryCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	e.enrichCompose(discoveryCtx, containers, &inv)
+	e.enrichContainers(discoveryCtx, containers, &inv)
 	sort.Slice(inv.Containers, func(i, j int) bool {
 		a, b := inv.Containers[i], inv.Containers[j]
 		return a.Project+"/"+a.Name < b.Project+"/"+b.Name
@@ -122,7 +144,7 @@ func (e *Engine) Inventory(ctx context.Context) (Inventory, error) {
 	return inv, nil
 }
 
-func (e *Engine) enrichCompose(ctx context.Context, containers []inspectContainer, inv *Inventory) {
+func (e *Engine) enrichContainers(ctx context.Context, containers []inspectContainer, inv *Inventory) {
 	type discovery struct {
 		services map[string]composeService
 		err      error
@@ -130,6 +152,7 @@ func (e *Engine) enrichCompose(ctx context.Context, containers []inspectContaine
 	projects := map[string]discovery{}
 	for i, c := range containers {
 		view := &inv.Containers[i]
+		view.Diagnostics = c.diagnostics()
 		t, err := e.composeTarget(c)
 		view.ComposeAvailable = err == nil
 		if err != nil {
@@ -160,7 +183,11 @@ func (e *Engine) inventory(ctx context.Context, containers []inspectContainer) (
 	images, volumes, networks := map[string][]string{}, map[string][]string{}, map[string][]string{}
 	for _, c := range containers {
 		name := strings.TrimPrefix(c.Name, "/")
-		inv.Containers = append(inv.Containers, Container{ID: c.ID, Name: name, Image: c.Config.Image, ImageID: c.Image, State: c.State.Status, Project: c.Config.Labels[ProjectLabel], Service: c.Config.Labels[ServiceLabel], Protected: protected(c)})
+		inv.Containers = append(inv.Containers, Container{
+			ID: c.ID, Name: name, Image: c.Config.Image, ImageID: c.Image, State: c.State.Status,
+			Project: c.Config.Labels[ProjectLabel], Service: c.Config.Labels[ServiceLabel],
+			Protected: protected(c),
+		})
 		images[c.Image] = append(images[c.Image], name)
 		for _, m := range c.Mounts {
 			if m.Type == "volume" {
