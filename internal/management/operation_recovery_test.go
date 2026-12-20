@@ -78,7 +78,11 @@ func testConcurrentOrdinaryRequests(t *testing.T, operation string) {
 
 func TestRestartDeadlineKeepsHostBusyUntilDockerReturns(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		f := newFixture(t)
+		f, s := newMaintenanceServer(t)
+		claim := MasterClaim{Coordinator: uuid.NewString(), Master: "main", Name: "Main"}
+		if w := maintenanceRequest(t, s, "register", claim, "", false); w.Code != http.StatusOK {
+			t.Fatal(w.Body.String())
+		}
 		second := f.containers[0]
 		second.ID, second.Name = strings.Repeat("c", 64), "/web-2"
 		f.containers = append(f.containers, second)
@@ -95,10 +99,6 @@ func TestRestartDeadlineKeepsHostBusyUntilDockerReturns(t *testing.T) {
 			}
 			return f.run(ctx, dir, out, args...)
 		}
-		s, err := NewServer(f.e, testToken)
-		if err != nil {
-			t.Fatal(err)
-		}
 		body := `{"kind":"container","id":"` + testID + `","operation":"restart","scope":"service"}`
 		w := agentRequest(s, "POST", "/v1/jobs", body, testToken)
 		var job Job
@@ -109,6 +109,9 @@ func TestRestartDeadlineKeepsHostBusyUntilDockerReturns(t *testing.T) {
 		synctest.Wait()
 		if got := ordinaryRequest(s, uuid.NewString(), "stop").Code; got != http.StatusConflict {
 			t.Errorf("host unlocked while Docker was still restarting: HTTP %d", got)
+		}
+		if got := maintenanceRequest(t, s, "acquire", claim, uuid.NewString(), false).Code; got != http.StatusConflict {
+			t.Errorf("maintenance acquired host mid-restart: HTTP %d", got)
 		}
 		close(release)
 		synctest.Wait()
