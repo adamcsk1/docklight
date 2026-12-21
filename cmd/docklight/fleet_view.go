@@ -57,8 +57,7 @@ func (app *App) fleetView(query url.Values, now time.Time) fleetView {
 				Service: c.Service, State: c.State, Diagnostics: c.Diagnostics,
 			})
 		}
-		host, _ := app.host(row.ID)
-		app.populateImageUpdates(host, &data)
+		app.populateFleetUpdates(row, &data)
 		var matches []management.Container
 		for _, c := range data.Inventory.Containers {
 			h.Total++
@@ -99,4 +98,27 @@ func (app *App) fleetView(query url.Values, now time.Time) fleetView {
 		}
 	}
 	return v
+}
+
+func (app *App) populateFleetUpdates(row fleetHost, data *PageData) {
+	if app.imageMonitor == nil {
+		return
+	}
+	host, _ := app.host(row.ID)
+	app.populateImageUpdates(host, data)
+	// A manual check may have refreshed only a secondary route to this agent.
+	for _, id := range row.aliases {
+		if !app.fleetIdentity(id, row.FleetSnapshot) {
+			continue
+		}
+		alias, _ := app.host(id)
+		other := PageData{Inventory: data.Inventory}
+		app.populateImageUpdates(alias, &other)
+		for container, result := range other.ImageUpdates {
+			current := data.ImageUpdates[container]
+			if !result.Checked.IsZero() && result.Status != "stale" && (current.Status == "stale" || result.Checked.After(current.Checked)) {
+				data.ImageUpdates[container] = result
+			}
+		}
+	}
 }
