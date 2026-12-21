@@ -93,6 +93,27 @@ func (app *App) fleetIdentity(id string, s management.FleetSnapshot) bool {
 	return ok && s.HostID == info.HostID && s.NodeID == info.State.NodeID
 }
 
+// An alias can move between polls. Group it with its verified daemon without
+// carrying over readings from the old agent.
+func (app *App) alignFleetIdentity(row *fleetHost) {
+	info, ok := app.verifiedAgent(row.ID)
+	if ok && row.HostID == info.HostID && row.NodeID == info.State.NodeID {
+		return
+	}
+	if row.Status == fleetOnline || ok && row.HostID != "" {
+		row.Status = fleetUnverified
+	}
+	if ok {
+		// A first maintenance reading is not evidence against a binding we couldn't load.
+		if row.HostID != "" {
+			row.needsSnapshot = true
+		}
+		row.maintenanceOnly = true
+		row.FleetSnapshot = management.FleetSnapshot{HostID: info.HostID, NodeID: info.State.NodeID}
+		row.Seen = time.Time{}
+	}
+}
+
 func (app *App) readFleet(ctx context.Context, h *Host, row *fleetHost) string {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
@@ -177,16 +198,7 @@ func (app *App) collectFleet(ctx context.Context) {
 		if !allowed || ctx.Err() != nil {
 			continue
 		}
-		// Group aliases before the first snapshot, but never relabel cached readings.
-		if info, ok := app.verifiedAgent(h.ID); ok && (row.HostID != info.HostID || row.NodeID != info.State.NodeID) {
-			// A first maintenance reading is not evidence against a binding we couldn't load.
-			if row.HostID != "" {
-				row.needsSnapshot = true
-			}
-			if row.Seen.IsZero() {
-				row.HostID, row.NodeID, row.maintenanceOnly = info.HostID, info.State.NodeID, true
-			}
-		}
+		app.alignFleetIdentity(row)
 		select {
 		case slots <- struct{}{}:
 		case <-ctx.Done():
@@ -224,10 +236,7 @@ func (app *App) fleetEndpoints(now time.Time) []fleetHost {
 			row = rows[i]
 		}
 		row.Status = row.status(now, app.cfg.FleetInterval)
-		// Ownership can change between collection cycles.
-		if row.Status == fleetOnline && !app.fleetIdentity(row.ID, row.FleetSnapshot) {
-			row.Status = fleetUnverified
-		}
+		app.alignFleetIdentity(&row)
 		endpoints[i] = row
 	}
 	return endpoints
