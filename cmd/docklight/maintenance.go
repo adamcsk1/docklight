@@ -13,10 +13,12 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/http/httptrace"
 	"os"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"docklight/internal/management"
@@ -228,6 +230,14 @@ func (h *Host) maintenanceCall(ctx context.Context, method, path string, body, r
 			return err
 		}
 	}
+	// A TLS peer can reject or stall the handshake before GotConn, without a typed TLS error.
+	var handshaking atomic.Bool
+	if strings.HasPrefix(h.URL, "https:") {
+		ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+			TLSHandshakeStart: func() { handshaking.Store(true) },
+			GotConn:           func(httptrace.GotConnInfo) { handshaking.Store(false) },
+		})
+	}
 	req, err := http.NewRequestWithContext(ctx, method, h.URL+path, &b)
 	if err != nil {
 		return err
@@ -245,7 +255,7 @@ func (h *Host) maintenanceCall(ctx context.Context, method, path string, body, r
 		var certificateError *tls.CertificateVerificationError
 		var recordError tls.RecordHeaderError
 		var alertError tls.AlertError
-		if errors.As(err, &certificateError) || errors.As(err, &recordError) || errors.As(err, &alertError) {
+		if handshaking.Load() || errors.Is(err, http.ErrSchemeMismatch) || errors.As(err, &certificateError) || errors.As(err, &recordError) || errors.As(err, &alertError) {
 			return errMaintenanceTLS
 		}
 		if errors.Is(err, errSSHVerification) {
