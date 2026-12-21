@@ -13,10 +13,12 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/http/httptrace"
 	"os"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"docklight/internal/management"
@@ -232,6 +234,14 @@ func (h *Host) maintenanceCall(ctx context.Context, method, path string, body, r
 	if err != nil {
 		return err
 	}
+	// A TLS peer can reject or stall the handshake before GotConn, without a typed TLS error.
+	var handshaking atomic.Bool
+	if req.URL.Scheme == "https" {
+		req = req.WithContext(httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+			TLSHandshakeStart: func() { handshaking.Store(true) },
+			GotConn:           func(httptrace.GotConnInfo) { handshaking.Store(false) },
+		}))
+	}
 	req.Header.Set("Authorization", "Bearer "+h.Token)
 	req.Header.Set("Content-Type", "application/json")
 	for k, v := range headers {
@@ -245,7 +255,7 @@ func (h *Host) maintenanceCall(ctx context.Context, method, path string, body, r
 		var certificateError *tls.CertificateVerificationError
 		var recordError tls.RecordHeaderError
 		var alertError tls.AlertError
-		if errors.As(err, &certificateError) || errors.As(err, &recordError) || errors.As(err, &alertError) {
+		if handshaking.Load() || errors.Is(err, http.ErrSchemeMismatch) || errors.As(err, &certificateError) || errors.As(err, &recordError) || errors.As(err, &alertError) {
 			return errMaintenanceTLS
 		}
 		if errors.Is(err, errSSHVerification) {
@@ -300,6 +310,15 @@ func (app *App) checkMasterSelected(ctx context.Context, discovery bool, skipOff
 	v := masterView{Infos: map[string]management.MaintenanceInfo{}, Errors: map[string]string{}, VerifiedHosts: map[string]bool{}, Selected: selected}
 	defer func() {
 		app.verificationMu.Lock()
+		// A replacement can appear and go offline between two fleet polls.
+		if app.cfg.FleetInterval > 0 {
+			if app.lastAgents == nil {
+				app.lastAgents = make(map[string]monitoredHost)
+			}
+			for id, info := range v.Infos {
+				app.lastAgents[id] = monitoredHost{Docker: info.HostID, Node: info.State.NodeID}
+			}
+		}
 		app.verification, app.verifiedAt = v, time.Now()
 		app.verificationMu.Unlock()
 	}()

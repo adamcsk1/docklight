@@ -35,6 +35,7 @@ type App struct {
 	maintenanceMu  sync.Mutex
 	verificationMu sync.RWMutex
 	verification   masterView
+	lastAgents     map[string]monitoredHost
 	verifiedAt     time.Time
 	coordinator    string
 	masterConflict string

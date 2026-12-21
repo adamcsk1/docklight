@@ -473,6 +473,95 @@ func TestIncidentMaintenanceThroughSecondaryAlias(t *testing.T) {
 	f.tick(t, "")
 }
 
+func TestIncidentSkippedHostStillMonitored(t *testing.T) {
+	f := incidentApp(t)
+	f.tick(t, "")
+	f.host.Status = fleetOffline
+	f.tick(t, "")
+	f.tick(t, "")
+	if !f.saveRun(&maintenanceRun{Status: "running", Selected: []string{"main", "remote"},
+		SkipOffline: true, Skipped: []string{"remote"}, Hosts: []maintenanceHost{{ID: "main", HostID: f.fleet[0].HostID}}}) {
+		t.Fatal("cannot start maintenance")
+	}
+	f.tick(t, hostOffline)
+	f.host.Status = fleetOnline
+	f.tick(t, hostOffline)
+	f.tick(t, "")
+}
+
+func TestIncidentReplacementBetweenFleetPolls(t *testing.T) {
+	a, agents, _ := maintenanceApp(t)
+	a.cfg.FleetInterval = time.Minute
+	v := a.checkMaster(t.Context(), false)
+	for _, h := range a.cfg.Hosts {
+		info := v.Infos[h.ID]
+		a.fleet = append(a.fleet, fleetHost{hostView: hostView{h.ID, h.Name}, Status: fleetOnline,
+			FleetSnapshot: management.FleetSnapshot{HostID: info.HostID, NodeID: info.State.NodeID}})
+	}
+	f := incidentFixture{App: a, now: time.Now().UTC()}
+	if f.tick(t, "").Hosts["remote"].Endpoint == "" {
+		t.Fatal("missing initial binding")
+	}
+	agents[1].mu.Lock()
+	agents[1].info.HostID = "new-daemon"
+	agents[1].mu.Unlock()
+	if v := a.checkMaster(t.Context(), false); !v.VerifiedHosts["remote"] {
+		t.Fatal("replacement was not verified", v.Error)
+	}
+	failImageHost(a, 1, "offline")
+	a.checkMaster(t.Context(), false)
+	a.fleet[1].Status = fleetOffline
+	for range 3 {
+		if f.tick(t, "").Hosts["remote"].Endpoint != "" {
+			t.Fatal("offline route still trusted after a verified replacement")
+		}
+	}
+}
+
+func TestIncidentSnapshotContradictsCachedRoute(t *testing.T) {
+	f := incidentApp(t)
+	f.tick(t, "")
+	// Fleet sees the replacement before the next maintenance check.
+	f.cfg.Hosts[1].client, f.cfg.Hosts[1].Token = f.cfg.Hosts[0].client, f.cfg.Hosts[0].Token
+	f.collectFleet(t.Context())
+	if f.fleet[1].Status != fleetUnverified {
+		t.Fatal("accepted a different agent's snapshot")
+	}
+	f.fleet[0].Containers[0].Diagnostics.Health = "healthy"
+	f.tick(t, "")
+	f.fleet[1].Status = fleetOffline
+	for range 3 {
+		f.tick(t, "")
+	}
+}
+
+func TestIncidentReplacementSurvivesOfflineOldAlias(t *testing.T) {
+	f := incidentApp(t)
+	f.fleet[0].FleetSnapshot = f.host.FleetSnapshot
+	f.verification.Infos["main"] = f.verification.Infos["remote"]
+	f.tick(t, "")
+	// Only the second route reaches the new agent on the same daemon.
+	f.fleet[0].Status = fleetOffline
+	info := f.verification.Infos["remote"]
+	info.State.NodeID, f.host.NodeID = "new-agent", "new-agent"
+	f.verification.Infos["remote"] = info
+	f.c.Diagnostics.Health = "unhealthy"
+	f.tick(t, "")
+	opened := f.tick(t, unhealthy)
+	f.host.Status = fleetOffline
+	f.tick(t, unhealthy)
+	f.tracker = incidentTracker{}
+	f.tick(t, unhealthy)
+	f.host.Status, f.c.Diagnostics.Health = fleetOnline, "healthy"
+	f.tick(t, unhealthy)
+	after := f.tick(t, "")
+	for _, i := range opened.Active {
+		if len(after.History) != 1 || after.History[0].ID != i.ID || after.History[0].Host != "remote" {
+			t.Fatal("lost original incident or attributed recovery to the old agent", after.History)
+		}
+	}
+}
+
 func TestIncidentFollowsIdentityWhenRouteIsReused(t *testing.T) {
 	f := incidentApp(t)
 	original, info := f.fleet[0].FleetSnapshot, f.verification.Infos["main"]

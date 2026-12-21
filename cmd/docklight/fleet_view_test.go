@@ -118,6 +118,13 @@ func TestBrowserFleet(t *testing.T) {
 	}
 	a := fleetApp(t)
 	a.cfg.FleetInterval = time.Second
+	backup := a.cfg.Hosts[1]
+	backup.ID, backup.Name = "backup", "Backup"
+	a.cfg.Hosts = append(a.cfg.Hosts, backup)
+	a.verification.Infos[backup.ID] = a.verification.Infos["remote"]
+	a.verification.VerifiedHosts[backup.ID] = true
+	a.fleet = append(a.fleet, a.fleet[1])
+	a.fleet[2].hostView = hostView{backup.ID, backup.Name}
 	for i := range a.cfg.Hosts {
 		row := a.fleet[i]
 		a.cfg.Hosts[i].client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
@@ -144,6 +151,10 @@ func TestBrowserFleet(t *testing.T) {
 		}
 		a.fleetMu.Lock()
 		a.fleet = slices.Clone(a.fleet)
+		a.fleet[1].Status = fleetOnline
+		if r.Header.Get("X-Test-Failover") != "" {
+			a.fleet[1].Status = fleetOffline
+		}
 		for i := range a.fleet {
 			a.fleet[i].Checked = time.Now()
 			a.fleet[i].Seen = time.Now()
