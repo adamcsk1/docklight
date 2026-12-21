@@ -74,6 +74,26 @@ type incidentState struct {
 	History []incident
 }
 
+// A renamed route can keep an incident visible, but only a verified snapshot
+// can authorize the new ID. Never guess between conflicting former identities.
+func (app *App) renamedBinding(hosts map[string]monitoredHost, endpoint string) (monitoredHost, bool) {
+	var match monitoredHost
+	for id, h := range hosts {
+		if h.Endpoint != endpoint {
+			continue
+		}
+		if _, err := app.host(id); err == nil {
+			continue
+		}
+		if match.Docker != "" && match != h {
+			return monitoredHost{}, false
+		}
+		match = h
+	}
+	match.Endpoint = ""
+	return match, match.Docker != ""
+}
+
 // Keep aliases of one agent per daemon. A verified replacement supersedes stale
 // routes, even if an old alias comes first in hosts.yml during the next outage.
 func (s incidentState) agentRoutes(rows []fleetHost) []fleetHost {
@@ -170,12 +190,17 @@ func (app *App) checkIncidents(tracker *incidentTracker, now time.Time) error {
 	bindings := make(map[string]monitoredHost, len(state.Hosts))
 	for index, row := range endpoints {
 		h := &app.cfg.Hosts[index]
+		endpoint := h.monitorEndpoint()
 		identity, known := state.Hosts[row.ID]
 		if row.Status == fleetOnline {
-			identity = monitoredHost{h.monitorEndpoint(), row.HostID, row.NodeID}
-		} else if !known {
-			continue
+			identity = monitoredHost{endpoint, row.HostID, row.NodeID}
 		} else {
+			if !known {
+				identity, known = app.renamedBinding(state.Hosts, endpoint)
+				if !known {
+					continue
+				}
+			}
 			app.verificationMu.RLock()
 			changed := app.bindingChanged(row.ID, identity)
 			app.verificationMu.RUnlock()
@@ -183,7 +208,7 @@ func (app *App) checkIncidents(tracker *incidentTracker, now time.Time) error {
 				// Require a fresh snapshot before this endpoint can prove another outage.
 				identity.Endpoint = ""
 			}
-			if identity.Endpoint != h.monitorEndpoint() || identity.Docker != row.HostID || identity.Node != row.NodeID {
+			if identity.Endpoint != endpoint || identity.Docker != row.HostID || identity.Node != row.NodeID {
 				// Keep the old binding for incident grouping only. A new route cannot prove an outage.
 				endpoints[index].Status = fleetUnverified
 				endpoints[index].FleetSnapshot = management.FleetSnapshot{HostID: identity.Docker, NodeID: identity.Node}
