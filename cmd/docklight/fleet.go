@@ -14,9 +14,10 @@ import (
 type fleetHost struct {
 	hostView
 	management.FleetSnapshot
-	Checked, Seen time.Time
-	Status        string
-	aliases       []string
+	Checked, Seen   time.Time
+	Status          string
+	aliases         []string
+	maintenanceOnly bool
 }
 
 const (
@@ -46,6 +47,10 @@ func (h fleetHost) aliasPriority() int {
 	case fleetUnverified:
 		return 2
 	case fleetOffline:
+		// Prefer a route with a previous snapshot when all aliases are offline.
+		if h.maintenanceOnly {
+			return -1
+		}
 		return 0
 	default:
 		return 1
@@ -125,6 +130,7 @@ func (app *App) readFleet(ctx context.Context, h *Host, row *fleetHost) string {
 		seen[c.ID] = true
 	}
 	row.FleetSnapshot, row.Seen = s, time.Now().UTC()
+	row.maintenanceOnly = false
 	return fleetOnline
 }
 
@@ -157,8 +163,9 @@ func (app *App) collectFleet(ctx context.Context) {
 		}
 		// Group aliases before the first snapshot, but never relabel cached readings.
 		if row.Seen.IsZero() {
-			if info, ok := app.verifiedAgent(h.ID); ok {
+			if info, ok := app.verifiedAgent(h.ID); ok && (row.HostID != info.HostID || row.NodeID != info.State.NodeID) {
 				row.HostID, row.NodeID = info.HostID, info.State.NodeID
+				row.maintenanceOnly = true
 			}
 		}
 		select {

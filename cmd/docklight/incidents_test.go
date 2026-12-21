@@ -348,6 +348,27 @@ func TestIncidentSurvivesAliasWithoutFirstSnapshot(t *testing.T) {
 	}
 }
 
+func TestIncidentOfflinePrefersPreviouslyObservedAlias(t *testing.T) {
+	f := incidentApp(t)
+	f.verification.Infos["main"] = f.verification.Infos["remote"]
+	failImageHost(f.App, 0, "offline")
+	f.fleet = nil
+	f.collectFleet(t.Context())
+	f.tick(t, "")
+
+	// Only the second route has a verified snapshot to restore after a restart.
+	failImageHost(f.App, 1, "offline")
+	f.fleet, f.tracker = nil, incidentTracker{}
+	f.collectFleet(t.Context())
+	f.tick(t, "")
+	f.tick(t, "")
+	for _, i := range f.tick(t, hostOffline).Active {
+		if i.Host != "remote" {
+			t.Fatal("an alias without readings took over the outage")
+		}
+	}
+}
+
 func TestIncidentManagementFollowsAlias(t *testing.T) {
 	f := incidentApp(t)
 	f.fleet[0].FleetSnapshot = f.host.FleetSnapshot
