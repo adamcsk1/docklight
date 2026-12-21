@@ -129,6 +129,22 @@ func TestFleetRejectsCachedReplacementBeforeNextPoll(t *testing.T) {
 	}
 }
 
+func TestFleetSlowSnapshotIsNotAnOutage(t *testing.T) {
+	a := fleetApp(t)
+	seen := a.fleet[1].Seen
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	}))
+	defer server.Close()
+	h := &a.cfg.Hosts[1]
+	h.URL = server.URL
+	h.client.Transport = &http.Transport{ResponseHeaderTimeout: 100 * time.Millisecond}
+	a.collectFleet(t.Context())
+	if row := a.fleetHosts(time.Now())[1]; row.Status != fleetUnavailable || row.Seen != seen {
+		t.Fatalf("slow connected agent: status %q, last seen %v", row.Status, row.Seen)
+	}
+}
+
 func TestFleetAliasBeforeFirstSnapshot(t *testing.T) {
 	a := fleetApp(t)
 	a.fleet = nil
