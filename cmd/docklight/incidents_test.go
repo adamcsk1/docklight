@@ -107,6 +107,54 @@ func TestIncidentUnhealthyAndReplacement(t *testing.T) {
 	f.tick(t, "")
 }
 
+func TestIncidentWaitsForChangedEndpoint(t *testing.T) {
+	for _, resume := range []string{"same agent", "different agent", "different daemon"} {
+		t.Run(resume, func(t *testing.T) {
+			f := incidentApp(t)
+			f.c.Diagnostics.Health = "unhealthy"
+			f.tick(t, "")
+			before := f.tick(t, unhealthy)
+			original := before.Hosts["remote"]
+			snapshot := f.host.FleetSnapshot
+			f.cfg.Hosts[1].URL = "https://new.example"
+			f.tracker = incidentTracker{}
+			f.host.FleetSnapshot = management.FleetSnapshot{}
+			for _, status := range []string{fleetUnverified, fleetOffline, fleetOffline, fleetOffline} {
+				f.host.Status = status
+				state := f.tick(t, unhealthy)
+				if state.Hosts["remote"] != original || len(state.History) != 0 {
+					t.Fatal("unverified route changed the binding or reported a recovery")
+				}
+				for key, i := range before.Active {
+					if state.Active[key].ID != i.ID {
+						t.Fatal("unverified route lost the original incident")
+					}
+				}
+			}
+			f.host.Status, f.host.FleetSnapshot = fleetOnline, snapshot
+			f.c.Diagnostics.Health = "healthy"
+			if resume != "same agent" {
+				info := f.verification.Infos["remote"]
+				if resume == "different agent" {
+					info.State.NodeID, f.host.NodeID = "other", "other"
+				} else {
+					info.HostID, f.host.HostID = "other", "other"
+				}
+				f.verification.Infos["remote"] = info
+				if state := f.tick(t, ""); len(state.History) != 0 {
+					t.Fatal("replacement reported recovery for the old host")
+				}
+				return
+			}
+			f.tick(t, unhealthy)
+			state := f.tick(t, "")
+			if len(state.History) != 1 || state.Hosts["remote"].Endpoint != f.cfg.Hosts[1].monitorEndpoint() {
+				t.Fatal("verified route did not resume recovery")
+			}
+		})
+	}
+}
+
 func TestIncidentExitAndMaintenance(t *testing.T) {
 	for _, tc := range []struct {
 		code int
@@ -136,6 +184,32 @@ func TestIncidentExitAndMaintenance(t *testing.T) {
 		f.c.State = "running"
 		f.tick(t, tc.want)
 		f.tick(t, "")
+	}
+}
+
+func TestIncidentCrashAfterMissedPolls(t *testing.T) {
+	for _, tc := range []struct {
+		name, status, operation, want string
+		oom                           bool
+		delay                         time.Duration
+	}{
+		{"exit", fleetOffline, "", exited, false, 0},
+		{"OOM", fleetUnavailable, "", oomKilled, true, 0},
+		{"long gap", fleetUnavailable, "", exited, false, 15 * time.Minute},
+		{"managed stop", fleetOffline, "stop", "", false, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := incidentApp(t)
+			f.tick(t, "")
+			f.host.Status = tc.status
+			f.now = f.now.Add(tc.delay)
+			f.tick(t, "")
+			f.host.Status, f.host.LastOperation = fleetOnline, tc.operation
+			f.c.State = "exited"
+			f.c.Diagnostics.ExitCode, f.c.Diagnostics.OOMKilled = new(137), tc.oom
+			f.tick(t, tc.want)
+			f.tick(t, tc.want)
+		})
 	}
 }
 
@@ -253,6 +327,24 @@ func TestFleetAliasOutageAfterRestart(t *testing.T) {
 	a.collectFleet(t.Context())
 	if rows := a.fleetHosts(time.Now()); len(rows) != 1 || rows[0].Status != fleetOnline {
 		t.Fatal("an offline alias counted as another host after a UI restart")
+	}
+}
+
+func TestIncidentSurvivesAliasWithoutFirstSnapshot(t *testing.T) {
+	f := incidentApp(t)
+	f.verification.Infos["main"] = f.verification.Infos["remote"]
+	f.fleet[0].FleetSnapshot = management.FleetSnapshot{HostID: f.host.HostID, NodeID: f.host.NodeID}
+	f.fleet[0].Status = fleetUnavailable
+	f.c.Diagnostics.Health = "unhealthy"
+	f.tick(t, "")
+	before := f.tick(t, unhealthy)
+	f.host.Status = fleetOffline
+	// The unavailable alias wins over offline, but has never provided a snapshot.
+	after := f.tick(t, unhealthy)
+	for key, i := range before.Active {
+		if got := after.Active[key]; got.ID != i.ID || got.Host != "remote" {
+			t.Fatal("an alias without readings took over the incident")
+		}
 	}
 }
 
