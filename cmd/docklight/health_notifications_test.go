@@ -236,6 +236,63 @@ func TestHealthRetryAfterAliasFailover(t *testing.T) {
 	}
 }
 
+func TestHealthPendingOfflineWaitsForVerification(t *testing.T) {
+	f := incidentApp(t)
+	f.cfg.HealthNotifications = true
+	f.cfg.Updates.MQTT.Broker = "ssl://mqtt.example:8883"
+	f.tick(t, "")
+	original := f.verification.Infos["remote"]
+	delete(f.verification.VerifiedHosts, "remote")
+	delete(f.verification.Infos, "remote")
+	f.verification.Errors["remote"] = errMaintenanceUnavailable.Error()
+	f.host.Status = fleetOffline
+	f.tick(t, "")
+	f.tick(t, "")
+	pending := f.tick(t, hostOffline)
+	var sent []string
+	deliver := func() {
+		t.Helper()
+		err := f.deliverHealth(t.Context(), f.now, nil, func(_ context.Context, batch ...imageupdates.Publication) error {
+			var event healthEvent
+			if err := json.Unmarshal(batch[0].Payload, &event); err != nil {
+				return err
+			}
+			sent = append(sent, event.ID)
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// A maintenance-only identity can belong to a replacement on the same daemon.
+	f.host.NodeID = "replacement"
+	f.tick(t, hostOffline)
+	deliver()
+	if len(sent) != 0 {
+		t.Fatal("sent the offline event for a different agent")
+	}
+	f.host.NodeID = original.State.NodeID
+	f.cfg.Hosts[1].URL = "https://new.example"
+	f.tracker = incidentTracker{}
+	f.tick(t, hostOffline)
+	deliver()
+	if len(sent) != 0 {
+		t.Fatal("sent before verifying the new endpoint")
+	}
+	f.host.Status = fleetOnline
+	f.verification.Infos["remote"], f.verification.VerifiedHosts["remote"] = original, true
+	delete(f.verification.Errors, "remote")
+	f.tick(t, hostOffline)
+	deliver()
+	deliver()
+	for _, i := range pending.Active {
+		if len(sent) != 1 || sent[0] != i.ID+":open" {
+			t.Fatal("expected the original pending event exactly once", sent)
+		}
+	}
+}
+
 func TestHealthRetryAfterRouteReuse(t *testing.T) {
 	f := incidentApp(t)
 	f.cfg.HealthNotifications = true

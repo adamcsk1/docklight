@@ -53,6 +53,7 @@ services:
       IMAGE_UPDATES_INTERVAL: "${IMAGE_UPDATES_INTERVAL:-6h}"
       FLEET_ENABLED: "${FLEET_ENABLED:-false}"
       FLEET_INTERVAL: "${FLEET_INTERVAL:-60s}"
+      HEALTH_NOTIFICATIONS_ENABLED: "${HEALTH_NOTIFICATIONS_ENABLED:-false}"
     volumes:
       - ./ui-data:/data
       - ./ui-data/hosts.yml:/data/hosts.yml:ro
@@ -111,7 +112,7 @@ If you change a host's connection settings, the UI keeps its active incidents wh
 
 ### Health notifications
 
-Set `HEALTH_NOTIFICATIONS_ENABLED=true` alongside `FLEET_ENABLED=true` on the coordinating UI. Configure at least one of `smtp.yml` and `mqtt.yml` as described under image updates, and allow outbound access to the chosen services. Image checks can stay disabled. With only fleet monitoring enabled, `mqtt.yml` does not require an image update `topic`.
+Set `HEALTH_NOTIFICATIONS_ENABLED=true` alongside `FLEET_ENABLED=true` in the Compose project's `.env`. For an existing deployment, copy the three monitoring entries from the UI's `environment` section above into your Compose file. Configure at least one of [email](#email-smtpyml) and [MQTT](#mqtt-mqttyml). To reach external services, set `networks: [management, outbound]` on the UI service in the example, then run `docker compose up -d docklight`. Image checks can stay disabled. With only fleet monitoring enabled, `mqtt.yml` does not require an image update `topic`.
 
 Email groups new events into a digest. MQTT publishes non-retained QoS 1 JSON to `docklight/health/events`. The `type` is `host_offline`, `container_unhealthy`, `container_restart_loop`, `container_exited`, `container_oom_killed` or `incident_resolved`. A recovery keeps the original `kind` and `incident_id`. Each event has a stable `id`, UTC `at`, host ID and name, and container ID and name when applicable.
 
@@ -502,7 +503,7 @@ Only one agent instance may use a given data directory and Docker daemon for mut
 
 ## Environment
 
-UI: `ADDR` (`:8080`), `BASE_URL` (`/`), required `ADMIN_PASSWORD`, `DB_PATH` (`/data/sessions.db`), `HOSTS_FILE` (`/data/hosts.yml`), `COOKIE_SECURE` (`false`), `IMAGE_UPDATES_ENABLED` (`false`), `IMAGE_UPDATES_INTERVAL` (`6h`), `SMTP_FILE` (`/data/smtp.yml`), `MQTT_FILE` (`/data/mqtt.yml`), optional `DOCKER_CONFIG` for dedicated registry credentials. Login is password-only.
+UI: `ADDR` (`:8080`), `BASE_URL` (`/`), required `ADMIN_PASSWORD`, `DB_PATH` (`/data/sessions.db`), `HOSTS_FILE` (`/data/hosts.yml`), `COOKIE_SECURE` (`false`), `FLEET_ENABLED` (`false`), `FLEET_INTERVAL` (`60s`), `HEALTH_NOTIFICATIONS_ENABLED` (`false`), `IMAGE_UPDATES_ENABLED` (`false`), `IMAGE_UPDATES_INTERVAL` (`6h`), `SMTP_FILE` (`/data/smtp.yml`), `MQTT_FILE` (`/data/mqtt.yml`), optional `DOCKER_CONFIG` for dedicated registry credentials. Login is password-only.
 
 Agent: `ADDR` (`:8081`), required `AGENT_TOKEN`, `STACKS_ROOT` (`/stacks`), `DATA_DIR` (`/data`), optional paired `TLS_CERT`/`TLS_KEY`. Operations have a ten-minute timeout, except Build (two hours). A restart already in progress can finish after the deadline. Compose paths must be absolute and resolve within `STACKS_ROOT`; symlink escapes are rejected.
 
