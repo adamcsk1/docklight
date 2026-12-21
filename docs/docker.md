@@ -51,6 +51,8 @@ services:
       COOKIE_SECURE: "true" # Use HTTPS through a reverse proxy.
       IMAGE_UPDATES_ENABLED: "${IMAGE_UPDATES_ENABLED:-false}"
       IMAGE_UPDATES_INTERVAL: "${IMAGE_UPDATES_INTERVAL:-6h}"
+      FLEET_ENABLED: "${FLEET_ENABLED:-false}"
+      FLEET_INTERVAL: "${FLEET_INTERVAL:-60s}"
     volumes:
       - ./ui-data:/data
       - ./ui-data/hosts.yml:/data/hosts.yml:ro
@@ -91,7 +93,7 @@ After ten minutes the agent stops issuing new restarts. Docker can still be fini
 
 ## Fleet monitoring
 
-Set `FLEET_ENABLED=true` on the coordinating UI and mark one host `master: true` in `hosts.yml`. Monitoring is off by default. `FLEET_INTERVAL` defaults to `60s` and accepts durations from `15s` to `1h`. Use an agent with `GET /v1/fleet` support on each host. Older agents remain manageable but report unsupported monitoring.
+Set `FLEET_ENABLED=true` in the Compose project's `.env` and mark one host `master: true` in `hosts.yml`. Run `docker compose up -d docklight` to apply the UI settings. Monitoring is off by default. `FLEET_INTERVAL` defaults to `60s` and accepts durations from `15s` to `1h`. Use an agent with `GET /v1/fleet` support on each host. Older agents remain manageable but report unsupported monitoring.
 
 The UI reads up to four agents concurrently with a 15-second deadline per host, waits for the cycle to finish, then waits one interval. The authenticated endpoint inspects containers without loading resources, parsing Compose files, reading logs or contacting registries. The UI checks agent and Docker identities against background ownership verification, groups aliases of the same daemon and keeps the last successful snapshot in memory. A host is offline only if every known route fails to connect. A missed refresh does not erase the snapshot. Data older than three intervals is stale.
 

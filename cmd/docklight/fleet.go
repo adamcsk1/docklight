@@ -72,7 +72,8 @@ func (app *App) fleetLoop(ctx context.Context) {
 }
 
 func (app *App) fleetIdentity(id string, s management.FleetSnapshot) bool {
-	return s.HostID != "" && s.NodeID != "" && app.verifiedAgent(id, s.NodeID, s.HostID)
+	info, ok := app.verifiedAgent(id)
+	return ok && s.HostID == info.HostID && s.NodeID == info.State.NodeID
 }
 
 func (app *App) readFleet(ctx context.Context, h *Host, row *fleetHost) string {
@@ -133,6 +134,12 @@ func (app *App) collectFleet(ctx context.Context) {
 		row.Status, row.Checked = fleetUnverified, time.Now().UTC()
 		if !allowed || ctx.Err() != nil {
 			continue
+		}
+		// Group aliases before the first snapshot, but never relabel cached readings.
+		if row.Seen.IsZero() {
+			if info, ok := app.verifiedAgent(h.ID); ok {
+				row.HostID, row.NodeID = info.HostID, info.State.NodeID
+			}
 		}
 		select {
 		case slots <- struct{}{}:
