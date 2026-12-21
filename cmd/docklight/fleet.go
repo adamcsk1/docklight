@@ -74,7 +74,6 @@ func (app *App) fleetLoop(ctx context.Context) {
 			}
 			if err := app.checkIncidents(&tracker, time.Now().UTC()); err != nil {
 				log.Print("Cannot read or persist fleet incidents")
-				tracker = incidentTracker{}
 			}
 			delay = app.cfg.FleetInterval
 		}
@@ -141,12 +140,16 @@ func (app *App) collectFleet(ctx context.Context) {
 	app.fleetMu.RLock()
 	copied := copy(rows, app.fleet)
 	app.fleetMu.RUnlock()
-	if copied == 0 {
+	if copied == 0 || app.retryBindings {
 		// Restore identities, not readings. An offline alias may have a working sibling.
-		if state, _, err := app.loadIncidents(); err == nil {
+		state, _, err := app.loadIncidents()
+		app.retryBindings = err != nil
+		if err == nil {
 			for i, h := range app.cfg.Hosts {
-				if id := state.Hosts[h.ID]; id.Endpoint == h.monitorEndpoint() {
-					rows[i].HostID, rows[i].NodeID = id.Docker, id.Node
+				row, id := &rows[i], state.Hosts[h.ID]
+				if row.Seen.IsZero() && id.Endpoint == h.monitorEndpoint() &&
+					(row.HostID == "" || row.HostID == id.Docker && row.NodeID == id.Node) {
+					row.HostID, row.NodeID, row.maintenanceOnly = id.Docker, id.Node, false
 				}
 			}
 		}

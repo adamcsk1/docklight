@@ -44,6 +44,7 @@ type App struct {
 	imageCheckWake chan struct{}
 	fleetMu        sync.RWMutex
 	fleet          []fleetHost
+	retryBindings  bool
 }
 type loginAttempt struct {
 	Count     int

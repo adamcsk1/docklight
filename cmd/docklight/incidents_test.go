@@ -24,8 +24,7 @@ func incidentApp(t *testing.T) *incidentFixture {
 	return &incidentFixture{App: a, now: time.Now().UTC(), host: &a.fleet[1], c: &a.fleet[1].Containers[0]}
 }
 
-func (f *incidentFixture) tick(t *testing.T, want string) incidentState {
-	t.Helper()
+func (f *incidentFixture) sample() error {
 	f.now = f.now.Add(time.Minute)
 	for i := range f.fleet {
 		f.fleet[i].Checked = f.now
@@ -33,7 +32,12 @@ func (f *incidentFixture) tick(t *testing.T, want string) incidentState {
 			f.fleet[i].Seen = f.now
 		}
 	}
-	if err := f.checkIncidents(&f.tracker, f.now); err != nil {
+	return f.checkIncidents(&f.tracker, f.now)
+}
+
+func (f *incidentFixture) tick(t *testing.T, want string) incidentState {
+	t.Helper()
+	if err := f.sample(); err != nil {
 		t.Fatal(err)
 	}
 	state, _, err := f.loadIncidents()
@@ -210,6 +214,82 @@ func TestIncidentCrashAfterMissedPolls(t *testing.T) {
 			f.tick(t, tc.want)
 			f.tick(t, tc.want)
 		})
+	}
+}
+
+func TestIncidentCrashSurvivesFailedWrite(t *testing.T) {
+	for _, kind := range []string{exited, oomKilled} {
+		t.Run(kind, func(t *testing.T) {
+			f := incidentApp(t)
+			f.tick(t, "")
+			if _, err := f.db.Exec(`CREATE TRIGGER block_health BEFORE INSERT ON maintenance
+				WHEN NEW.key = 'health' BEGIN SELECT RAISE(FAIL, 'disk unavailable'); END`); err != nil {
+				t.Fatal(err)
+			}
+			f.c.State = "exited"
+			f.c.Diagnostics.ExitCode, f.c.Diagnostics.OOMKilled = new(137), kind == oomKilled
+			if err := f.sample(); err == nil {
+				t.Fatal("incident write failure hidden")
+			}
+			opened := f.now
+			if state, _, err := f.loadIncidents(); err != nil || len(state.Active) != 0 {
+				t.Fatal("uncommitted incident visible to delivery", err)
+			}
+			if err := f.sample(); err == nil {
+				t.Fatal("pending write not retried")
+			}
+			// The crash may no longer be visible when persistence recovers.
+			f.c.State, f.c.Diagnostics.OOMKilled = "running", false
+			if _, err := f.db.Exec(`DROP TRIGGER block_health`); err != nil {
+				t.Fatal(err)
+			}
+			f.tick(t, kind)
+			state := f.tick(t, "")
+			if len(state.History) != 1 || !state.History[0].Opened.Equal(opened) {
+				t.Fatal("lost or duplicated original crash", state.History)
+			}
+		})
+	}
+}
+
+func TestIncidentReadFailureBreaksStreaksButKeepsExitEvidence(t *testing.T) {
+	f := incidentApp(t)
+	f.fleet[0].Containers[0].Diagnostics.Health = "unhealthy"
+	f.tick(t, "")
+	if err := f.maintenanceValue("run", "unreadable"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.sample(); err == nil {
+		t.Fatal("unavailable maintenance state ignored")
+	}
+	if _, err := f.db.Exec(`DELETE FROM maintenance WHERE key='run'`); err != nil {
+		t.Fatal(err)
+	}
+	f.c.State, f.c.Diagnostics.ExitCode = "exited", new(1)
+	f.tick(t, exited)
+}
+
+func TestIncidentStartupRetriesUnavailableBindings(t *testing.T) {
+	f := incidentApp(t)
+	saved := f.tick(t, "")
+	f.fleet, f.tracker = nil, incidentTracker{}
+	delete(f.verification.VerifiedHosts, "remote")
+	delete(f.verification.Infos, "remote")
+	failImageHost(f.App, 1, "offline")
+	if err := f.maintenanceValue("health", "unreadable"); err != nil {
+		t.Fatal(err)
+	}
+	f.collectFleet(t.Context())
+	if len(f.fleet) != 2 || f.fleet[0].Status != fleetOnline {
+		t.Fatal("unavailable bindings blocked a healthy host")
+	}
+	if err := f.maintenanceValue("health", saved); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"", "", hostOffline} {
+		f.collectFleet(t.Context())
+		f.fleet[0].Containers[0].Diagnostics.Health = "healthy"
+		f.tick(t, want)
 	}
 }
 
