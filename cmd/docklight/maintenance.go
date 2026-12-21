@@ -300,6 +300,15 @@ func (app *App) checkMasterSelected(ctx context.Context, discovery bool, skipOff
 	v := masterView{Infos: map[string]management.MaintenanceInfo{}, Errors: map[string]string{}, VerifiedHosts: map[string]bool{}, Selected: selected}
 	defer func() {
 		app.verificationMu.Lock()
+		// A replacement can appear and go offline between two fleet polls.
+		if app.cfg.FleetInterval > 0 {
+			if app.lastAgents == nil {
+				app.lastAgents = make(map[string]monitoredHost)
+			}
+			for id, info := range v.Infos {
+				app.lastAgents[id] = monitoredHost{Docker: info.HostID, Node: info.State.NodeID}
+			}
+		}
 		app.verification, app.verifiedAt = v, time.Now()
 		app.verificationMu.Unlock()
 	}()

@@ -51,6 +51,15 @@ type monitoredHost struct {
 	Endpoint, Docker, Node string
 }
 
+// Caller holds verificationMu. An unreachable route cannot undo a known identity change.
+func (app *App) bindingChanged(id string, h monitoredHost) bool {
+	last, known := app.lastAgents[id]
+	if info, ok := app.verification.Infos[id]; ok {
+		return info.HostID != h.Docker || info.State.NodeID != h.Node
+	}
+	return known && (last.Docker != h.Docker || last.Node != h.Node)
+}
+
 // A loopback URL alone cannot distinguish two SSH destinations.
 func (h *Host) monitorEndpoint() string {
 	route, _ := json.Marshal([]any{h.URL, h.CAFile, h.SSH})
@@ -62,6 +71,30 @@ type incidentState struct {
 	Hosts   map[string]monitoredHost
 	Active  map[string]incident
 	History []incident
+}
+
+// Keep aliases of one agent per daemon. A verified replacement supersedes stale
+// routes, even if an old alias comes first in hosts.yml during the next outage.
+func (s incidentState) agentRoutes(rows []fleetHost) []fleetHost {
+	nodes := map[string]string{}
+	for _, row := range rows {
+		if h, ok := s.Hosts[row.ID]; ok && nodes[h.Docker] == "" {
+			nodes[h.Docker] = h.Node
+		}
+	}
+	for _, i := range s.Active {
+		if h, ok := s.Hosts[i.Host]; ok {
+			nodes[h.Docker] = h.Node
+		}
+	}
+	for _, row := range slices.Backward(rows) {
+		if row.Status == fleetOnline {
+			nodes[row.HostID] = row.NodeID
+		}
+	}
+	return slices.DeleteFunc(rows, func(row fleetHost) bool {
+		return nodes[row.HostID] != "" && nodes[row.HostID] != row.NodeID
+	})
 }
 
 func (app *App) loadIncidents() (incidentState, string, error) {
@@ -123,26 +156,48 @@ func (app *App) checkIncidents(tracker *incidentTracker, now time.Time) error {
 		state = *tracker.pending
 	}
 	next := incidentTracker{streaks: map[string]int{}, previous: map[string]hostObservation{}}
-	oldHosts, oldActive := state.Hosts, state.Active
-	state.Hosts = make(map[string]monitoredHost, len(oldHosts))
-	state.Active = make(map[string]incident, len(oldActive))
 	maintenance := map[string]bool{}
+	if run != nil && run.Status == "running" {
+		for _, h := range run.Hosts {
+			maintenance[h.HostID] = true
+		}
+	}
 	endpoints := app.fleetEndpoints(now)
+	bindings := make(map[string]monitoredHost, len(state.Hosts))
 	for index, row := range endpoints {
 		h := &app.cfg.Hosts[index]
-		identity, known := oldHosts[row.ID]
+		identity, known := state.Hosts[row.ID]
 		if row.Status == fleetOnline {
 			identity = monitoredHost{h.monitorEndpoint(), row.HostID, row.NodeID}
 		} else if !known {
 			continue
-		} else if identity.Endpoint != h.monitorEndpoint() || identity.Docker != row.HostID || identity.Node != row.NodeID {
-			// Keep the old binding for incident grouping only. A new route cannot prove an outage.
-			endpoints[index].Status = fleetUnverified
-			endpoints[index].FleetSnapshot = management.FleetSnapshot{HostID: identity.Docker, NodeID: identity.Node}
+		} else {
+			app.verificationMu.RLock()
+			changed := app.bindingChanged(row.ID, identity)
+			app.verificationMu.RUnlock()
+			if changed || row.needsSnapshot {
+				// Require a fresh snapshot before this endpoint can prove another outage.
+				identity.Endpoint = ""
+			}
+			if identity.Endpoint != h.monitorEndpoint() || identity.Docker != row.HostID || identity.Node != row.NodeID {
+				// Keep the old binding for incident grouping only. A new route cannot prove an outage.
+				endpoints[index].Status = fleetUnverified
+				endpoints[index].FleetSnapshot = management.FleetSnapshot{HostID: identity.Docker, NodeID: identity.Node}
+			}
 		}
-		state.Hosts[row.ID] = identity
-		if run != nil && run.Status == "running" && selectedHost(run.Selected, row.ID) {
+		bindings[row.ID] = identity
+		// Older runs may only have a selection, without resolved Docker targets.
+		if run != nil && run.Status == "running" && len(run.Hosts) == 0 && selectedHost(run.Selected, row.ID) && !slices.Contains(run.Skipped, row.ID) {
 			maintenance[identity.Docker] = true
+		}
+	}
+	endpoints = state.agentRoutes(endpoints)
+	oldActive := state.Active
+	state.Hosts = make(map[string]monitoredHost, len(bindings))
+	state.Active = make(map[string]incident, len(oldActive))
+	for _, row := range endpoints {
+		if h, ok := bindings[row.ID]; ok {
+			state.Hosts[row.ID] = h
 		}
 	}
 	for _, row := range distinctFleetHosts(endpoints) {

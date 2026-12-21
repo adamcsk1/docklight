@@ -16,10 +16,10 @@ import (
 type fleetHost struct {
 	hostView
 	management.FleetSnapshot
-	Checked, Seen   time.Time
-	Status          string
-	aliases         []string
-	maintenanceOnly bool
+	Checked, Seen time.Time
+	Status        string
+	aliases       []string
+	needsSnapshot bool
 }
 
 const (
@@ -50,7 +50,7 @@ func (h fleetHost) aliasPriority() int {
 		return 2
 	case fleetOffline:
 		// Prefer a route with a previous snapshot when all aliases are offline.
-		if h.maintenanceOnly {
+		if h.needsSnapshot {
 			return -1
 		}
 		return 0
@@ -123,6 +123,10 @@ func (app *App) readFleet(ctx context.Context, h *Host, row *fleetHost) string {
 	if s.Version != management.FleetSnapshotVersion {
 		return fleetUnsupported
 	}
+	// Either endpoint can reveal a replacement first. Keep the last reading, not its authority.
+	if row.HostID != "" && (s.HostID != row.HostID || s.NodeID != row.NodeID) {
+		row.needsSnapshot = true
+	}
 	if !app.fleetIdentity(h.ID, s) {
 		return fleetUnverified
 	}
@@ -137,7 +141,7 @@ func (app *App) readFleet(ctx context.Context, h *Host, row *fleetHost) string {
 		seen[c.ID] = true
 	}
 	row.FleetSnapshot, row.Seen = s, time.Now().UTC()
-	row.maintenanceOnly = false
+	row.needsSnapshot = false
 	return fleetOnline
 }
 
@@ -157,7 +161,7 @@ func (app *App) collectFleet(ctx context.Context) {
 				row, id := &rows[i], state.Hosts[h.ID]
 				if row.Seen.IsZero() && id.Endpoint == h.monitorEndpoint() &&
 					(row.HostID == "" || row.HostID == id.Docker && row.NodeID == id.Node) {
-					row.HostID, row.NodeID, row.maintenanceOnly = id.Docker, id.Node, false
+					row.HostID, row.NodeID, row.needsSnapshot = id.Docker, id.Node, false
 				}
 			}
 		}
@@ -173,10 +177,10 @@ func (app *App) collectFleet(ctx context.Context) {
 			continue
 		}
 		// Group aliases before the first snapshot, but never relabel cached readings.
-		if row.Seen.IsZero() {
-			if info, ok := app.verifiedAgent(h.ID); ok && (row.HostID != info.HostID || row.NodeID != info.State.NodeID) {
+		if info, ok := app.verifiedAgent(h.ID); ok && (row.HostID != info.HostID || row.NodeID != info.State.NodeID) {
+			row.needsSnapshot = true
+			if row.Seen.IsZero() {
 				row.HostID, row.NodeID = info.HostID, info.State.NodeID
-				row.maintenanceOnly = true
 			}
 		}
 		select {
