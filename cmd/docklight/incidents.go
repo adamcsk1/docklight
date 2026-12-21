@@ -211,7 +211,7 @@ func (app *App) checkIncidents(tracker *incidentTracker, now time.Time) error {
 			if identity.Endpoint != endpoint || identity.Docker != row.HostID || identity.Node != row.NodeID {
 				// Keep the old binding for incident grouping only. A new route cannot prove an outage.
 				endpoints[index].Status = fleetUnverified
-				if changed || identity.Endpoint == "" && row.Status == fleetOffline {
+				if changed || row.Status == fleetOffline {
 					// The moved alias no longer speaks for the old host's other routes.
 					endpoints[index].Status = fleetFormerRoute
 				}
