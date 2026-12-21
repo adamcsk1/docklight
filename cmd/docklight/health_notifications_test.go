@@ -159,7 +159,7 @@ func TestHealthDeliveryRechecksFleetAfterEachSend(t *testing.T) {
 }
 
 func TestHealthRetirementDuringDelivery(t *testing.T) {
-	for _, channel := range []string{"SMTP", "MQTT"} {
+	for _, channel := range []string{"SMTP", "MQTT", "before commit", "failed commit"} {
 		t.Run(channel, func(t *testing.T) {
 			f := incidentApp(t)
 			f.cfg.HealthNotifications = true
@@ -175,13 +175,26 @@ func TestHealthRetirementDuringDelivery(t *testing.T) {
 			f.tick(t, unhealthy)
 			retire := func() {
 				f.c.ID = "replacement"
+				if channel == "before commit" {
+					return
+				}
+				if channel == "failed commit" {
+					if _, err := f.db.Exec(`CREATE TRIGGER block_health BEFORE INSERT ON maintenance
+						WHEN NEW.key = 'health' BEGIN SELECT RAISE(FAIL, 'disk unavailable'); END`); err != nil {
+						t.Fatal(err)
+					}
+					if f.sample() == nil {
+						t.Fatal("expected retirement write to fail")
+					}
+					return
+				}
 				f.tick(t, "")
 			}
 			mails := 0
 			var sent []string
 			err := f.deliverHealth(t.Context(), f.now.Add(time.Minute), func(context.Context, string, string) error {
 				mails++
-				if channel == "SMTP" {
+				if channel != "MQTT" {
 					retire()
 				}
 				return nil

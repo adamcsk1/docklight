@@ -115,7 +115,7 @@ func (app *App) deliverHealth(ctx context.Context, now time.Time, email func(con
 	refreshRoutes()
 	// A send or acknowledgement can span a retirement. Reload once per committed
 	// change, not once per MQTT message in a backlog.
-	var retained map[string]bool
+	retained := map[string]bool{} // Incident ID to active (true) or recovered (false).
 	beforeSend := func() error {
 		if next := app.healthRevision.Load(); next != revision {
 			latest, _, err := app.loadIncidents()
@@ -123,12 +123,12 @@ func (app *App) deliverHealth(ctx context.Context, now time.Time, email func(con
 				return err
 			}
 			state, revision = latest, next
-			retained = make(map[string]bool, len(state.Active)+len(state.History))
+			clear(retained)
 			for _, i := range state.Active {
 				retained[i.ID] = true
 			}
 			for _, i := range state.History {
-				retained[i.ID] = true
+				retained[i.ID] = false
 			}
 		}
 		refreshRoutes()
@@ -136,7 +136,8 @@ func (app *App) deliverHealth(ctx context.Context, now time.Time, email func(con
 	}
 	eligible := func(e healthEvent) bool {
 		id := state.Hosts[e.Host]
-		if id != bindings[e.Host] || retained != nil && !retained[e.Incident] {
+		active, ok := retained[e.Incident]
+		if id != bindings[e.Host] || !ok {
 			return false
 		}
 		row := byDocker[id.Docker]
@@ -145,6 +146,16 @@ func (app *App) deliverHealth(ctx context.Context, now time.Time, email func(con
 			return false
 		}
 		if row.Status == fleetOnline {
+			// The snapshot can precede its SQLite commit, or the write can fail.
+			// A recovery already in history still needs its original opening.
+			if active && e.Container != "" {
+				for _, c := range row.Containers {
+					if c.ID == e.Container {
+						return !c.OneOff && !c.Excluded && app.fleetIdentity(row.ID, row.FleetSnapshot)
+					}
+				}
+				return false
+			}
 			return app.fleetIdentity(row.ID, row.FleetSnapshot)
 		}
 		// An unreachable remote cannot renew verification. Use its last verified
@@ -163,6 +174,7 @@ func (app *App) deliverHealth(ctx context.Context, now time.Time, email func(con
 	var mail, mqtt []healthEvent
 	keep := map[string]bool{}
 	enqueue := func(i incident) {
+		retained[i.ID] = i.Resolved.IsZero()
 		// History keeps the original host label. Retry through the current route
 		// only when both the daemon and the agent still match.
 		row := byDocker[i.Docker]
