@@ -131,6 +131,33 @@ func TestFleetRejectsCachedReplacementBeforeNextPoll(t *testing.T) {
 	}
 }
 
+func TestFleetMovedAliasStopsSharingItsFormerSnapshot(t *testing.T) {
+	a := fleetApp(t)
+	// The last poll saw two aliases. Ownership now places remote on a separate daemon.
+	a.fleet[1].FleetSnapshot = a.fleet[0].FleetSnapshot
+	remote := a.verification.Infos["remote"]
+	check := func(status string) {
+		t.Helper()
+		rows := a.fleetHosts(time.Now())
+		if len(rows) != 2 || rows[0].Status != fleetOnline || rows[1].Status != status ||
+			rows[1].HostID != remote.HostID || rows[1].NodeID != remote.State.NodeID ||
+			!rows[1].Seen.IsZero() || len(rows[1].Containers) != 0 {
+			t.Fatalf("moved alias still attributed to its former host: %+v", rows)
+		}
+	}
+	check(fleetUnverified)
+	if len(a.fleet[1].Containers) == 0 {
+		t.Fatal("reading the dashboard mutated the shared snapshot")
+	}
+	a.fleet[1].Status = fleetOffline
+	check(fleetUnverified)
+	failImageHost(a, 1, "offline")
+	a.collectFleet(t.Context())
+	delete(a.verification.Infos, "remote")
+	delete(a.verification.VerifiedHosts, "remote")
+	check(fleetOffline)
+}
+
 func TestFleetSlowSnapshotIsNotAnOutage(t *testing.T) {
 	a := fleetApp(t)
 	seen := a.fleet[1].Seen

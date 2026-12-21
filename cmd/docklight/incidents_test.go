@@ -293,6 +293,64 @@ func TestIncidentStartupRetriesUnavailableBindings(t *testing.T) {
 	}
 }
 
+func TestIncidentBindingReadRecoversDuringFirstPoll(t *testing.T) {
+	f := incidentApp(t)
+	saved := f.tick(t, "")
+	f.fleet, f.tracker = nil, incidentTracker{}
+	failImageHost(f.App, 1, "offline")
+	if err := f.maintenanceValue("health", "unreadable"); err != nil {
+		t.Fatal(err)
+	}
+	f.collectFleet(t.Context())
+	// Maintenance saw the original identity. SQLite recovers before incident evaluation.
+	if err := f.maintenanceValue("health", saved); err != nil {
+		t.Fatal(err)
+	}
+	f.fleet[0].Containers[0].Diagnostics.Health = "healthy"
+	if got := f.tick(t, "").Hosts["remote"]; got != saved.Hosts["remote"] {
+		t.Fatal("a temporary read failure revoked the matching binding", got)
+	}
+	delete(f.verification.Infos, "remote")
+	delete(f.verification.VerifiedHosts, "remote")
+	for _, want := range []string{"", hostOffline} {
+		f.collectFleet(t.Context())
+		f.fleet[0].Containers[0].Diagnostics.Health = "healthy"
+		f.tick(t, want)
+	}
+}
+
+func TestIncidentRouteRenamedWhileOffline(t *testing.T) {
+	f := incidentApp(t)
+	f.c.Diagnostics.Health = "unhealthy"
+	f.tick(t, "")
+	before := f.tick(t, unhealthy)
+	info := f.verification.Infos["remote"]
+	delete(f.verification.Infos, "remote")
+	delete(f.verification.VerifiedHosts, "remote")
+	f.cfg.Hosts[1].ID = "renamed"
+	normal := f.cfg.Hosts[1].client.Transport
+	failImageHost(f.App, 1, "offline")
+	for range 2 {
+		f.fleet, f.tracker = nil, incidentTracker{}
+		f.collectFleet(t.Context())
+		f.fleet[0].Containers[0].Diagnostics.Health = "healthy"
+		f.tick(t, unhealthy)
+	}
+	f.cfg.Hosts[1].client.Transport = normal
+	f.verification.Infos["renamed"], f.verification.VerifiedHosts["renamed"] = info, true
+	f.collectFleet(t.Context())
+	for _, row := range f.fleet {
+		row.Containers[0].Diagnostics.Health = "healthy"
+	}
+	f.tick(t, unhealthy)
+	after := f.tick(t, "")
+	for _, i := range before.Active {
+		if len(after.History) != 1 || after.History[0].Host != "renamed" || after.History[0].ID != i.ID {
+			t.Fatal("renaming the same route lost its incident", after.History)
+		}
+	}
+}
+
 func TestIncidentRestartWindow(t *testing.T) {
 	f := incidentApp(t)
 	f.c.Diagnostics.RestartCount = 99
