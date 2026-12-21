@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"docklight/internal/imageupdates"
 )
@@ -110,6 +111,50 @@ func TestHealthDeliveryPersistsIndependentAcknowledgements(t *testing.T) {
 	failSMTP = false
 	if deliver() != nil || deliver() != nil || len(subjects) != 3 || len(messages) != 3 || subjects[2] != "Recovered: Agent offline" {
 		t.Fatal("retried the wrong channel")
+	}
+}
+
+func TestHealthDeliveryRechecksFleetAfterEachSend(t *testing.T) {
+	f := incidentApp(t)
+	f.cfg.HealthNotifications = true
+	f.cfg.Updates.SMTP.Host, f.cfg.Updates.MQTT.Broker = "smtp.example", "ssl://mqtt.example:8883"
+	f.c.Diagnostics.Health = "unhealthy"
+	f.tick(t, "")
+	f.tick(t, unhealthy)
+	f.c.Diagnostics.Health = "healthy"
+	f.tick(t, unhealthy)
+	recovered := f.tick(t, "").History[0]
+	normal := f.cfg.Hosts[1].client.Transport
+	mails := 0
+	var messages []string
+	email := func(context.Context, string, string) error {
+		mails++
+		// A new fleet poll sees an authentication failure before maintenance catches up.
+		failImageHost(f.App, 1, "authentication")
+		f.collectFleet(t.Context())
+		return nil
+	}
+	publish := func(_ context.Context, batch ...imageupdates.Publication) error {
+		var event healthEvent
+		if err := json.Unmarshal(batch[0].Payload, &event); err != nil {
+			return err
+		}
+		messages = append(messages, event.ID)
+		if len(messages) == 1 {
+			failImageHost(f.App, 1, "tls")
+			f.collectFleet(t.Context())
+		}
+		return nil
+	}
+	for _, want := range []int{0, 1, 2} {
+		f.cfg.Hosts[1].client.Transport = normal
+		f.collectFleet(t.Context())
+		if err := f.deliverHealth(t.Context(), time.Now(), email, publish); err != nil || mails != 1 || len(messages) != want {
+			t.Fatalf("want one digest and %d events, got %d and %v: %v", want, mails, messages, err)
+		}
+	}
+	if messages[0] != recovered.ID+":open" || messages[1] != recovered.ID+":resolved" {
+		t.Fatal("retry changed event identity or order", messages)
 	}
 }
 

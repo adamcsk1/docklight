@@ -83,6 +83,7 @@ type healthAck struct{ Email, MQTT bool }
 // Incident opening and recovery are persisted before this worker runs. Only
 // acknowledgements need separate storage; a failed channel can replay its own events.
 func (app *App) deliverHealth(ctx context.Context, now time.Time, email func(context.Context, string, string) error, publish func(context.Context, ...imageupdates.Publication) error) error {
+	started := time.Now()
 	if !app.cfg.HealthNotifications || ctx.Err() != nil || !app.coordinatorVerified() {
 		return nil
 	}
@@ -100,11 +101,16 @@ func (app *App) deliverHealth(ctx context.Context, now time.Time, email func(con
 		}
 	}
 	byDocker := map[string]fleetHost{}
-	for _, row := range app.fleetHosts(now) {
-		if row.HostID != "" {
-			byDocker[row.HostID] = row
+	// A send or a SQLite checkpoint can span a newer poll, including a failed verification.
+	refreshRoutes := func() {
+		clear(byDocker)
+		for _, row := range app.fleetHosts(now.Add(time.Since(started))) {
+			if row.HostID != "" {
+				byDocker[row.HostID] = row
+			}
 		}
 	}
+	refreshRoutes()
 	eligible := func(e healthEvent) bool {
 		id := state.Hosts[e.Host]
 		row := byDocker[id.Docker]
@@ -142,7 +148,7 @@ func (app *App) deliverHealth(ctx context.Context, now time.Time, email func(con
 			if id.Node != i.Node || id.Docker != i.Docker || !i.Email && !i.MQTT {
 				continue
 			}
-			if i.Email && !ack.Email && app.cfg.Updates.SMTP.Host != "" && eligible(e) {
+			if i.Email && !ack.Email && app.cfg.Updates.SMTP.Host != "" {
 				mail = append(mail, e)
 			}
 			if i.MQTT && !ack.MQTT && app.cfg.Updates.MQTT.Broker != "" && eligible(e) {
@@ -185,7 +191,14 @@ func (app *App) deliverHealth(ctx context.Context, now time.Time, email func(con
 	slices.SortFunc(mail, byTime)
 	slices.SortFunc(mqtt, byTime)
 	var emailErr, mqttErr error
-	if len(mail) > 0 && ctx.Err() == nil && app.coordinatorVerified() {
+	if len(mail) > 0 {
+		if !app.coordinatorVerified() {
+			return nil
+		}
+		refreshRoutes()
+		mail = slices.DeleteFunc(mail, func(e healthEvent) bool { return !eligible(e) })
+	}
+	if len(mail) > 0 && ctx.Err() == nil {
 		subject, body := healthReport(mail)
 		emailErr = email(ctx, subject, body)
 		if emailErr == nil {
@@ -211,6 +224,7 @@ func (app *App) deliverHealth(ctx context.Context, now time.Time, email func(con
 			app.healthNext = e.ID
 			break
 		}
+		refreshRoutes()
 		if !eligible(e) {
 			continue
 		}
