@@ -662,8 +662,10 @@ function initPage(states, accepted = false) {
           link?.remove();
           if (nextLink) document.querySelector(".nav").append(nextLink);
         }
-        const open = new Set([...fleet.querySelectorAll("details[open]")].map(el => el.dataset.fleetHost));
-        for (const host of next.querySelectorAll("details")) host.open = open.has(host.dataset.fleetHost);
+        const expanded = new Map([...fleet.querySelectorAll("[data-fleet-host]")].map(host => [host.dataset.fleetHost, host.open]));
+        for (const host of next.querySelectorAll("[data-fleet-host]")) {
+          if (expanded.has(host.dataset.fleetHost)) host.open = expanded.get(host.dataset.fleetHost);
+        }
         fleet.replaceChildren(...next.childNodes);
         showStatus("");
       } catch {
