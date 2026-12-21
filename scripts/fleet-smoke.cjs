@@ -44,6 +44,9 @@ const assert = require("node:assert/strict");
         await page.getByLabel("Container name").focus();
         await collapsed.waitForElementState("hidden");
         assert.equal(await hosts.evaluate(el => el.open), false);
+        await page.setExtraHTTPHeaders({ "X-Test-Failover": "1" });
+        await summary.filter({ hasText: "Backup" }).waitFor();
+        assert.equal(await hosts.evaluate(el => el.open), false, "alias change reopened a collapsed host");
         // A host that starts matching again should use the filtered page's default.
         await page.setExtraHTTPHeaders({ "X-Test-Conflict": "Another coordinator" });
         await hosts.waitFor({ state: "detached" });
