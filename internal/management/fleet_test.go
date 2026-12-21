@@ -46,3 +46,37 @@ func TestFleetSnapshotIsAuthenticatedAndMinimal(t *testing.T) {
 		t.Fatal("failed snapshot leaked diagnostics")
 	}
 }
+
+func TestFleetOperationFinishingDuringInspect(t *testing.T) {
+	for _, started := range []bool{false, true} {
+		f, s := newMaintenanceServer(t)
+		job := &storedJob{Job: Job{ID: "stop", Status: "running", Action: Action{Kind: "container", Operation: "stop"}}}
+		if started {
+			s.jobs[job.ID] = job
+		}
+		f.e.Run = func(_ context.Context, _ string, out io.Writer, args ...string) error {
+			switch strings.Join(args, " ") {
+			case "info --format {{.ID}} {{.Name}}":
+				_, _ = io.WriteString(out, "docker-id nas")
+			case "container ls -aq --no-trunc":
+				_, _ = io.WriteString(out, "app")
+			case "container inspect app":
+				_, _ = io.WriteString(out, `[{"Id":"app","State":{"Status":"running"}}]`)
+				s.mu.Lock()
+				job.Status = "success"
+				s.jobs[job.ID] = job
+				s.mu.Unlock()
+			default:
+				t.Fatalf("unexpected Docker work: %v", args)
+			}
+			return nil
+		}
+		for _, wantBusy := range []bool{true, false} {
+			w := agentRequest(s, "GET", "/v1/fleet", "", testToken)
+			var snapshot FleetSnapshot
+			if json.Unmarshal(w.Body.Bytes(), &snapshot) != nil || snapshot.Busy != wantBusy || snapshot.LastOperation != job.ID {
+				t.Fatalf("started before inspect=%t, want busy=%t: %s", started, wantBusy, w.Body)
+			}
+		}
+	}
+}
