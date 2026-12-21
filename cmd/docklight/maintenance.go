@@ -230,17 +230,17 @@ func (h *Host) maintenanceCall(ctx context.Context, method, path string, body, r
 			return err
 		}
 	}
-	// A TLS peer can reject or stall the handshake before GotConn, without a typed TLS error.
-	var handshaking atomic.Bool
-	if strings.HasPrefix(h.URL, "https:") {
-		ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
-			TLSHandshakeStart: func() { handshaking.Store(true) },
-			GotConn:           func(httptrace.GotConnInfo) { handshaking.Store(false) },
-		})
-	}
 	req, err := http.NewRequestWithContext(ctx, method, h.URL+path, &b)
 	if err != nil {
 		return err
+	}
+	// A TLS peer can reject or stall the handshake before GotConn, without a typed TLS error.
+	var handshaking atomic.Bool
+	if req.URL.Scheme == "https" {
+		req = req.WithContext(httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+			TLSHandshakeStart: func() { handshaking.Store(true) },
+			GotConn:           func(httptrace.GotConnInfo) { handshaking.Store(false) },
+		}))
 	}
 	req.Header.Set("Authorization", "Bearer "+h.Token)
 	req.Header.Set("Content-Type", "application/json")
