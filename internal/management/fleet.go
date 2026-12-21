@@ -57,15 +57,21 @@ func (e *Engine) fleetSnapshot(ctx context.Context) (FleetSnapshot, error) {
 func (s *Server) fleet(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
+	_, before, busy := s.fleetActivity()
 	snapshot, err := s.Engine.fleetSnapshot(ctx)
 	if err != nil {
 		http.Error(w, "Fleet snapshot unavailable", http.StatusBadGateway)
 		return
 	}
+	snapshot.NodeID, snapshot.LastOperation, snapshot.Busy = s.fleetActivity()
+	// A stop can finish after Docker sampled the container but before inspect returns.
+	snapshot.Busy = busy || snapshot.Busy || before != snapshot.LastOperation
+	writeJSON(w, snapshot)
+}
+
+func (s *Server) fleetActivity() (node, operation string, busy bool) {
 	s.mu.Lock()
-	snapshot.NodeID = s.maintenance.NodeID
-	snapshot.Busy = s.activeJobs() || s.maintenance.Run != "" && s.maintenance.Lease > time.Now().Unix()
-	// A short operation may have started and finished between two polls.
+	defer s.mu.Unlock()
 	var last *storedJob
 	for _, j := range s.jobs {
 		if j.Action.Kind == "container" && (last == nil || newerJob(j.Job, last.Job)) {
@@ -73,8 +79,8 @@ func (s *Server) fleet(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if last != nil {
-		snapshot.LastOperation = last.ID
+		operation = last.ID
 	}
-	s.mu.Unlock()
-	writeJSON(w, snapshot)
+	busy = s.activeJobs() || s.maintenance.Run != "" && s.maintenance.Lease > time.Now().Unix()
+	return s.maintenance.NodeID, operation, busy
 }

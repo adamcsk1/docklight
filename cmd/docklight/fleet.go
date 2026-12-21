@@ -5,7 +5,9 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"net/http/httptrace"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"docklight/internal/management"
@@ -93,12 +95,18 @@ func (app *App) fleetIdentity(id string, s management.FleetSnapshot) bool {
 func (app *App) readFleet(ctx context.Context, h *Host, row *fleetHost) string {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
+	// A slow Docker inspect can outlast the deadline on a working connection.
+	var connected atomic.Bool
+	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		GetConn: func(string) { connected.Store(false) },
+		GotConn: func(httptrace.GotConnInfo) { connected.Store(true) },
+	})
 	var s management.FleetSnapshot
 	err := h.maintenanceCall(ctx, http.MethodGet, "/v1/fleet", nil, &s, nil)
 	if err != nil {
 		var rejection maintenanceHTTPError
 		switch {
-		case errors.Is(err, errMaintenanceUnavailable):
+		case errors.Is(err, errMaintenanceUnavailable) && !connected.Load():
 			return fleetOffline
 		case errors.Is(err, errMaintenanceTLS), errors.Is(err, errMaintenanceSSH):
 			return fleetUnverified
