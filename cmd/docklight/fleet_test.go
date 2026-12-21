@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -142,6 +144,50 @@ func TestFleetSlowSnapshotIsNotAnOutage(t *testing.T) {
 	a.collectFleet(t.Context())
 	if row := a.fleetHosts(time.Now())[1]; row.Status != fleetUnavailable || row.Seen != seen {
 		t.Fatalf("slow connected agent: status %q, last seen %v", row.Status, row.Seen)
+	}
+}
+
+func TestFleetTLSHandshakeIsNotAnOutage(t *testing.T) {
+	for _, stalled := range []bool{false, true} {
+		a := fleetApp(t)
+		release := make(chan struct{})
+		server := httptest.NewUnstartedServer(nil)
+		server.TLS = &tls.Config{GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) {
+			if stalled {
+				<-release
+			}
+			return nil, errors.New("handshake refused")
+		}}
+		server.StartTLS()
+		t.Cleanup(server.Close)
+		t.Cleanup(func() { close(release) })
+		h := &a.cfg.Hosts[1]
+		h.URL = server.URL
+		if !stalled {
+			h.URL = strings.Replace(h.URL, "https:", "HTTPS:", 1)
+		}
+		if err := configureHosts(a.cfg.Hosts[1:]); err != nil {
+			t.Fatal(err)
+		}
+		transport := h.client.Transport.(*http.Transport)
+		if stalled {
+			if transport.TLSHandshakeTimeout <= 0 || transport.TLSHandshakeTimeout >= 15*time.Second {
+				t.Fatal("direct TLS handshake must end before the fleet deadline")
+			}
+			transport.TLSHandshakeTimeout = 100 * time.Millisecond
+		}
+		if got := a.readFleet(t.Context(), h, &fleetHost{}); got != fleetUnverified {
+			t.Fatalf("stalled=%t: TLS failure classified as %s", stalled, got)
+		}
+		if err := h.maintenanceCall(t.Context(), "GET", "/v1/maintenance", nil, nil, nil); !errors.Is(err, errMaintenanceTLS) {
+			t.Fatalf("stalled=%t: maintenance verification: %v", stalled, err)
+		}
+		if !stalled {
+			server.Close()
+			if got := a.readFleet(t.Context(), h, &fleetHost{}); got != fleetOffline {
+				t.Fatalf("connection refusal classified as %s", got)
+			}
+		}
 	}
 }
 

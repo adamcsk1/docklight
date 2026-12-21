@@ -155,9 +155,8 @@ func configureHosts(hosts []Host) error {
 			}
 			tlsConfig.RootCAs = pool
 		}
-		transport := &http.Transport{TLSClientConfig: tlsConfig, ResponseHeaderTimeout: 35 * time.Second, IdleConnTimeout: time.Minute, MaxIdleConnsPerHost: 2}
+		transport := &http.Transport{TLSClientConfig: tlsConfig, TLSHandshakeTimeout: 10 * time.Second, ResponseHeaderTimeout: 35 * time.Second, IdleConnTimeout: time.Minute, MaxIdleConnsPerHost: 2}
 		if h.SSH != nil {
-			transport.TLSHandshakeTimeout = 10 * time.Second
 			transport.DialContext, err = h.SSH.dialer(u)
 			if err != nil {
 				return fmt.Errorf("host %s: %w", h.ID, err)

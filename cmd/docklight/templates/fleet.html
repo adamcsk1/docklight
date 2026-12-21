@@ -33,7 +33,7 @@
   <section class="resource-section" aria-labelledby="fleet-hosts">
     <div class="section-head"><h2 id="fleet-hosts">Docker hosts</h2></div>
     {{range .Rows}}{{$host := .}}
-    <details class="panel fleet-host" data-fleet-host="{{.ID}}" {{if or $.Fleet.Search $.Fleet.Status}}open{{end}}>
+    <details class="panel fleet-host" data-fleet-host="{{if .HostID}}docker:{{.HostID}}{{else}}{{.ID}}{{end}}" {{if or $.Fleet.Search $.Fleet.Status}}open{{end}}>
       <summary><strong>{{.Name}}</strong> · <span class="badge {{if eq .Status "Online"}}badge-running{{else}}badge-partial{{end}}">{{.Status}}</span>
         {{if eq .Status "Online"}} · {{.Running}}/{{.Total}} running · {{.Unhealthy}} unhealthy{{if .Busy}} · Operation in progress{{end}}{{end}}
         {{if not .Seen.IsZero}}<span class="muted"> · Last seen {{.Seen.UTC.Format "2006-01-02 15:04:05 UTC"}}</span>{{end}}
