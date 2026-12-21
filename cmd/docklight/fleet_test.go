@@ -163,6 +163,9 @@ func TestFleetTLSHandshakeIsNotAnOutage(t *testing.T) {
 		t.Cleanup(func() { close(release) })
 		h := &a.cfg.Hosts[1]
 		h.URL = server.URL
+		if !stalled {
+			h.URL = strings.Replace(h.URL, "https:", "HTTPS:", 1)
+		}
 		if err := configureHosts(a.cfg.Hosts[1:]); err != nil {
 			t.Fatal(err)
 		}
@@ -178,6 +181,12 @@ func TestFleetTLSHandshakeIsNotAnOutage(t *testing.T) {
 		}
 		if err := h.maintenanceCall(t.Context(), "GET", "/v1/maintenance", nil, nil, nil); !errors.Is(err, errMaintenanceTLS) {
 			t.Fatalf("stalled=%t: maintenance verification: %v", stalled, err)
+		}
+		if !stalled {
+			server.Close()
+			if got := a.readFleet(t.Context(), h, &fleetHost{}); got != fleetOffline {
+				t.Fatalf("connection refusal classified as %s", got)
+			}
 		}
 	}
 }
