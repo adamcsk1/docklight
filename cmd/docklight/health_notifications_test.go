@@ -158,6 +158,129 @@ func TestHealthDeliveryRechecksFleetAfterEachSend(t *testing.T) {
 	}
 }
 
+func TestHealthRetirementDuringDelivery(t *testing.T) {
+	for _, channel := range []string{"SMTP", "MQTT"} {
+		t.Run(channel, func(t *testing.T) {
+			f := incidentApp(t)
+			f.cfg.HealthNotifications = true
+			f.cfg.Updates.SMTP.Host, f.cfg.Updates.MQTT.Broker = "smtp.example", "ssl://mqtt.example:8883"
+			f.c.Diagnostics.Health = "unhealthy"
+			f.tick(t, "")
+			f.tick(t, unhealthy)
+			f.c.Diagnostics.Health = "healthy"
+			f.tick(t, unhealthy)
+			recovered := f.tick(t, "").History[0]
+			f.c.Diagnostics.Health = "unhealthy"
+			f.tick(t, "")
+			f.tick(t, unhealthy)
+			retire := func() {
+				f.c.ID = "replacement"
+				f.tick(t, "")
+			}
+			mails := 0
+			var sent []string
+			err := f.deliverHealth(t.Context(), f.now.Add(time.Minute), func(context.Context, string, string) error {
+				mails++
+				if channel == "SMTP" {
+					retire()
+				}
+				return nil
+			}, func(_ context.Context, batch ...imageupdates.Publication) error {
+				var e healthEvent
+				if err := json.Unmarshal(batch[0].Payload, &e); err != nil {
+					return err
+				}
+				sent = append(sent, e.ID)
+				if channel == "MQTT" && len(sent) == 1 {
+					retire()
+				}
+				return nil
+			})
+			if err != nil || mails != 1 || len(sent) != 2 || sent[0] != recovered.ID+":open" || sent[1] != recovered.ID+":resolved" {
+				t.Fatal("expected only the retained incident after retirement", mails, sent, err)
+			}
+		})
+	}
+}
+
+func TestHealthOfflineUsesCurrentAgentAlias(t *testing.T) {
+	f := incidentApp(t)
+	f.cfg.HealthNotifications = true
+	f.cfg.Updates.MQTT.Broker = "ssl://mqtt.example:8883"
+	f.fleet[0].FleetSnapshot = f.host.FleetSnapshot
+	f.verification.Infos["main"] = f.verification.Infos["remote"]
+	f.tick(t, "")
+	f.fleet[0].Status = fleetOffline
+	info := f.verification.Infos["remote"]
+	info.State.NodeID, f.host.NodeID = "new-agent", "new-agent"
+	f.verification.Infos["remote"] = info
+	f.tick(t, "")
+	f.host.Status = fleetOffline
+	f.tick(t, "")
+	f.tick(t, "")
+	f.tick(t, hostOffline)
+	var event healthEvent
+	err := f.deliverHealth(t.Context(), f.now, nil, func(_ context.Context, batch ...imageupdates.Publication) error {
+		return json.Unmarshal(batch[0].Payload, &event)
+	})
+	if err != nil || event.Host != "remote" || event.Kind != hostOffline {
+		t.Fatal("old offline alias masked the replacement's outage", event, err)
+	}
+}
+
+func TestHealthOfflineRetryAfterFailedReplacementSnapshot(t *testing.T) {
+	f := incidentApp(t)
+	f.cfg.HealthNotifications = true
+	f.cfg.Updates.MQTT.Broker = "ssl://mqtt.example:8883"
+	f.tick(t, "")
+	f.host.Status = fleetOffline
+	f.tick(t, "")
+	f.tick(t, "")
+	f.tick(t, hostOffline)
+	original := f.verification.Infos["remote"]
+	replacement := original
+	replacement.State.NodeID = "replacement"
+	f.verification.Infos["remote"] = replacement
+	normal := f.cfg.Hosts[1].client.Transport
+	failImageHost(f.App, 1, "offline")
+	poll := func() {
+		t.Helper()
+		f.collectFleet(t.Context())
+		f.fleet[0].Containers[0].Diagnostics.Health = "healthy"
+		f.tick(t, hostOffline)
+	}
+	poll()
+	delete(f.verification.Infos, "remote")
+	delete(f.verification.VerifiedHosts, "remote")
+	f.verification.Errors["remote"] = errMaintenanceUnavailable.Error()
+	sent := 0
+	deliver := func() {
+		t.Helper()
+		if err := f.deliverHealth(t.Context(), f.now, nil, func(context.Context, ...imageupdates.Publication) error {
+			sent++
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 2 {
+		poll()
+		deliver()
+		if sent != 0 {
+			t.Fatal("old outage sent after a different agent was verified")
+		}
+		f.fleet, f.tracker = nil, incidentTracker{}
+	}
+	f.verification.Infos["remote"], f.verification.VerifiedHosts["remote"] = original, true
+	delete(f.verification.Errors, "remote")
+	f.cfg.Hosts[1].client.Transport = normal
+	poll()
+	deliver()
+	if sent != 1 {
+		t.Fatal("original agent did not resume pending delivery")
+	}
+}
+
 func TestHealthMQTTFailureDoesNotBlockOtherIncidents(t *testing.T) {
 	for _, failure := range []string{"rejected", "budget exhausted"} {
 		t.Run(failure, func(t *testing.T) {

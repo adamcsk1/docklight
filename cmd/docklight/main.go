@@ -13,6 +13,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -47,6 +48,7 @@ type App struct {
 	fleet          []fleetHost
 	retryBindings  bool
 	healthWake     chan struct{}
+	healthRevision atomic.Uint64
 	// Only the health worker advances the retry cursor and writes acknowledgements.
 	healthNext    string
 	unsavedHealth map[string]healthAck

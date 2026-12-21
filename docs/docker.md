@@ -118,7 +118,7 @@ Email groups new events into a digest. MQTT publishes non-retained QoS 1 JSON to
 
 The UI records successful deliveries per channel and retries pending events on subsequent collection cycles while the incident or its recovery is retained. A failed MQTT event does not block unrelated incidents. Each recovery waits for its own opening event to be acknowledged. If a database write fails after delivery, the UI keeps the acknowledgement in memory and retries the write before sending more events. A crash before that write succeeds can cause a duplicate; use `id` for deduplication.
 
-Only incidents opened with notifications enabled are eligible. Delivery pauses without verified master ownership. The UI checks the latest cached route before each email digest and MQTT message. A failed authentication, TLS or identity check pauses delivery for that route. A previously verified remote can still trigger an offline alert while unreachable. After a route change, retries use the current host ID and name only if both the Docker daemon and agent identities match.
+Only incidents opened with notifications enabled are eligible. Delivery pauses without verified master ownership. Before each email digest and MQTT message, the UI checks the latest cached route and confirms that the incident is still active or retained in recovery history. A failed authentication, TLS or identity check pauses delivery for that route. A previously verified remote can still trigger an offline alert while unreachable. After a route change, retries use the current host ID and name only if both the Docker daemon and agent identities match.
 
 ## Container health
 

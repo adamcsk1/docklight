@@ -333,6 +333,7 @@ func (app *App) checkIncidents(tracker *incidentTracker, now time.Time) error {
 			tracker.pending = &state
 			return err
 		}
+		app.healthRevision.Add(1)
 	}
 	return nil
 }

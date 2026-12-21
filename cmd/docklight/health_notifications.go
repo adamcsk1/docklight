@@ -87,6 +87,7 @@ func (app *App) deliverHealth(ctx context.Context, now time.Time, email func(con
 	if !app.cfg.HealthNotifications || ctx.Err() != nil || !app.coordinatorVerified() {
 		return nil
 	}
+	revision := app.healthRevision.Load()
 	state, _, err := app.loadIncidents()
 	if err != nil {
 		return err
@@ -100,19 +101,44 @@ func (app *App) deliverHealth(ctx context.Context, now time.Time, email func(con
 			return errors.New("invalid health acknowledgement state")
 		}
 	}
+	bindings := state.Hosts
 	byDocker := map[string]fleetHost{}
-	// A send or a SQLite checkpoint can span a newer poll, including a failed verification.
 	refreshRoutes := func() {
 		clear(byDocker)
-		for _, row := range app.fleetHosts(now.Add(time.Since(started))) {
+		rows := app.fleetEndpoints(now.Add(time.Since(started)))
+		for _, row := range distinctFleetHosts(state.agentRoutes(rows)) {
 			if row.HostID != "" {
 				byDocker[row.HostID] = row
 			}
 		}
 	}
 	refreshRoutes()
+	// A send or acknowledgement can span a retirement. Reload once per committed
+	// change, not once per MQTT message in a backlog.
+	var retained map[string]bool
+	beforeSend := func() error {
+		if next := app.healthRevision.Load(); next != revision {
+			latest, _, err := app.loadIncidents()
+			if err != nil {
+				return err
+			}
+			state, revision = latest, next
+			retained = make(map[string]bool, len(state.Active)+len(state.History))
+			for _, i := range state.Active {
+				retained[i.ID] = true
+			}
+			for _, i := range state.History {
+				retained[i.ID] = true
+			}
+		}
+		refreshRoutes()
+		return nil
+	}
 	eligible := func(e healthEvent) bool {
 		id := state.Hosts[e.Host]
+		if id != bindings[e.Host] || retained != nil && !retained[e.Incident] {
+			return false
+		}
 		row := byDocker[id.Docker]
 		h, err := app.host(e.Host)
 		if err != nil || row.ID != e.Host || id.Endpoint != h.monitorEndpoint() || id.Node != row.NodeID || id.Docker != row.HostID {
@@ -123,16 +149,16 @@ func (app *App) deliverHealth(ctx context.Context, now time.Time, email func(con
 		}
 		// An unreachable remote cannot renew verification. Use its last verified
 		// binding only for offline events, never for TLS/auth failures or a replacement.
-		if row.Status != fleetOffline || e.Kind != hostOffline || h.Master {
+		if row.Status != fleetOffline || e.Kind != hostOffline || h.Master || row.needsSnapshot {
 			return false
 		}
 		app.verificationMu.RLock()
-		info, ok := app.verification.Infos[e.Host]
+		changed := app.bindingChanged(e.Host, id)
+		_, known := app.verification.Infos[e.Host]
 		verified := app.verification.VerifiedHosts[e.Host]
 		failure := app.verification.Errors[e.Host]
 		app.verificationMu.RUnlock()
-		return !ok && failure == errMaintenanceUnavailable.Error() ||
-			verified && info.HostID == id.Docker && info.State.NodeID == id.Node
+		return !changed && (known && verified || !known && failure == errMaintenanceUnavailable.Error())
 	}
 	var mail, mqtt []healthEvent
 	keep := map[string]bool{}
@@ -195,7 +221,9 @@ func (app *App) deliverHealth(ctx context.Context, now time.Time, email func(con
 		if !app.coordinatorVerified() {
 			return nil
 		}
-		refreshRoutes()
+		if err := beforeSend(); err != nil {
+			return err
+		}
 		mail = slices.DeleteFunc(mail, func(e healthEvent) bool { return !eligible(e) })
 	}
 	if len(mail) > 0 && ctx.Err() == nil {
@@ -224,7 +252,9 @@ func (app *App) deliverHealth(ctx context.Context, now time.Time, email func(con
 			app.healthNext = e.ID
 			break
 		}
-		refreshRoutes()
+		if err := beforeSend(); err != nil {
+			return err
+		}
 		if !eligible(e) {
 			continue
 		}
