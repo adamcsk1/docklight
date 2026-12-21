@@ -108,7 +108,7 @@ Two consecutive valid recovery samples resolve an incident. An unavailable agent
 
 Active incidents, verified host bindings and up to 500 recoveries from the last 30 days are stored in the UI database. The latest 20 recoveries appear on Fleet. If a database write fails, the UI keeps pending changes in memory and retries on subsequent polls. Restarting the UI clears pending streaks and unsaved changes, but preserves saved incidents. When several routes reach the same Docker daemon and agent, open incidents follow the working route. Maintenance suppresses detection across all aliases of the targeted Docker hosts. Hosts skipped as offline remain monitored.
 
-If you change a host's connection settings, the UI keeps its active incidents while it verifies the new route. Failed checks on that route do not count as outages for the old host. If ownership checks detect a different Docker daemon or agent, outage detection on that route waits for a verified fleet snapshot. A confirmed replacement does not inherit the old incidents or report them as recovered.
+If you change a host's connection settings or rename its ID at the same address, the UI keeps its active incidents while it verifies the new route. A failed connection on the new route cannot establish an outage or mask one detected through the original host's remaining routes. If ownership checks detect a different Docker daemon or agent, outage detection on that route waits for a verified fleet snapshot. A confirmed replacement does not inherit the old incidents or report them as recovered.
 
 ### Health notifications
 

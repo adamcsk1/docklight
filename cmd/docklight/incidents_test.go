@@ -642,6 +642,28 @@ func (f *incidentFixture) addAlias() {
 	f.host = &f.fleet[1]
 }
 
+func TestIncidentOfflineAfterAliasAddressChange(t *testing.T) {
+	f := incidentApp(t)
+	f.addAlias()
+	f.tick(t, "")
+	f.cfg.Hosts[2].URL = "https://new.example"
+	f.fleet, f.tracker = nil, incidentTracker{}
+	for _, id := range []string{"remote", "alias"} {
+		delete(f.verification.Infos, id)
+		delete(f.verification.VerifiedHosts, id)
+	}
+	failImageHost(f.App, 1, "offline") // Both routes use the same test client.
+	f.collectFleet(t.Context())
+	f.fleet[0].Containers[0].Diagnostics.Health = "healthy"
+	f.tick(t, "")
+	f.tick(t, "")
+	for _, i := range f.tick(t, hostOffline).Active {
+		if i.Host != "remote" {
+			t.Fatal("an unverified address took over an outage", i)
+		}
+	}
+}
+
 func TestIncidentMovedAliasDoesNotMaskOriginalOutage(t *testing.T) {
 	f := incidentApp(t)
 	f.addAlias()
