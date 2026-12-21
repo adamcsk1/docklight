@@ -554,6 +554,8 @@ func TestIncidentReplacementSurvivesOfflineOldAlias(t *testing.T) {
 	f.tick(t, unhealthy)
 	f.host.Status, f.c.Diagnostics.Health = fleetOnline, "healthy"
 	f.tick(t, unhealthy)
+	// Both routes respond during the handover. The old agent cannot take over recovery.
+	f.fleet[0].Status = fleetOnline
 	after := f.tick(t, "")
 	for _, i := range opened.Active {
 		if len(after.History) != 1 || after.History[0].ID != i.ID || after.History[0].Host != "remote" {

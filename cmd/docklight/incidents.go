@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
@@ -89,13 +90,16 @@ func (s incidentState) agentRoutes(rows []fleetHost) []fleetHost {
 			nodes[h.Docker] = h.Node
 		}
 	}
-	for _, row := range slices.Backward(rows) {
-		if row.Status == fleetOnline {
-			nodes[row.HostID] = row.NodeID
+	// During a handover, keep the current agent while it still responds.
+	online := map[string]string{}
+	for _, row := range rows {
+		if row.Status == fleetOnline && (online[row.HostID] == "" || row.NodeID == nodes[row.HostID]) {
+			online[row.HostID] = row.NodeID
 		}
 	}
 	return slices.DeleteFunc(rows, func(row fleetHost) bool {
-		return nodes[row.HostID] != "" && nodes[row.HostID] != row.NodeID
+		node := cmp.Or(online[row.HostID], nodes[row.HostID])
+		return node != "" && node != row.NodeID
 	})
 }
 
