@@ -241,6 +241,37 @@ func TestHealthOfflineUsesCurrentAgentAlias(t *testing.T) {
 	}
 }
 
+func TestHealthOfflineRetryAfterAliasMovesBetweenPolls(t *testing.T) {
+	f := incidentApp(t)
+	f.cfg.HealthNotifications = true
+	f.cfg.Updates.MQTT.Broker = "ssl://mqtt.example:8883"
+	f.addAlias()
+	f.tick(t, "")
+	f.fleet[1].Status, f.fleet[2].Status = fleetOffline, fleetOffline
+	f.tick(t, "")
+	f.tick(t, "")
+	f.tick(t, hostOffline)
+	// Maintenance saw the first route move, then both routes lost connectivity.
+	f.lastAgents["remote"] = monitoredHost{Docker: "new-daemon", Node: "new-agent"}
+	for _, id := range []string{"remote", "alias"} {
+		delete(f.verification.Infos, id)
+		delete(f.verification.VerifiedHosts, id)
+		f.verification.Errors[id] = errMaintenanceUnavailable.Error()
+	}
+	var sent []string
+	publish := func(_ context.Context, batch ...imageupdates.Publication) error {
+		var event healthEvent
+		if err := json.Unmarshal(batch[0].Payload, &event); err != nil {
+			return err
+		}
+		sent = append(sent, event.Host)
+		return nil
+	}
+	if err := f.deliverHealth(t.Context(), f.now, nil, publish); err != nil || strings.Join(sent, ",") != "alias" {
+		t.Fatal("moved alias prevented delivery through the surviving route", sent, err)
+	}
+}
+
 func TestHealthOfflineRetryAfterFailedReplacementSnapshot(t *testing.T) {
 	f := incidentApp(t)
 	f.cfg.HealthNotifications = true

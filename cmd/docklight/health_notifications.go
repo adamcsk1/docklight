@@ -160,7 +160,7 @@ func (app *App) deliverHealth(ctx context.Context, now time.Time, email func(con
 		}
 		// An unreachable remote cannot renew verification. Use its last verified
 		// binding only for offline events, never for TLS/auth failures or a replacement.
-		if row.Status != fleetOffline || e.Kind != hostOffline || h.Master || row.needsSnapshot {
+		if row.Status != fleetOffline || e.Kind != hostOffline || h.Master || row.rejectsBinding(id) {
 			return false
 		}
 		app.verificationMu.RLock()
