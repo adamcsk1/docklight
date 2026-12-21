@@ -569,6 +569,9 @@ func TestIncidentReplacementBetweenFleetPolls(t *testing.T) {
 	failImageHost(a, 1, "offline")
 	a.checkMaster(t.Context(), false)
 	a.fleet[1].Status = fleetOffline
+	if row := a.fleetHosts(f.now)[1]; row.HostID != "" || !row.Seen.IsZero() {
+		t.Fatal("disconnected replacement still grouped under its former daemon")
+	}
 	for range 3 {
 		if f.tick(t, "").Hosts["remote"].Endpoint != "" {
 			t.Fatal("offline route still trusted after a verified replacement")
@@ -590,6 +593,86 @@ func TestIncidentSnapshotContradictsCachedRoute(t *testing.T) {
 	f.fleet[1].Status = fleetOffline
 	for range 3 {
 		f.tick(t, "")
+	}
+}
+
+func TestIncidentReplacementWhileBindingsAreUnavailable(t *testing.T) {
+	for agent, want := range map[string]string{"same agent": hostOffline, "replacement": ""} {
+		t.Run(agent, func(t *testing.T) {
+			f := incidentApp(t)
+			saved := f.tick(t, "")
+			f.fleet, f.tracker = nil, incidentTracker{}
+			delete(f.verification.Infos, "remote")
+			delete(f.verification.VerifiedHosts, "remote")
+			if err := f.maintenanceValue("health", "unreadable"); err != nil {
+				t.Fatal(err)
+			}
+			// Only the fleet request reaches the agent before the route goes offline.
+			remote := f.cfg.Hosts[1]
+			if agent == "replacement" {
+				f.cfg.Hosts[1].client, f.cfg.Hosts[1].Token = f.cfg.Hosts[0].client, f.cfg.Hosts[0].Token
+			}
+			f.collectFleet(t.Context())
+			if f.fleet[1].Status != fleetUnverified || f.fleet[1].HostID != "" {
+				t.Fatal("trusted a snapshot without verification")
+			}
+			f.cfg.Hosts[1] = remote
+			failImageHost(f.App, 1, "offline")
+			if err := f.maintenanceValue("health", saved); err != nil {
+				t.Fatal(err)
+			}
+			for _, status := range []string{"", "", want} {
+				f.collectFleet(t.Context())
+				f.fleet[0].Containers[0].Diagnostics.Health = "healthy"
+				f.tick(t, status)
+			}
+		})
+	}
+}
+
+func (f *incidentFixture) addAlias() {
+	alias := f.cfg.Hosts[1]
+	alias.ID, alias.Name, alias.URL = "alias", "Alias", "https://alias.example"
+	f.cfg.Hosts = append(f.cfg.Hosts, alias)
+	f.verification.VerifiedHosts[alias.ID] = true
+	f.verification.Infos[alias.ID] = f.verification.Infos["remote"]
+	row := *f.host
+	row.hostView = hostView{alias.ID, alias.Name}
+	f.fleet = append(f.fleet, row)
+	f.host = &f.fleet[1]
+}
+
+func TestIncidentMovedAliasDoesNotMaskOriginalOutage(t *testing.T) {
+	f := incidentApp(t)
+	f.addAlias()
+	f.tick(t, "")
+	// Maintenance verified the move, but the new agent lacks fleet support.
+	moved := f.verification.Infos["alias"]
+	moved.HostID, moved.State.NodeID = "new-daemon", "new-agent"
+	f.verification.Infos["alias"] = moved
+	f.fleet[2].FleetSnapshot = management.FleetSnapshot{HostID: moved.HostID, NodeID: moved.State.NodeID}
+	f.fleet[2].Status = fleetUnsupported
+	f.fleet[1].Status = fleetOffline
+	f.tick(t, "")
+	f.tick(t, "")
+	f.tick(t, hostOffline)
+	f.fleet[1].Status = fleetOnline
+	f.tick(t, hostOffline)
+	f.tick(t, "")
+	// On restart the old route is still gone, and neither route connects.
+	delete(f.verification.Infos, "alias")
+	delete(f.verification.VerifiedHosts, "alias")
+	delete(f.verification.Infos, "remote")
+	delete(f.verification.VerifiedHosts, "remote")
+	f.fleet[1].Status = fleetOffline
+	f.fleet[2].FleetSnapshot, f.fleet[2].Status = management.FleetSnapshot{}, fleetOffline
+	f.tracker = incidentTracker{}
+	f.tick(t, "")
+	f.tick(t, "")
+	for _, i := range f.tick(t, hostOffline).Active {
+		if i.Host != "remote" {
+			t.Fatal("outage attributed to the moved alias", i)
+		}
 	}
 }
 
