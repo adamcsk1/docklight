@@ -21,6 +21,7 @@ type fleetHost struct {
 	aliases         []string
 	maintenanceOnly bool
 	needsSnapshot   bool
+	unverified      *monitoredHost
 }
 
 const (
@@ -30,6 +31,7 @@ const (
 	fleetUnverified  = "Verification failed"
 	fleetUnavailable = "Snapshot unavailable"
 	fleetStale       = "Stale"
+	fleetFormerRoute = "Former route" // Incident retention only, never a current reading.
 )
 
 func (h fleetHost) status(now time.Time, interval time.Duration) string {
@@ -49,6 +51,8 @@ func (h fleetHost) aliasPriority() int {
 		return 3
 	case fleetUnverified:
 		return 2
+	case fleetFormerRoute:
+		return -2
 	case fleetOffline:
 		// Prefer a route with a previous snapshot when all aliases are offline.
 		if h.maintenanceOnly || h.needsSnapshot {
@@ -93,6 +97,12 @@ func (app *App) fleetIdentity(id string, s management.FleetSnapshot) bool {
 	return ok && s.HostID == info.HostID && s.NodeID == info.State.NodeID
 }
 
+// A response received before SQLite recovers can disprove a saved binding,
+// but cannot supply an identity for grouping, detection or delivery.
+func (h fleetHost) rejectsBinding(id monitoredHost) bool {
+	return h.needsSnapshot || h.unverified != nil && (h.unverified.Docker != id.Docker || h.unverified.Node != id.Node)
+}
+
 // An alias can move between polls. Group it with its verified daemon without
 // carrying over readings from the old agent.
 func (app *App) alignFleetIdentity(row *fleetHost) {
@@ -102,6 +112,16 @@ func (app *App) alignFleetIdentity(row *fleetHost) {
 	}
 	if row.Status == fleetOnline || ok && row.HostID != "" {
 		row.Status = fleetUnverified
+	}
+	if !ok && info.HostID == "" && row.HostID != "" {
+		// A replacement may have disconnected between collection cycles.
+		app.verificationMu.RLock()
+		moved := app.bindingChanged(row.ID, monitoredHost{Docker: row.HostID, Node: row.NodeID})
+		app.verificationMu.RUnlock()
+		if moved {
+			row.needsSnapshot = true
+			row.FleetSnapshot, row.Seen = management.FleetSnapshot{}, time.Time{}
+		}
 	}
 	if ok {
 		// A first maintenance reading is not evidence against a binding we couldn't load.
@@ -145,11 +165,15 @@ func (app *App) readFleet(ctx context.Context, h *Host, row *fleetHost) string {
 	if s.Version != management.FleetSnapshotVersion {
 		return fleetUnsupported
 	}
-	// Either endpoint can reveal a replacement first. Keep the last reading, not its authority.
 	if row.HostID != "" && (s.HostID != row.HostID || s.NodeID != row.NodeID) {
 		row.needsSnapshot = true
 	}
 	if !app.fleetIdentity(h.ID, s) {
+		if row.HostID == "" && app.retryBindings {
+			claim := monitoredHost{Docker: s.HostID, Node: s.NodeID}
+			row.needsSnapshot = row.rejectsBinding(claim)
+			row.unverified = &claim
+		}
 		return fleetUnverified
 	}
 	if s.Containers == nil {
@@ -163,7 +187,7 @@ func (app *App) readFleet(ctx context.Context, h *Host, row *fleetHost) string {
 		seen[c.ID] = true
 	}
 	row.FleetSnapshot, row.Seen = s, time.Now().UTC()
-	row.maintenanceOnly, row.needsSnapshot = false, false
+	row.maintenanceOnly, row.needsSnapshot, row.unverified = false, false, nil
 	return fleetOnline
 }
 
@@ -181,9 +205,10 @@ func (app *App) collectFleet(ctx context.Context) {
 		if err == nil {
 			for i, h := range app.cfg.Hosts {
 				row, id := &rows[i], state.Hosts[h.ID]
-				if row.Seen.IsZero() && !row.needsSnapshot && id.Endpoint == h.monitorEndpoint() &&
+				if row.Seen.IsZero() && !row.rejectsBinding(id) && id.Endpoint == h.monitorEndpoint() &&
 					(row.HostID == "" || row.HostID == id.Docker && row.NodeID == id.Node) {
 					row.HostID, row.NodeID, row.maintenanceOnly = id.Docker, id.Node, false
+					row.unverified = nil
 				}
 			}
 		}

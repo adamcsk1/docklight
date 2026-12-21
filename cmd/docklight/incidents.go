@@ -204,13 +204,17 @@ func (app *App) checkIncidents(tracker *incidentTracker, now time.Time) error {
 			app.verificationMu.RLock()
 			changed := app.bindingChanged(row.ID, identity)
 			app.verificationMu.RUnlock()
-			if changed || row.needsSnapshot {
+			if changed || row.rejectsBinding(identity) {
 				// Require a fresh snapshot before this endpoint can prove another outage.
 				identity.Endpoint = ""
 			}
 			if identity.Endpoint != endpoint || identity.Docker != row.HostID || identity.Node != row.NodeID {
 				// Keep the old binding for incident grouping only. A new route cannot prove an outage.
 				endpoints[index].Status = fleetUnverified
+				if changed || identity.Endpoint == "" && row.Status == fleetOffline {
+					// The moved alias no longer speaks for the old host's other routes.
+					endpoints[index].Status = fleetFormerRoute
+				}
 				endpoints[index].FleetSnapshot = management.FleetSnapshot{HostID: identity.Docker, NodeID: identity.Node}
 			}
 		}
@@ -243,7 +247,7 @@ func (app *App) checkIncidents(tracker *incidentTracker, now time.Time) error {
 		// A route can change owners before we visit the old agent's other alias.
 		for key, i := range oldActive {
 			if strings.HasPrefix(key, prefix) {
-				if row.Status != fleetUnverified {
+				if row.Status != fleetUnverified && row.Status != fleetFormerRoute {
 					i.Host, i.HostName = row.ID, row.Name
 				}
 				state.Active[key] = i
