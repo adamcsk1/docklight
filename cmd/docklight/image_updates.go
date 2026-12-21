@@ -117,21 +117,22 @@ func (app *App) coordinatorVerified() bool {
 }
 
 func (app *App) imageUpdateHostAllowed(id, node string) bool {
-	return app.verifiedAgent(id, node, "")
+	info, ok := app.verifiedAgent(id)
+	return ok && (node == "" || info.State.NodeID == node)
 }
 
-func (app *App) verifiedAgent(id, node, docker string) bool {
+func (app *App) verifiedAgent(id string) (management.MaintenanceInfo, bool) {
 	master := app.masterHost()
 	if master == nil {
-		return false
+		return management.MaintenanceInfo{}, false
 	}
 	app.verificationMu.RLock()
 	defer app.verificationMu.RUnlock()
 	v, checked := app.verification, app.verifiedAt
-	return !v.Conflict && v.VerifiedHosts[master.ID] && v.VerifiedHosts[id] &&
-		!checked.IsZero() && time.Since(checked) <= 2*time.Minute && !time.Now().Before(checked) &&
-		(node == "" || v.Infos[id].State.NodeID == node) &&
-		(docker == "" || v.Infos[id].HostID == docker)
+	info := v.Infos[id]
+	return info, info.HostID != "" && info.State.NodeID != "" && !v.Conflict &&
+		v.VerifiedHosts[master.ID] && v.VerifiedHosts[id] &&
+		!checked.IsZero() && time.Since(checked) <= 2*time.Minute && !time.Now().Before(checked)
 }
 
 func (app *App) populateImageUpdates(h *Host, d *PageData) {

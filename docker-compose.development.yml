@@ -14,6 +14,8 @@ services:
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:?required}
       IMAGE_UPDATES_ENABLED: "${IMAGE_UPDATES_ENABLED:-false}"
       IMAGE_UPDATES_INTERVAL: "${IMAGE_UPDATES_INTERVAL:-6h}"
+      FLEET_ENABLED: "${FLEET_ENABLED:-false}"
+      FLEET_INTERVAL: "${FLEET_INTERVAL:-60s}"
     volumes:
       - ./data:/data
       - ./data/hosts.yml:/data/hosts.yml:ro

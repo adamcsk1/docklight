@@ -129,6 +129,27 @@ func TestFleetRejectsCachedReplacementBeforeNextPoll(t *testing.T) {
 	}
 }
 
+func TestFleetAliasBeforeFirstSnapshot(t *testing.T) {
+	a := fleetApp(t)
+	a.fleet = nil
+	a.verification.Infos["remote"] = a.verification.Infos["main"]
+	failImageHost(a, 1, "offline")
+	a.collectFleet(t.Context())
+	if rows := a.fleetHosts(time.Now()); len(rows) != 1 || rows[0].ID != "main" || rows[0].Status != fleetOnline {
+		t.Fatalf("failed first read duplicated a verified alias: %+v", rows)
+	}
+	if row := a.fleet[1]; row.Status != fleetOffline || !row.Seen.IsZero() || row.Containers != nil {
+		t.Fatal("maintenance identity counted as a snapshot")
+	}
+
+	a.fleet = nil
+	delete(a.verification.VerifiedHosts, "remote")
+	a.collectFleet(t.Context())
+	if rows := a.fleetHosts(time.Now()); len(rows) != 2 || rows[1].HostID != "" {
+		t.Fatal("unverified maintenance identity merged unrelated routes")
+	}
+}
+
 func TestFleetOfflineRequiresAllAliasesOffline(t *testing.T) {
 	a := fleetApp(t)
 	a.fleet[1].FleetSnapshot = a.fleet[0].FleetSnapshot
