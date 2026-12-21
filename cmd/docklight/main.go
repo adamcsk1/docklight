@@ -44,6 +44,7 @@ type App struct {
 	imageCheckWake chan struct{}
 	fleetMu        sync.RWMutex
 	fleet          []fleetHost
+	retryBindings  bool
 	healthWake     chan struct{}
 	// Only the health worker advances the retry cursor and writes acknowledgements.
 	healthNext    string

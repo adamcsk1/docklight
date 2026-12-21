@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"docklight/internal/imageupdates"
 	"docklight/internal/management"
 )
 
@@ -62,6 +63,53 @@ func TestFleetFilterFollowsWorkingAlias(t *testing.T) {
 	if len(v.Rows) != 1 || v.Rows[0].ID != "remote" || v.Online != 1 {
 		t.Fatal("filter lost a reachable Docker host after alias failover")
 	}
+}
+
+func TestFleetUsesLatestMatchingImageCheckAcrossAliases(t *testing.T) {
+	a := fleetApp(t)
+	a.cfg.Updates.Interval = time.Hour
+	a.imageMonitor = &imageupdates.Monitor{}
+	a.fleet[1].FleetSnapshot = a.fleet[0].FleetSnapshot
+	a.verification.Infos["remote"] = a.verification.Infos["main"]
+	c := &a.fleet[0].Containers[0]
+	c.Image, c.ImageID = "api:latest", "deployed"
+	now := time.Now()
+	cache := func(index int, checked time.Time, status string) imageupdates.HostState {
+		return imageupdates.HostState{
+			Address: a.cfg.Hosts[index].URL, NodeID: a.fleet[index].NodeID,
+			SnapshotVersion: management.ImageSnapshotVersion, Checked: checked,
+			Results: []imageupdates.Result{{
+				ImageContainer: management.ImageContainer{ID: c.ID, Image: c.Image, ImageID: c.ImageID},
+				Checked:        checked, Status: status,
+			}},
+		}
+	}
+	primary := cache(0, now.Add(-time.Minute), "current")
+	check := func(alias imageupdates.HostState, want int) {
+		t.Helper()
+		if err := a.imageMonitor.Restore(imageupdates.State{Hosts: map[string]imageupdates.HostState{"main": primary, "remote": alias}}); err != nil {
+			t.Fatal(err)
+		}
+		view := a.fleetView(url.Values{"node": {"remote"}}, now)
+		if view.Hosts != 1 || view.Total != 1 || view.Updates != want || view.UnknownUpdates != 0 {
+			t.Fatalf("want %d updates for one deployed container, got %+v", want, view.fleetCounts)
+		}
+	}
+	check(cache(1, now, "available"), 1)
+	check(cache(1, now.Add(-2*time.Minute), "available"), 0)
+	wrong := cache(1, now, "available")
+	wrong.Results[0].ImageID = "replaced"
+	check(wrong, 0)
+	wrong = cache(1, now, "available")
+	wrong.NodeID = "other"
+	check(wrong, 0)
+	info := a.verification.Infos["remote"]
+	info.State.NodeID = "other"
+	a.verification.Infos["remote"] = info
+	check(wrong, 0)
+	a.verification.Infos["remote"] = a.verification.Infos["main"]
+	delete(a.verification.VerifiedHosts, "remote")
+	check(cache(1, now, "available"), 0)
 }
 
 func TestBrowserFleet(t *testing.T) {

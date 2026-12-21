@@ -5,7 +5,9 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"net/http/httptrace"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"docklight/internal/management"
@@ -74,7 +76,6 @@ func (app *App) fleetLoop(ctx context.Context) {
 			}
 			if err := app.checkIncidents(&tracker, time.Now().UTC()); err != nil {
 				log.Print("Cannot read or persist fleet incidents")
-				tracker = incidentTracker{}
 			} else {
 				select {
 				case app.healthWake <- struct{}{}:
@@ -99,12 +100,18 @@ func (app *App) fleetIdentity(id string, s management.FleetSnapshot) bool {
 func (app *App) readFleet(ctx context.Context, h *Host, row *fleetHost) string {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
+	// A slow Docker inspect can outlast the deadline on a working connection.
+	var connected atomic.Bool
+	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		GetConn: func(string) { connected.Store(false) },
+		GotConn: func(httptrace.GotConnInfo) { connected.Store(true) },
+	})
 	var s management.FleetSnapshot
 	err := h.maintenanceCall(ctx, http.MethodGet, "/v1/fleet", nil, &s, nil)
 	if err != nil {
 		var rejection maintenanceHTTPError
 		switch {
-		case errors.Is(err, errMaintenanceUnavailable):
+		case errors.Is(err, errMaintenanceUnavailable) && !connected.Load():
 			return fleetOffline
 		case errors.Is(err, errMaintenanceTLS), errors.Is(err, errMaintenanceSSH):
 			return fleetUnverified
@@ -146,12 +153,16 @@ func (app *App) collectFleet(ctx context.Context) {
 	app.fleetMu.RLock()
 	copied := copy(rows, app.fleet)
 	app.fleetMu.RUnlock()
-	if copied == 0 {
+	if copied == 0 || app.retryBindings {
 		// Restore identities, not readings. An offline alias may have a working sibling.
-		if state, _, err := app.loadIncidents(); err == nil {
+		state, _, err := app.loadIncidents()
+		app.retryBindings = err != nil
+		if err == nil {
 			for i, h := range app.cfg.Hosts {
-				if id := state.Hosts[h.ID]; id.Endpoint == h.monitorEndpoint() {
-					rows[i].HostID, rows[i].NodeID = id.Docker, id.Node
+				row, id := &rows[i], state.Hosts[h.ID]
+				if row.Seen.IsZero() && id.Endpoint == h.monitorEndpoint() &&
+					(row.HostID == "" || row.HostID == id.Docker && row.NodeID == id.Node) {
+					row.HostID, row.NodeID, row.maintenanceOnly = id.Docker, id.Node, false
 				}
 			}
 		}

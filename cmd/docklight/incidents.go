@@ -98,18 +98,33 @@ type hostObservation struct {
 type incidentTracker struct {
 	streaks  map[string]int
 	previous map[string]hostObservation
+	pending  *incidentState
+}
+
+func (t *incidentTracker) missedPoll() {
+	t.streaks = nil
+	for key, last := range t.previous {
+		last.gap = true
+		t.previous[key] = last
+	}
 }
 
 func (app *App) checkIncidents(tracker *incidentTracker, now time.Time) error {
 	state, raw, err := app.loadIncidents()
 	if err != nil {
+		tracker.missedPoll()
 		return err
 	}
 	run, err := app.loadMaintenance()
 	if err != nil {
+		tracker.missedPoll()
 		return err
 	}
-	next := incidentTracker{map[string]int{}, map[string]hostObservation{}}
+	// Only the collector writes health. Keep unsaved transitions private until SQLite accepts them.
+	if tracker.pending != nil {
+		state = *tracker.pending
+	}
+	next := incidentTracker{streaks: map[string]int{}, previous: map[string]hostObservation{}}
 	oldHosts, oldActive := state.Hosts, state.Active
 	state.Hosts = make(map[string]monitoredHost, len(oldHosts))
 	state.Active = make(map[string]incident, len(oldActive))
@@ -257,11 +272,12 @@ func (app *App) checkIncidents(tracker *incidentTracker, now time.Time) error {
 	if err != nil {
 		return err
 	}
+	*tracker = next
 	if string(b) != raw {
 		if err := app.maintenanceValue("health", state); err != nil {
+			tracker.pending = &state
 			return err
 		}
 	}
-	*tracker = next
 	return nil
 }
