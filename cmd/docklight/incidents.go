@@ -115,13 +115,17 @@ func (app *App) checkIncidents(tracker *incidentTracker, now time.Time) error {
 	state.Active = make(map[string]incident, len(oldActive))
 	maintenance := map[string]bool{}
 	endpoints := app.fleetEndpoints(now)
-	for _, row := range endpoints {
-		h, _ := app.host(row.ID)
-		identity := oldHosts[row.ID]
+	for index, row := range endpoints {
+		h := &app.cfg.Hosts[index]
+		identity, known := oldHosts[row.ID]
 		if row.Status == fleetOnline {
 			identity = monitoredHost{h.monitorEndpoint(), row.HostID, row.NodeID}
-		} else if identity.Endpoint != h.monitorEndpoint() {
+		} else if !known {
 			continue
+		} else if identity.Endpoint != h.monitorEndpoint() || identity.Docker != row.HostID || identity.Node != row.NodeID {
+			// Keep the old binding for incident grouping only. A new route cannot prove an outage.
+			endpoints[index].Status = fleetUnverified
+			endpoints[index].FleetSnapshot = management.FleetSnapshot{HostID: identity.Docker, NodeID: identity.Node}
 		}
 		state.Hosts[row.ID] = identity
 		if run != nil && run.Status == "running" && selectedHost(run.Selected, row.ID) {
@@ -131,13 +135,20 @@ func (app *App) checkIncidents(tracker *incidentTracker, now time.Time) error {
 	for _, row := range distinctFleetHosts(endpoints) {
 		identity, ok := state.Hosts[row.ID]
 		if !ok {
-			continue
+			if row.HostID == "" {
+				continue
+			}
+			// A maintenance-only alias can identify an existing incident, not advance it.
+			identity.Docker, identity.Node = row.HostID, row.NodeID
+			row.Status = fleetUnverified
 		}
 		prefix := identity.Docker + "/" + identity.Node + "/"
 		// A route can change owners before we visit the old agent's other alias.
 		for key, i := range oldActive {
 			if strings.HasPrefix(key, prefix) {
-				i.Host, i.HostName = row.ID, row.Name
+				if row.Status != fleetUnverified {
+					i.Host, i.HostName = row.ID, row.Name
+				}
 				state.Active[key] = i
 			}
 		}
@@ -145,8 +156,8 @@ func (app *App) checkIncidents(tracker *incidentTracker, now time.Time) error {
 			continue
 		}
 		last, known := tracker.previous[prefix]
-		if row.Status != fleetOnline && known && !now.Before(last.at) && now.Sub(last.at) <= restartWindow {
-			// A cumulative restart counter can bridge a gap; consecutive checks cannot.
+		if row.Status != fleetOnline && known && !now.Before(last.at) {
+			// Exit transitions survive a gap. Restart deltas have their own time limit below.
 			last.gap = true
 			next.previous[prefix] = last
 		}
@@ -207,7 +218,7 @@ func (app *App) checkIncidents(tracker *incidentTracker, now time.Time) error {
 				continue
 			}
 			observe(c, unhealthy, current.Running && d.Health == "unhealthy", current.Running && d.Health == "healthy", 2)
-			badExit := !last.gap && (c.State == "exited" || c.State == "dead" || c.State == "restarting")
+			badExit := c.State == "exited" || c.State == "dead" || c.State == "restarting"
 			newOOM := seen && badExit && d.OOMKilled && (prev.Running || !prev.OOM || d.FinishedAt.After(prev.Finished))
 			observe(c, oomKilled, newOOM, current.Running, 1)
 			observe(c, exited, prev.Running && badExit && !d.OOMKilled && d.ExitCode != nil && *d.ExitCode != 0, current.Running, 1)
@@ -233,7 +244,7 @@ func (app *App) checkIncidents(tracker *incidentTracker, now time.Time) error {
 		}
 		// Retirement is not evidence that the old container recovered.
 		for key, i := range state.Active {
-			if _, found := present[i.Container]; i.Host == row.ID && i.Container != "" && !found {
+			if _, found := present[i.Container]; strings.HasPrefix(key, prefix) && i.Container != "" && !found {
 				delete(state.Active, key)
 			}
 		}

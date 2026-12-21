@@ -51,6 +51,8 @@ services:
       COOKIE_SECURE: "true" # Use HTTPS through a reverse proxy.
       IMAGE_UPDATES_ENABLED: "${IMAGE_UPDATES_ENABLED:-false}"
       IMAGE_UPDATES_INTERVAL: "${IMAGE_UPDATES_INTERVAL:-6h}"
+      FLEET_ENABLED: "${FLEET_ENABLED:-false}"
+      FLEET_INTERVAL: "${FLEET_INTERVAL:-60s}"
     volumes:
       - ./ui-data:/data
       - ./ui-data/hosts.yml:/data/hosts.yml:ro
@@ -91,7 +93,7 @@ After ten minutes the agent stops issuing new restarts. Docker can still be fini
 
 ## Fleet monitoring
 
-Set `FLEET_ENABLED=true` on the coordinating UI and mark one host `master: true` in `hosts.yml`. Monitoring is off by default. `FLEET_INTERVAL` defaults to `60s` and accepts durations from `15s` to `1h`. Use an agent with `GET /v1/fleet` support on each host. Older agents remain manageable but report unsupported monitoring.
+Set `FLEET_ENABLED=true` in the Compose project's `.env` and mark one host `master: true` in `hosts.yml`. Run `docker compose up -d docklight` to apply the UI settings. Monitoring is off by default. `FLEET_INTERVAL` defaults to `60s` and accepts durations from `15s` to `1h`. Use an agent with `GET /v1/fleet` support on each host. Older agents remain manageable but report unsupported monitoring.
 
 The UI reads up to four agents concurrently with a 15-second deadline per host, waits for the cycle to finish, then waits one interval. The authenticated endpoint inspects containers without loading resources, parsing Compose files, reading logs or contacting registries. The UI checks agent and Docker identities against background ownership verification, groups aliases of the same daemon and keeps the last successful snapshot in memory. A host is offline only if every known route fails to connect. A missed refresh does not erase the snapshot. Data older than three intervals is stale.
 
@@ -99,11 +101,13 @@ Open **Fleet** to see a read-only overview, filter hosts and containers, and fol
 
 ### Health incidents
 
-Fleet distinguishes current symptoms from persistent incidents. The UI opens an incident after three consecutive connectivity failures for a previously verified host, two consecutive unhealthy checks, or three observed automatic restarts within ten minutes. A missed poll breaks consecutive checks, but the UI can still compare restart counters within that window for the same container and agent. A previously running container that exits with a nonzero code triggers an unexpected exit; Docker's explicit OOM flag takes precedence. The first snapshot establishes the baseline for exits and restart counters. Long polling intervals can miss short-lived problems; use the default one-minute interval for restart monitoring.
+Fleet distinguishes current symptoms from persistent incidents. The UI opens an incident after three consecutive connectivity failures for a previously verified host, two consecutive unhealthy checks, or three observed automatic restarts within ten minutes. A missed poll breaks consecutive checks, but the UI can still compare restart counters within that window for the same container and agent. A previously running container that exits with a nonzero code triggers an unexpected exit; Docker's explicit OOM flag takes precedence. After missed polls, the UI compares exits and OOM kills against the last valid snapshot, even after the restart window expires. The first snapshot establishes the baseline for exits and restart counters. Long polling intervals can miss short-lived problems; use the default one-minute interval for restart monitoring.
 
 Two consecutive valid recovery samples resolve an incident. An unavailable agent, a missing health result or an ownership failure cannot establish recovery. A restart loop must first go ten minutes without a change in the restart counter. A change first seen after a monitoring gap or UI restart starts a new ten-minute window. Replaced containers are retired without a recovery. Compose one-offs, Docklight updater helpers and containers labeled `io.docklight.monitor=false` are excluded from detection. Management activity resets container baselines. The dashboard still counts all containers.
 
 Active incidents, verified host bindings and up to 500 recoveries from the last 30 days are stored in the UI database. The latest 20 recoveries appear on Fleet. Restarting the UI clears pending streaks, not active incidents. When several routes reach the same Docker daemon and agent, open incidents follow the working route and maintenance through any alias suppresses detection for that host.
+
+If you change a host's connection settings, the UI keeps its active incidents while it verifies the new route. Failed checks on that route do not count as outages for the old host. Monitoring resumes for the same Docker daemon and agent. A confirmed replacement does not inherit the old incidents or report them as recovered.
 
 ### Health notifications
 

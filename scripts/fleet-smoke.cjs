@@ -40,11 +40,19 @@ const assert = require("node:assert/strict");
       await summary.press("Enter");
       assert.equal(await hosts.evaluate(el => el.open), false);
       if (javaScriptEnabled) {
+        const collapsed = await hosts.elementHandle();
         await page.getByLabel("Container name").focus();
-        await page.waitForResponse(r => r.url().includes("view=fleet") && r.request().resourceType() === "fetch");
+        await collapsed.waitForElementState("hidden");
         assert.equal(await hosts.evaluate(el => el.open), false);
+        // A host that starts matching again should use the filtered page's default.
+        await page.setExtraHTTPHeaders({ "X-Test-Conflict": "Another coordinator" });
+        await hosts.waitFor({ state: "detached" });
+        await page.setExtraHTTPHeaders({});
+        await hosts.waitFor();
+        assert.equal(await hosts.evaluate(el => el.open), true);
+      } else {
+        await summary.press("Enter");
       }
-      await summary.press("Enter");
       await page.getByRole("link", { name: "api-remote" }).press("Enter");
       await page.locator("strong:target").waitFor();
       assert.equal(await page.locator("strong:target").textContent(), "api-remote");
