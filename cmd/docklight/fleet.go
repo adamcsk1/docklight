@@ -56,6 +56,10 @@ func (h fleetHost) aliasPriority() int {
 	case fleetOnline:
 		return 3
 	case fleetUnverified:
+		// A provisional alias that failed verification cannot mask a known outage.
+		if h.maintenanceOnly {
+			return -1
+		}
 		return 2
 	case fleetFormerRoute:
 		return -2
