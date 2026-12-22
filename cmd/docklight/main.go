@@ -37,6 +37,7 @@ type App struct {
 	verificationMu sync.RWMutex
 	verification   masterView
 	lastAgents     map[string]fleetAgent
+	retryAgents    bool
 	verifiedAt     time.Time
 	coordinator    string
 	masterConflict string

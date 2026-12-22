@@ -64,5 +64,8 @@ func (app *App) initDB() error {
 		return err
 	}
 	app.coordinator = coordinator
+	if app.cfg.FleetInterval > 0 {
+		return app.restoreFleetAgents()
+	}
 	return nil
 }

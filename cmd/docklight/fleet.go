@@ -15,7 +15,7 @@ import (
 
 type fleetAgent struct {
 	Docker, Node string
-	generation   uint64
+	Generation   uint64
 }
 
 type fleetHost struct {
@@ -125,7 +125,9 @@ func (h *fleetHost) noteUnverified(docker, node string) {
 func (app *App) alignFleetIdentity(row *fleetHost) {
 	info, generation, ok := app.verifiedAgent(row.ID)
 	if row.generation != generation {
-		row.generation, row.needsSnapshot = generation, true
+		// A new verification can identify a responding alias, never restore its readings.
+		row.generation, row.needsSnapshot = generation, false
+		row.unverified = nil
 		row.FleetSnapshot, row.Seen, row.Status = management.FleetSnapshot{}, time.Time{}, fleetUnverified
 	}
 	// A stale maintenance check must not reattach an alias disproved by Fleet.
@@ -158,7 +160,7 @@ func (app *App) alignFleetIdentity(row *fleetHost) {
 	if info.HostID == "" && row.HostID != "" {
 		// A replacement may have disconnected between collection cycles.
 		app.verificationMu.RLock()
-		moved = app.bindingChanged(row, monitoredHost{Docker: row.HostID, Node: row.NodeID})
+		moved = app.bindingChanged(row, monitoredHost{Docker: row.HostID, Node: row.NodeID, Generation: row.generation})
 		app.verificationMu.RUnlock()
 	}
 	if moved {
@@ -241,6 +243,7 @@ func (app *App) collectFleet(ctx context.Context) {
 				if row.Seen.IsZero() && !row.rejectsBinding(id) && id.Endpoint == h.monitorEndpoint() &&
 					(row.HostID == "" || row.HostID == id.Docker && row.NodeID == id.Node) {
 					row.HostID, row.NodeID, row.maintenanceOnly = id.Docker, id.Node, false
+					row.generation = id.Generation
 					row.unverified = nil
 				}
 			}
