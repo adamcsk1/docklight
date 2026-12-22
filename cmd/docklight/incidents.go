@@ -54,9 +54,12 @@ type monitoredHost struct {
 }
 
 // Caller holds verificationMu. An unreachable route cannot undo a known identity change.
-func (app *App) bindingChanged(id string, h monitoredHost) bool {
-	last, known := app.lastAgents[id]
-	if info, ok := app.verification.Infos[id]; ok {
+func (app *App) bindingChanged(row *fleetHost, h monitoredHost) bool {
+	last, known := app.lastAgents[row.ID]
+	if last.generation != row.generation {
+		return true
+	}
+	if info, ok := app.verification.Infos[row.ID]; ok {
 		return info.HostID != h.Docker || info.State.NodeID != h.Node
 	}
 	return known && (last.Docker != h.Docker || last.Node != h.Node)
@@ -83,7 +86,7 @@ func (app *App) renamedBinding(hosts map[string]monitoredHost, endpoint string) 
 		if cmp.Or(h.Endpoint, h.PendingEndpoint) != endpoint {
 			continue
 		}
-		if _, err := app.host(id); err == nil {
+		if current, err := app.host(id); err == nil && current.monitorEndpoint() == endpoint {
 			continue
 		}
 		h.Endpoint, h.PendingEndpoint = "", endpoint
@@ -203,7 +206,7 @@ func (app *App) checkIncidents(tracker *incidentTracker, now time.Time) error {
 				}
 			}
 			app.verificationMu.RLock()
-			changed := app.bindingChanged(row.ID, identity)
+			changed := app.bindingChanged(&row, identity)
 			app.verificationMu.RUnlock()
 			rejected := changed || row.rejectsBinding(identity)
 			if rejected && identity.Endpoint != "" {
@@ -267,6 +270,8 @@ func (app *App) checkIncidents(tracker *incidentTracker, now time.Time) error {
 		if row.Status != fleetOnline && row.Status != fleetOffline {
 			continue
 		}
+		// Waiting for slower siblings must not change this host's restart window.
+		sampled := row.Checked
 		observe := func(c management.FleetContainer, kind string, problem, clear bool, threshold int) {
 			key := prefix + c.ID + "/" + kind
 			i, active := state.Active[key]
@@ -278,7 +283,7 @@ func (app *App) checkIncidents(tracker *incidentTracker, now time.Time) error {
 				}
 				i = incident{ID: uuid.NewString(), Kind: kind, Host: row.ID, HostName: row.Name, Container: c.ID, Name: c.Name, Opened: now}
 				if kind == restartLoop {
-					i.LastRestart, i.RestartCount = now, new(c.Diagnostics.RestartCount)
+					i.LastRestart, i.RestartCount = sampled, new(c.Diagnostics.RestartCount)
 				}
 				state.Active[key] = i
 			} else if active && clear {
@@ -297,7 +302,7 @@ func (app *App) checkIncidents(tracker *incidentTracker, now time.Time) error {
 		}
 		changed := known && last.operation != row.LastOperation
 		present := make(map[string]observation, len(row.Containers))
-		next.previous[prefix] = hostObservation{at: now, operation: row.LastOperation, containers: present}
+		next.previous[prefix] = hostObservation{at: sampled, operation: row.LastOperation, containers: present}
 		for _, c := range row.Containers {
 			if c.OneOff || c.Excluded {
 				continue
@@ -309,7 +314,7 @@ func (app *App) checkIncidents(tracker *incidentTracker, now time.Time) error {
 			// A gap can erase the sample baseline, but not an active loop's quiet window.
 			loopKey := prefix + c.ID + "/" + restartLoop
 			if i, ok := state.Active[loopKey]; ok && (i.RestartCount == nil || *i.RestartCount != current.Restarts) {
-				i.LastRestart, i.RestartCount = now, new(current.Restarts)
+				i.LastRestart, i.RestartCount = sampled, new(current.Restarts)
 				state.Active[loopKey] = i
 			}
 			if changed {
@@ -320,24 +325,24 @@ func (app *App) checkIncidents(tracker *incidentTracker, now time.Time) error {
 			newOOM := seen && badExit && d.OOMKilled && (prev.Running || !prev.OOM || d.FinishedAt.After(prev.Finished))
 			observe(c, oomKilled, newOOM, current.Running, 1)
 			observe(c, exited, prev.Running && badExit && !d.OOMKilled && d.ExitCode != nil && *d.ExitCode != 0, current.Running, 1)
-			if !seen || now.Before(last.at) || current.Restarts < prev.Restarts {
+			if !seen || sampled.Before(last.at) || current.Restarts < prev.Restarts {
 				continue
 			}
 			for _, at := range prev.Increases {
-				if now.Sub(at) <= restartWindow {
+				if sampled.Sub(at) <= restartWindow {
 					current.Increases = append(current.Increases, at)
 				}
 			}
-			if now.Sub(last.at) <= restartWindow {
+			if sampled.Sub(last.at) <= restartWindow {
 				for range min(3, current.Restarts-prev.Restarts) {
-					current.Increases = append(current.Increases, now)
+					current.Increases = append(current.Increases, sampled)
 				}
 			}
 			if len(current.Increases) > 3 {
 				current.Increases = current.Increases[len(current.Increases)-3:]
 			}
 			present[c.ID] = current
-			quiet := !last.gap && current.Restarts == prev.Restarts && now.Sub(state.Active[loopKey].LastRestart) > restartWindow
+			quiet := !last.gap && current.Restarts == prev.Restarts && sampled.Sub(state.Active[loopKey].LastRestart) > restartWindow
 			observe(c, restartLoop, len(current.Increases) >= 3, current.Running && quiet, 1)
 		}
 		// Retirement is not evidence that the old container recovered.

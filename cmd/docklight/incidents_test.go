@@ -363,6 +363,93 @@ func checkOfflineRename(t *testing.T, mismatch bool) {
 	}
 }
 
+func TestIncidentOfflineRenameWithReusedID(t *testing.T) {
+	f := incidentApp(t)
+	f.c.Diagnostics.Health = "unhealthy"
+	f.tick(t, "")
+	before := f.tick(t, unhealthy)
+	original, info := f.host.FleetSnapshot, f.verification.Infos["remote"]
+	// The original address is offline under a new ID. The old ID now reaches main.
+	f.addAlias()
+	f.cfg.Hosts[1].URL, f.cfg.Hosts[2].URL = f.cfg.Hosts[0].URL, f.cfg.Hosts[1].URL
+	f.fleet[1].FleetSnapshot, f.verification.Infos["remote"] = f.fleet[0].FleetSnapshot, f.verification.Infos["main"]
+	f.fleet[2].FleetSnapshot, f.fleet[2].Status = management.FleetSnapshot{}, fleetOffline
+	delete(f.verification.Infos, "alias")
+	delete(f.verification.VerifiedHosts, "alias")
+	for range 3 {
+		saved := f.tick(t, unhealthy).Hosts["alias"]
+		if saved.Endpoint != "" || saved.PendingEndpoint != before.Hosts["remote"].Endpoint {
+			t.Fatal("renamed route must retain only the pending address", saved)
+		}
+	}
+	f.verification.Infos["alias"], f.verification.VerifiedHosts["alias"] = info, true
+	f.fleet[2].FleetSnapshot, f.fleet[2].Status = original, fleetOnline
+	f.c.Diagnostics.Health = "healthy"
+	f.tick(t, unhealthy)
+	after := f.tick(t, "")
+	for _, i := range before.Active {
+		if len(after.History) != 1 || after.History[0].ID != i.ID || after.History[0].Host != "alias" {
+			t.Fatal("the original incident did not recover on the renamed route", after.History)
+		}
+	}
+}
+
+func (f *incidentFixture) delayedSibling(t *testing.T, delay time.Duration) {
+	t.Helper()
+	f.host.Checked, f.host.Seen = f.now, f.now
+	end := f.now.Add(delay)
+	f.fleet[0].Checked, f.fleet[0].Seen = end, end
+	if err := f.checkIncidents(&f.tracker, end); err != nil {
+		t.Fatal(err)
+	}
+	f.now = end
+}
+
+func TestIncidentRestartWindowUsesHostTime(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		first, next time.Duration
+		want        int
+	}{
+		{"inside", time.Second, 12 * time.Second, 1},
+		{"boundary", 5 * time.Second, 12 * time.Second, 1},
+		{"outside", 12 * time.Second, time.Second, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := incidentApp(t)
+			f.cfg.FleetInterval = 9*time.Minute + 55*time.Second
+			f.delayedSibling(t, tc.first)
+			f.now = f.now.Add(f.cfg.FleetInterval)
+			f.c.Diagnostics.RestartCount = 3
+			f.delayedSibling(t, tc.next)
+			state, _, err := f.loadIncidents()
+			if err != nil || len(state.Active) != tc.want {
+				t.Fatalf("want %d restart loops, got %v: %v", tc.want, state.Active, err)
+			}
+			for _, i := range state.Active {
+				if i.Kind != restartLoop || !i.LastRestart.Equal(f.host.Checked) {
+					t.Fatal("restart did not use the host observation time", i)
+				}
+			}
+		})
+	}
+}
+
+func TestIncidentRestartQuietWindowUsesHostTime(t *testing.T) {
+	f := incidentApp(t)
+	f.tick(t, "")
+	f.c.Diagnostics.RestartCount = 3
+	f.tick(t, restartLoop)
+	f.c.Diagnostics.RestartCount++
+	f.now = f.now.Add(time.Minute)
+	f.delayedSibling(t, time.Second)
+	// At exactly ten minutes the latest increase still belongs to the window.
+	f.now = f.host.Checked.Add(restartWindow)
+	f.delayedSibling(t, 12*time.Second)
+	f.tick(t, restartLoop)
+	f.tick(t, "")
+}
+
 func TestIncidentRestartWindow(t *testing.T) {
 	f := incidentApp(t)
 	f.c.Diagnostics.RestartCount = 99
@@ -560,14 +647,15 @@ func TestIncidentSkippedHostStillMonitored(t *testing.T) {
 }
 
 func TestIncidentReplacementBetweenFleetPolls(t *testing.T) {
+	t.Run("replacement", func(t *testing.T) { checkReplacementBetweenPolls(t, false) })
+	t.Run("original returns", func(t *testing.T) { checkReplacementBetweenPolls(t, true) })
+}
+
+func checkReplacementBetweenPolls(t *testing.T, reverts bool) {
 	a, agents, _ := maintenanceApp(t)
 	a.cfg.FleetInterval = time.Minute
 	v := a.checkMaster(t.Context(), false)
-	for _, h := range a.cfg.Hosts {
-		info := v.Infos[h.ID]
-		a.fleet = append(a.fleet, fleetHost{hostView: hostView{h.ID, h.Name}, Status: fleetOnline,
-			FleetSnapshot: management.FleetSnapshot{HostID: info.HostID, NodeID: info.State.NodeID}})
-	}
+	a.collectFleet(t.Context())
 	f := incidentFixture{App: a, now: time.Now().UTC()}
 	if f.tick(t, "").Hosts["remote"].Endpoint == "" {
 		t.Fatal("missing initial binding")
@@ -578,15 +666,22 @@ func TestIncidentReplacementBetweenFleetPolls(t *testing.T) {
 	if v := a.checkMaster(t.Context(), false); !v.VerifiedHosts["remote"] {
 		t.Fatal("replacement was not verified", v.Error)
 	}
+	if reverts {
+		agents[1].mu.Lock()
+		agents[1].info.HostID = v.Infos["remote"].HostID
+		agents[1].mu.Unlock()
+		a.checkMaster(t.Context(), false)
+	}
 	failImageHost(a, 1, "offline")
 	a.checkMaster(t.Context(), false)
-	a.fleet[1].Status = fleetOffline
 	if row := a.fleetHosts(f.now)[1]; row.HostID != "" || !row.Seen.IsZero() {
 		t.Fatal("disconnected replacement still grouped under its former daemon")
 	}
 	for range 3 {
-		if f.tick(t, "").Hosts["remote"].Endpoint != "" {
-			t.Fatal("offline route still trusted after a verified replacement")
+		a.collectFleet(t.Context())
+		saved := f.tick(t, "").Hosts["remote"]
+		if saved.Endpoint != "" || saved.PendingEndpoint != a.cfg.Hosts[1].monitorEndpoint() {
+			t.Fatal("offline route still trusted after a verified replacement", saved)
 		}
 	}
 }

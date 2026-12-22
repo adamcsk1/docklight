@@ -153,7 +153,7 @@ func (app *App) alignFleetIdentity(row *fleetHost) {
 	if info.HostID == "" && row.HostID != "" {
 		// A replacement may have disconnected between collection cycles.
 		app.verificationMu.RLock()
-		moved = app.bindingChanged(row.ID, monitoredHost{Docker: row.HostID, Node: row.NodeID})
+		moved = app.bindingChanged(row, monitoredHost{Docker: row.HostID, Node: row.NodeID})
 		app.verificationMu.RUnlock()
 	}
 	if moved {
