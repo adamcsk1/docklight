@@ -252,7 +252,7 @@ func TestHealthOfflineRetryAfterAliasMovesBetweenPolls(t *testing.T) {
 	f.tick(t, "")
 	f.tick(t, hostOffline)
 	// Maintenance saw the first route move, then both routes lost connectivity.
-	f.lastAgents["remote"] = monitoredHost{Docker: "new-daemon", Node: "new-agent"}
+	f.lastAgents["remote"] = fleetAgent{Docker: "new-daemon", Node: "new-agent"}
 	for _, id := range []string{"remote", "alias"} {
 		delete(f.verification.Infos, id)
 		delete(f.verification.VerifiedHosts, id)
@@ -343,6 +343,40 @@ func checkOfflineDelivery(t *testing.T, f *incidentFixture, id string) {
 		len(events) != 1 || events[0].Host != id || events[0].Type != hostOffline {
 		t.Fatal("expected one outage per channel on the surviving alias", bodies, events)
 	}
+}
+
+func TestHealthOfflineRetryAfterIdentityReverts(t *testing.T) {
+	a, agents, _ := maintenanceApp(t)
+	a.cfg.FleetInterval, a.cfg.HealthNotifications = time.Minute, true
+	a.cfg.Updates.SMTP.Host, a.cfg.Updates.MQTT.Broker = "smtp.example", "ssl://mqtt.example:8883"
+	info := a.checkMaster(t.Context(), false).Infos["remote"]
+	a.collectFleet(t.Context())
+	f := &incidentFixture{App: a, now: time.Now().UTC()}
+	f.tick(t, "")
+	a.fleet[1].Status = fleetOffline
+	f.tick(t, "")
+	f.tick(t, "")
+	f.tick(t, hostOffline)
+	// Both maintenance checks finish before the next fleet poll or retry.
+	for _, id := range []string{"different-daemon", info.HostID} {
+		agents[1].mu.Lock()
+		agents[1].info.HostID = id
+		agents[1].mu.Unlock()
+		a.checkMaster(t.Context(), false)
+	}
+	var sent int
+	if err := a.deliverHealth(t.Context(), f.now, func(context.Context, string, string) error {
+		sent++
+		return nil
+	}, func(context.Context, ...imageupdates.Publication) error {
+		sent++
+		return nil
+	}); err != nil || sent != 0 {
+		t.Fatal("sent a pending outage without a fresh snapshot", sent, err)
+	}
+	a.collectFleet(t.Context())
+	f.tick(t, hostOffline)
+	checkOfflineDelivery(t, f, "remote")
 }
 
 func TestHealthOfflineRetryAfterFailedReplacementSnapshot(t *testing.T) {

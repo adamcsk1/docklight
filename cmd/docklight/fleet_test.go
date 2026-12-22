@@ -208,6 +208,55 @@ func TestFleetSnapshotDisprovesAliasBeforeMaintenance(t *testing.T) {
 	}
 }
 
+func TestFleetIdentityRevertsBeforeNextSnapshot(t *testing.T) {
+	a, agents, _ := maintenanceApp(t)
+	a.cfg.FleetInterval = time.Minute
+	infos := a.checkMaster(t.Context(), false).Infos
+	original := infos["remote"]
+	duringRead := false
+	revert := func() {
+		other := original
+		if duringRead {
+			other.State.NodeID = infos["main"].State.NodeID
+		} else {
+			other.HostID = "different-daemon"
+		}
+		for _, info := range []management.MaintenanceInfo{other, original} {
+			agents[1].mu.Lock()
+			agents[1].info.HostID, agents[1].info.State.NodeID = info.HostID, info.State.NodeID
+			agents[1].mu.Unlock()
+			if v := a.checkMaster(t.Context(), false); !v.VerifiedHosts["remote"] {
+				t.Error("maintenance did not observe the identity change", v.Error)
+			}
+		}
+	}
+	h := &a.cfg.Hosts[1]
+	normal := h.client.Transport
+	h.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		response, err := normal.RoundTrip(r)
+		if duringRead && r.URL.Path == "/v1/fleet" {
+			revert()
+		}
+		return response, err
+	})
+	for _, overlap := range []bool{false, true} {
+		duringRead = false
+		a.collectFleet(t.Context())
+		if row := a.fleetHosts(time.Now())[1]; row.Status != fleetOnline || row.HostID != original.HostID {
+			t.Fatal("fresh verified reading did not restore the route", row)
+		}
+		if overlap {
+			duringRead = true
+			a.collectFleet(t.Context())
+		} else {
+			revert()
+		}
+		if row := a.fleetHosts(time.Now())[1]; row.Status != fleetUnverified || !row.Seen.IsZero() {
+			t.Errorf("overlap=%t: old snapshot survived an identity change: %+v", overlap, row)
+		}
+	}
+}
+
 func TestFleetSlowSnapshotIsNotAnOutage(t *testing.T) {
 	a := fleetApp(t)
 	seen := a.fleet[1].Seen

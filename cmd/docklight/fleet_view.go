@@ -128,7 +128,7 @@ func (app *App) populateFleetUpdates(row fleetHost, data *PageData) {
 	priority := map[string]int{"untracked": 1, "current": 2, "available": 3}
 	// A manual check may have refreshed only a secondary route to this agent.
 	for _, id := range row.aliases {
-		if !app.fleetIdentity(id, row.FleetSnapshot) {
+		if _, ok := app.fleetIdentity(id, row.FleetSnapshot); !ok {
 			continue
 		}
 		alias, _ := app.host(id)

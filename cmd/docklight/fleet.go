@@ -13,6 +13,11 @@ import (
 	"docklight/internal/management"
 )
 
+type fleetAgent struct {
+	Docker, Node string
+	generation   uint64
+}
+
 type fleetHost struct {
 	hostView
 	management.FleetSnapshot
@@ -21,6 +26,7 @@ type fleetHost struct {
 	aliases         []string
 	maintenanceOnly bool
 	needsSnapshot   bool
+	generation      uint64
 	unverified      *monitoredHost
 }
 
@@ -97,9 +103,9 @@ func (app *App) fleetLoop(ctx context.Context) {
 	}
 }
 
-func (app *App) fleetIdentity(id string, s management.FleetSnapshot) bool {
-	info, ok := app.verifiedAgent(id)
-	return ok && s.HostID == info.HostID && s.NodeID == info.State.NodeID
+func (app *App) fleetIdentity(id string, s management.FleetSnapshot) (uint64, bool) {
+	info, generation, ok := app.verifiedAgent(id)
+	return generation, ok && s.HostID == info.HostID && s.NodeID == info.State.NodeID
 }
 
 // An unverified response can disprove a saved binding, including a pending
@@ -117,11 +123,15 @@ func (h *fleetHost) noteUnverified(docker, node string) {
 // An alias can move between polls. Group it with its verified daemon without
 // carrying over readings from the old agent.
 func (app *App) alignFleetIdentity(row *fleetHost) {
+	info, generation, ok := app.verifiedAgent(row.ID)
+	if row.generation != generation {
+		row.generation, row.needsSnapshot = generation, true
+		row.FleetSnapshot, row.Seen, row.Status = management.FleetSnapshot{}, time.Time{}, fleetUnverified
+	}
 	// A stale maintenance check must not reattach an alias disproved by Fleet.
 	if row.needsSnapshot && row.HostID == "" {
 		return
 	}
-	info, ok := app.verifiedAgent(row.ID)
 	same := row.HostID == info.HostID && row.NodeID == info.State.NodeID
 	if ok && same {
 		return
@@ -148,7 +158,7 @@ func (app *App) alignFleetIdentity(row *fleetHost) {
 	if info.HostID == "" && row.HostID != "" {
 		// A replacement may have disconnected between collection cycles.
 		app.verificationMu.RLock()
-		moved = app.bindingChanged(row.ID, monitoredHost{Docker: row.HostID, Node: row.NodeID})
+		moved = app.bindingChanged(row, monitoredHost{Docker: row.HostID, Node: row.NodeID})
 		app.verificationMu.RUnlock()
 	}
 	if moved {
@@ -158,6 +168,7 @@ func (app *App) alignFleetIdentity(row *fleetHost) {
 }
 
 func (app *App) readFleet(ctx context.Context, h *Host, row *fleetHost) string {
+	app.alignFleetIdentity(row)
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	// A slow Docker inspect can outlast the deadline on a working connection.
@@ -192,7 +203,7 @@ func (app *App) readFleet(ctx context.Context, h *Host, row *fleetHost) string {
 		row.needsSnapshot = true
 		row.FleetSnapshot, row.Seen = management.FleetSnapshot{}, time.Time{}
 	}
-	if !app.fleetIdentity(h.ID, s) {
+	if generation, ok := app.fleetIdentity(h.ID, s); !ok || generation != row.generation {
 		if row.HostID == "" && !row.needsSnapshot {
 			row.noteUnverified(s.HostID, s.NodeID)
 		}
@@ -245,7 +256,6 @@ func (app *App) collectFleet(ctx context.Context) {
 		if !allowed || ctx.Err() != nil {
 			continue
 		}
-		app.alignFleetIdentity(row)
 		select {
 		case slots <- struct{}{}:
 		case <-ctx.Done():

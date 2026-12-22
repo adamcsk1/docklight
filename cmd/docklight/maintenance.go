@@ -310,13 +310,18 @@ func (app *App) checkMasterSelected(ctx context.Context, discovery bool, skipOff
 	v := masterView{Infos: map[string]management.MaintenanceInfo{}, Errors: map[string]string{}, VerifiedHosts: map[string]bool{}, Selected: selected}
 	defer func() {
 		app.verificationMu.Lock()
-		// A replacement can appear and go offline between two fleet polls.
 		if app.cfg.FleetInterval > 0 {
 			if app.lastAgents == nil {
-				app.lastAgents = make(map[string]monitoredHost)
+				app.lastAgents = make(map[string]fleetAgent)
 			}
+			// A route can change owners and change back between two fleet polls.
 			for id, info := range v.Infos {
-				app.lastAgents[id] = monitoredHost{Docker: info.HostID, Node: info.State.NodeID}
+				last, known := app.lastAgents[id]
+				if known && (last.Docker != info.HostID || last.Node != info.State.NodeID) {
+					last.generation++
+				}
+				last.Docker, last.Node = info.HostID, info.State.NodeID
+				app.lastAgents[id] = last
 			}
 		}
 		app.verification, app.verifiedAt = v, time.Now()

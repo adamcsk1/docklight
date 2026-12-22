@@ -67,6 +67,9 @@ func (f *maintenanceAgent) serve(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.URL.Path == "/v1/maintenance" && r.Method == "GET":
 		write(f.info)
+	case r.URL.Path == "/v1/fleet" && r.Method == "GET":
+		write(management.FleetSnapshot{Version: management.FleetSnapshotVersion, HostID: f.info.HostID,
+			NodeID: f.info.State.NodeID, Containers: []management.FleetContainer{}})
 	case r.URL.Path == "/v1/inventory":
 		write(management.Inventory{})
 	case r.URL.Path == "/v1/maintenance":

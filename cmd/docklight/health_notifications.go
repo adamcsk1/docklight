@@ -112,7 +112,8 @@ func (app *App) deliverHealth(ctx context.Context, now time.Time, email func(con
 			return false
 		}
 		if row.Status == fleetOnline {
-			return app.fleetIdentity(row.ID, row.FleetSnapshot)
+			generation, verified := app.fleetIdentity(row.ID, row.FleetSnapshot)
+			return verified && generation == row.generation
 		}
 		// An unreachable remote cannot renew verification. Never substitute a
 		// TLS/auth failure or a replacement for a connection failure.
@@ -124,7 +125,7 @@ func (app *App) deliverHealth(ctx context.Context, now time.Time, email func(con
 		_, known := app.verification.Infos[row.ID]
 		verified := app.verification.VerifiedHosts[row.ID]
 		failure := app.verification.Errors[row.ID]
-		return !app.bindingChanged(row.ID, id) && (known && verified || !known && failure == errMaintenanceUnavailable.Error())
+		return !app.bindingChanged(&row, id) && (known && verified || !known && failure == errMaintenanceUnavailable.Error())
 	}
 	byDocker := map[string]fleetHost{}
 	refreshRoutes := func() {
