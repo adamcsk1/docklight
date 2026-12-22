@@ -257,6 +257,31 @@ func TestFleetIdentityRevertsBeforeNextSnapshot(t *testing.T) {
 	}
 }
 
+func TestFleetVerifiedAliasAfterIdentityChange(t *testing.T) {
+	a, agents, _ := maintenanceApp(t)
+	a.cfg.FleetInterval = time.Minute
+	infos := a.checkMaster(t.Context(), false).Infos
+	a.collectFleet(t.Context())
+	main := infos["main"]
+	agents[1].mu.Lock()
+	agents[1].info.HostID, agents[1].info.State.NodeID = main.HostID, main.State.NodeID
+	agents[1].mu.Unlock()
+	if v := a.checkMaster(t.Context(), false); !v.VerifiedHosts["remote"] {
+		t.Fatal(v.Error)
+	}
+	// Only the new alias responds, but Docker inspection returns HTTP 502.
+	failImageHost(a, 0, "offline")
+	agents[1].mu.Lock()
+	agents[1].offline = true
+	agents[1].mu.Unlock()
+	a.collectFleet(t.Context())
+	rows := a.fleetHosts(time.Now())
+	if len(rows) != 1 || rows[0].Status != fleetUnavailable || rows[0].HostID != main.HostID ||
+		rows[0].NodeID != main.State.NodeID || !rows[0].Seen.IsZero() || rows[0].Containers != nil {
+		t.Fatalf("verified alias lost reachability or retained old readings: %+v", rows)
+	}
+}
+
 func TestFleetSlowSnapshotIsNotAnOutage(t *testing.T) {
 	a := fleetApp(t)
 	seen := a.fleet[1].Seen
