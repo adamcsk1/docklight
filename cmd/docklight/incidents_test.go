@@ -598,6 +598,37 @@ func TestIncidentSnapshotContradictsCachedRoute(t *testing.T) {
 	}
 }
 
+func TestIncidentFailedRegistrationRequiresFreshSnapshot(t *testing.T) {
+	for _, mode := range []string{"cached", "unavailable at startup"} {
+		t.Run(mode, func(t *testing.T) {
+			f := incidentApp(t)
+			saved := f.tick(t, "")
+			if mode == "unavailable at startup" {
+				f.fleet, f.tracker = nil, incidentTracker{}
+				if err := f.maintenanceValue("health", "unreadable"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			original := f.verification.Infos["remote"]
+			f.verification.Infos["remote"] = f.verification.Infos["main"]
+			delete(f.verification.VerifiedHosts, "remote")
+			failImageHost(f.App, 1, "offline")
+			for poll := range 3 {
+				f.collectFleet(t.Context())
+				if poll == 0 {
+					// Maintenance and SQLite recover before incidents are evaluated.
+					f.verification.Infos["remote"], f.verification.VerifiedHosts["remote"] = original, true
+					if err := f.maintenanceValue("health", saved); err != nil {
+						t.Fatal(err)
+					}
+				}
+				f.fleet[0].Containers[0].Diagnostics.Health = "healthy"
+				f.tick(t, "")
+			}
+		})
+	}
+}
+
 func TestIncidentReplacementWhileBindingsAreUnavailable(t *testing.T) {
 	for agent, want := range map[string]string{"same agent": hostOffline, "replacement": ""} {
 		t.Run(agent, func(t *testing.T) {

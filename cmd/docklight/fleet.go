@@ -103,6 +103,12 @@ func (h fleetHost) rejectsBinding(id monitoredHost) bool {
 	return h.needsSnapshot || h.unverified != nil && (h.unverified.Docker != id.Docker || h.unverified.Node != id.Node)
 }
 
+func (h *fleetHost) noteUnverified(docker, node string) {
+	claim := monitoredHost{Docker: docker, Node: node}
+	h.needsSnapshot = h.rejectsBinding(claim)
+	h.unverified = &claim
+}
+
 // An alias can move between polls. Group it with its verified daemon without
 // carrying over readings from the old agent.
 func (app *App) alignFleetIdentity(row *fleetHost) {
@@ -114,16 +120,6 @@ func (app *App) alignFleetIdentity(row *fleetHost) {
 	if row.Status == fleetOnline || ok && row.HostID != "" {
 		row.Status = fleetUnverified
 	}
-	if !ok && info.HostID == "" && row.HostID != "" {
-		// A replacement may have disconnected between collection cycles.
-		app.verificationMu.RLock()
-		moved := app.bindingChanged(row.ID, monitoredHost{Docker: row.HostID, Node: row.NodeID})
-		app.verificationMu.RUnlock()
-		if moved {
-			row.needsSnapshot = true
-			row.FleetSnapshot, row.Seen = management.FleetSnapshot{}, time.Time{}
-		}
-	}
 	if ok {
 		// A first maintenance reading is not evidence against a binding we couldn't load.
 		if row.HostID != "" {
@@ -132,8 +128,22 @@ func (app *App) alignFleetIdentity(row *fleetHost) {
 		row.maintenanceOnly = true
 		row.FleetSnapshot = management.FleetSnapshot{HostID: info.HostID, NodeID: info.State.NodeID}
 		row.Seen = time.Time{}
-	} else if !same && info.HostID != "" && info.State.NodeID != "" {
-		// Failed registration can disprove the old identity, not authorize the new one.
+		return
+	}
+	// Failed registration can disprove the old identity, not authorize the new one.
+	moved := !same && info.HostID != "" && info.State.NodeID != ""
+	if moved && row.HostID == "" {
+		row.noteUnverified(info.HostID, info.State.NodeID)
+		return
+	}
+	if info.HostID == "" && row.HostID != "" {
+		// A replacement may have disconnected between collection cycles.
+		app.verificationMu.RLock()
+		moved = app.bindingChanged(row.ID, monitoredHost{Docker: row.HostID, Node: row.NodeID})
+		app.verificationMu.RUnlock()
+	}
+	if moved {
+		row.needsSnapshot = true
 		row.FleetSnapshot, row.Seen = management.FleetSnapshot{}, time.Time{}
 	}
 }
@@ -174,9 +184,7 @@ func (app *App) readFleet(ctx context.Context, h *Host, row *fleetHost) string {
 	}
 	if !app.fleetIdentity(h.ID, s) {
 		if row.HostID == "" && app.retryBindings {
-			claim := monitoredHost{Docker: s.HostID, Node: s.NodeID}
-			row.needsSnapshot = row.rejectsBinding(claim)
-			row.unverified = &claim
+			row.noteUnverified(s.HostID, s.NodeID)
 		}
 		return fleetUnverified
 	}
