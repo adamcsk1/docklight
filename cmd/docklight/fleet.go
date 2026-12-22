@@ -82,7 +82,8 @@ func (app *App) fleetIdentity(id string, s management.FleetSnapshot) bool {
 // carrying over readings from the old agent.
 func (app *App) alignFleetIdentity(row *fleetHost) {
 	info, ok := app.verifiedAgent(row.ID)
-	if ok && row.HostID == info.HostID && row.NodeID == info.State.NodeID {
+	same := row.HostID == info.HostID && row.NodeID == info.State.NodeID
+	if ok && same {
 		return
 	}
 	if row.Status == fleetOnline || ok && row.HostID != "" {
@@ -91,6 +92,9 @@ func (app *App) alignFleetIdentity(row *fleetHost) {
 	if ok {
 		row.FleetSnapshot = management.FleetSnapshot{HostID: info.HostID, NodeID: info.State.NodeID}
 		row.Seen = time.Time{}
+	} else if !same && info.HostID != "" && info.State.NodeID != "" {
+		// Failed registration can disprove the old identity, not authorize the new one.
+		row.FleetSnapshot, row.Seen = management.FleetSnapshot{}, time.Time{}
 	}
 }
 
