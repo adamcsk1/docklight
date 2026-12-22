@@ -288,6 +288,39 @@ func TestHealthOfflineAfterAliasRegistrationFails(t *testing.T) {
 	f.tick(t, "")
 	f.tick(t, "")
 	f.tick(t, hostOffline)
+	checkOfflineDelivery(t, f, "alias")
+}
+
+func TestHealthOfflineChoosesEligibleAlias(t *testing.T) {
+	for _, id := range []string{"remote", "alias"} {
+		t.Run(id, func(t *testing.T) {
+			f := incidentApp(t)
+			f.cfg.HealthNotifications = true
+			f.cfg.Updates.SMTP.Host, f.cfg.Updates.MQTT.Broker = "smtp.example", "ssl://mqtt.example:8883"
+			f.addAlias()
+			f.tick(t, "")
+			for _, route := range []string{"remote", "alias"} {
+				delete(f.verification.Infos, route)
+				delete(f.verification.VerifiedHosts, route)
+				f.verification.Errors[route] = errMaintenanceTLS.Error()
+			}
+			f.fleet[1].Status, f.fleet[2].Status = fleetOffline, fleetOffline
+			f.tick(t, "")
+			f.tick(t, "")
+			f.tick(t, hostOffline)
+			// A maintenance TLS failure disqualifies only that route.
+			f.verification.Errors[id] = errMaintenanceUnavailable.Error()
+			checkOfflineDelivery(t, f, id)
+		})
+	}
+}
+
+func checkOfflineDelivery(t *testing.T, f *incidentFixture, id string) {
+	t.Helper()
+	host, err := f.App.host(id)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var bodies []string
 	var events []healthEvent
 	for range 2 {
@@ -306,8 +339,8 @@ func TestHealthOfflineAfterAliasRegistrationFails(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if len(bodies) != 1 || !strings.Contains(bodies[0], "Alias: Agent offline") ||
-		len(events) != 1 || events[0].Host != "alias" || events[0].Type != hostOffline {
+	if len(bodies) != 1 || !strings.Contains(bodies[0], host.Name+": Agent offline") ||
+		len(events) != 1 || events[0].Host != id || events[0].Type != hostOffline {
 		t.Fatal("expected one outage per channel on the surviving alias", bodies, events)
 	}
 }

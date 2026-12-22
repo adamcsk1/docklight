@@ -102,11 +102,39 @@ func (app *App) deliverHealth(ctx context.Context, now time.Time, email func(con
 		}
 	}
 	bindings := state.Hosts
+	routeAllowed := func(row fleetHost) bool {
+		id, ok := state.Hosts[row.ID]
+		if !ok || id != bindings[row.ID] || id.Node != row.NodeID || id.Docker != row.HostID {
+			return false
+		}
+		h, err := app.host(row.ID)
+		if err != nil || id.Endpoint != h.monitorEndpoint() {
+			return false
+		}
+		if row.Status == fleetOnline {
+			return app.fleetIdentity(row.ID, row.FleetSnapshot)
+		}
+		// An unreachable remote cannot renew verification. Never substitute a
+		// TLS/auth failure or a replacement for a connection failure.
+		if row.Status != fleetOffline || h.Master || row.rejectsBinding(id) {
+			return false
+		}
+		app.verificationMu.RLock()
+		defer app.verificationMu.RUnlock()
+		_, known := app.verification.Infos[row.ID]
+		verified := app.verification.VerifiedHosts[row.ID]
+		failure := app.verification.Errors[row.ID]
+		return !app.bindingChanged(row.ID, id) && (known && verified || !known && failure == errMaintenanceUnavailable.Error())
+	}
 	byDocker := map[string]fleetHost{}
 	refreshRoutes := func() {
 		clear(byDocker)
-		rows := app.fleetEndpoints(now.Add(time.Since(started)))
-		for _, row := range distinctFleetHosts(state.agentRoutes(rows)) {
+		rows := state.agentRoutes(app.fleetEndpoints(now.Add(time.Since(started))))
+		// An ineligible offline alias must not win a tie with a usable one.
+		rows = slices.DeleteFunc(rows, func(row fleetHost) bool {
+			return row.Status == fleetOffline && !routeAllowed(row)
+		})
+		for _, row := range distinctFleetHosts(rows) {
 			if row.HostID != "" {
 				byDocker[row.HostID] = row
 			}
@@ -135,41 +163,25 @@ func (app *App) deliverHealth(ctx context.Context, now time.Time, email func(con
 		return nil
 	}
 	eligible := func(e healthEvent) bool {
-		id := state.Hosts[e.Host]
 		active, ok := retained[e.Incident]
-		if id != bindings[e.Host] || !ok {
+		row := byDocker[state.Hosts[e.Host].Docker]
+		if !ok || row.ID != e.Host || !routeAllowed(row) {
 			return false
 		}
-		row := byDocker[id.Docker]
-		h, err := app.host(e.Host)
-		if err != nil || row.ID != e.Host || id.Endpoint != h.monitorEndpoint() || id.Node != row.NodeID || id.Docker != row.HostID {
-			return false
+		if row.Status == fleetOffline {
+			return e.Kind == hostOffline
 		}
-		if row.Status == fleetOnline {
-			// The snapshot can precede its SQLite commit, or the write can fail.
-			// A recovery already in history still needs its original opening.
-			if active && e.Container != "" {
-				for _, c := range row.Containers {
-					if c.ID == e.Container {
-						return !c.OneOff && !c.Excluded && app.fleetIdentity(row.ID, row.FleetSnapshot)
-					}
+		// The snapshot can precede its SQLite commit, or the write can fail.
+		// A recovery already in history still needs its original opening.
+		if active && e.Container != "" {
+			for _, c := range row.Containers {
+				if c.ID == e.Container {
+					return !c.OneOff && !c.Excluded
 				}
-				return false
 			}
-			return app.fleetIdentity(row.ID, row.FleetSnapshot)
-		}
-		// An unreachable remote cannot renew verification. Use its last verified
-		// binding only for offline events, never for TLS/auth failures or a replacement.
-		if row.Status != fleetOffline || e.Kind != hostOffline || h.Master || row.rejectsBinding(id) {
 			return false
 		}
-		app.verificationMu.RLock()
-		changed := app.bindingChanged(e.Host, id)
-		_, known := app.verification.Infos[e.Host]
-		verified := app.verification.VerifiedHosts[e.Host]
-		failure := app.verification.Errors[e.Host]
-		app.verificationMu.RUnlock()
-		return !changed && (known && verified || !known && failure == errMaintenanceUnavailable.Error())
+		return true
 	}
 	var mail, mqtt []healthEvent
 	keep := map[string]bool{}
