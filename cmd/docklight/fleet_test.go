@@ -181,6 +181,33 @@ func TestFleetMovedAliasWithFailedRegistration(t *testing.T) {
 	}
 }
 
+func TestFleetSnapshotDisprovesAliasBeforeMaintenance(t *testing.T) {
+	a := fleetApp(t)
+	replacement := a.verification.Infos["remote"]
+	// Both routes used to reach main. Only the fleet request sees the move.
+	a.verification.Infos["remote"] = a.verification.Infos["main"]
+	a.fleet[1].FleetSnapshot = a.fleet[0].FleetSnapshot
+	failImageHost(a, 0, "offline")
+	normal := a.cfg.Hosts[1].client.Transport
+	for poll := range 2 {
+		if poll == 1 {
+			failImageHost(a, 1, "authentication")
+		}
+		a.collectFleet(t.Context())
+		rows := a.fleetHosts(time.Now())
+		if len(rows) != 2 || rows[0].Status != fleetOffline || rows[1].Status != fleetUnverified ||
+			rows[1].HostID != "" || rows[1].NodeID != "" || !rows[1].Seen.IsZero() || len(rows[1].Containers) != 0 {
+			t.Fatal("contradicted alias still grouped with its former daemon", rows)
+		}
+	}
+	a.cfg.Hosts[1].client.Transport = normal
+	a.verification.Infos["remote"] = replacement
+	a.collectFleet(t.Context())
+	if row := a.fleetHosts(time.Now())[1]; row.Status != fleetOnline || row.HostID != replacement.HostID {
+		t.Fatal("verified replacement did not resume collection", row)
+	}
+}
+
 func TestFleetSlowSnapshotIsNotAnOutage(t *testing.T) {
 	a := fleetApp(t)
 	seen := a.fleet[1].Seen

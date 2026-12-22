@@ -112,6 +112,10 @@ func (h *fleetHost) noteUnverified(docker, node string) {
 // An alias can move between polls. Group it with its verified daemon without
 // carrying over readings from the old agent.
 func (app *App) alignFleetIdentity(row *fleetHost) {
+	// A stale maintenance check must not reattach an alias disproved by Fleet.
+	if row.needsSnapshot && row.HostID == "" {
+		return
+	}
 	info, ok := app.verifiedAgent(row.ID)
 	same := row.HostID == info.HostID && row.NodeID == info.State.NodeID
 	if ok && same {
@@ -181,9 +185,10 @@ func (app *App) readFleet(ctx context.Context, h *Host, row *fleetHost) string {
 	}
 	if row.HostID != "" && (s.HostID != row.HostID || s.NodeID != row.NodeID) {
 		row.needsSnapshot = true
+		row.FleetSnapshot, row.Seen = management.FleetSnapshot{}, time.Time{}
 	}
 	if !app.fleetIdentity(h.ID, s) {
-		if row.HostID == "" {
+		if row.HostID == "" && !row.needsSnapshot {
 			row.noteUnverified(s.HostID, s.NodeID)
 		}
 		return fleetUnverified
