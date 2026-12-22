@@ -916,25 +916,33 @@ func (f *incidentFixture) addAlias() {
 
 func TestIncidentOfflineAfterAliasAddressChange(t *testing.T) {
 	for _, failure := range []string{"offline", "tls", "authentication"} {
-		t.Run(failure, func(t *testing.T) { checkChangedAlias(t, failure) })
+		t.Run(failure, func(t *testing.T) { checkChangedAlias(t, failure, false) })
 	}
+	t.Run("TLS after initial verification", func(t *testing.T) { checkChangedAlias(t, "tls", true) })
 }
 
-func checkChangedAlias(t *testing.T, failure string) {
+func checkChangedAlias(t *testing.T, failure string, provisional bool) {
 	f := incidentApp(t)
 	f.addAlias()
 	f.tick(t, "")
 	f.cfg.Hosts[2].URL, f.cfg.Hosts[2].client = "https://new.example", &http.Client{}
+	failImageHost(f.App, 2, failure)
+	f.fleet, f.tracker = nil, incidentTracker{}
+	if provisional {
+		// Maintenance verified the new address once, but Fleet never got a snapshot.
+		f.collectFleet(t.Context())
+	}
 	for _, id := range []string{"remote", "alias"} {
 		delete(f.verification.Infos, id)
 		delete(f.verification.VerifiedHosts, id)
 	}
 	failImageHost(f.App, 1, "offline")
-	failImageHost(f.App, 2, failure)
-	f.fleet, f.tracker = nil, incidentTracker{}
 	for _, want := range []string{"", "", hostOffline} {
 		f.collectFleet(t.Context())
 		f.fleet[0].Containers[0].Diagnostics.Health = "healthy"
+		if row := f.fleetHosts(time.Now())[1]; row.ID != "remote" || row.Status != fleetOffline {
+			t.Fatal("an unverified address masked an outage on Fleet", row.ID, row.Status)
+		}
 		for _, i := range f.tick(t, want).Active {
 			if i.Host != "remote" {
 				t.Fatal("outage attributed to the unverified address", i)
