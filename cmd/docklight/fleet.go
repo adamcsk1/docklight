@@ -102,8 +102,8 @@ func (app *App) fleetIdentity(id string, s management.FleetSnapshot) bool {
 	return ok && s.HostID == info.HostID && s.NodeID == info.State.NodeID
 }
 
-// A response received before SQLite recovers can disprove a saved binding,
-// but cannot supply an identity for grouping, detection or delivery.
+// An unverified response can disprove a saved binding, including a pending
+// one after restart, but cannot supply an identity for grouping or delivery.
 func (h fleetHost) rejectsBinding(id monitoredHost) bool {
 	return h.needsSnapshot || h.unverified != nil && (h.unverified.Docker != id.Docker || h.unverified.Node != id.Node)
 }
@@ -117,6 +117,10 @@ func (h *fleetHost) noteUnverified(docker, node string) {
 // An alias can move between polls. Group it with its verified daemon without
 // carrying over readings from the old agent.
 func (app *App) alignFleetIdentity(row *fleetHost) {
+	// A stale maintenance check must not reattach an alias disproved by Fleet.
+	if row.needsSnapshot && row.HostID == "" {
+		return
+	}
 	info, ok := app.verifiedAgent(row.ID)
 	same := row.HostID == info.HostID && row.NodeID == info.State.NodeID
 	if ok && same {
@@ -186,9 +190,10 @@ func (app *App) readFleet(ctx context.Context, h *Host, row *fleetHost) string {
 	}
 	if row.HostID != "" && (s.HostID != row.HostID || s.NodeID != row.NodeID) {
 		row.needsSnapshot = true
+		row.FleetSnapshot, row.Seen = management.FleetSnapshot{}, time.Time{}
 	}
 	if !app.fleetIdentity(h.ID, s) {
-		if row.HostID == "" && app.retryBindings {
+		if row.HostID == "" && !row.needsSnapshot {
 			row.noteUnverified(s.HostID, s.NodeID)
 		}
 		return fleetUnverified

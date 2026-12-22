@@ -207,14 +207,15 @@ func (app *App) checkIncidents(tracker *incidentTracker, now time.Time) error {
 			app.verificationMu.RLock()
 			changed := app.bindingChanged(row.ID, identity)
 			app.verificationMu.RUnlock()
-			if changed || row.rejectsBinding(identity) {
+			rejected := changed || row.rejectsBinding(identity)
+			if rejected && identity.Endpoint != "" {
 				// Require a fresh snapshot before this endpoint can prove another outage.
-				identity.Endpoint = ""
+				identity.PendingEndpoint, identity.Endpoint = identity.Endpoint, ""
 			}
 			if identity.Endpoint != endpoint || identity.Docker != row.HostID || identity.Node != row.NodeID {
 				// Keep the old binding for incident grouping only. A new route cannot prove an outage.
 				endpoints[index].Status = fleetUnverified
-				if changed || row.Status == fleetOffline {
+				if rejected || row.Status == fleetOffline {
 					// The moved alias no longer speaks for the old host's other routes.
 					endpoints[index].Status = fleetFormerRoute
 				}
