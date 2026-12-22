@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -291,6 +293,37 @@ func TestHealthOfflineAfterAliasRegistrationFails(t *testing.T) {
 	checkOfflineDelivery(t, f, "alias")
 }
 
+func TestHealthOfflineAfterAliasAddressChange(t *testing.T) {
+	f := incidentApp(t)
+	f.cfg.HealthNotifications = true
+	f.cfg.Updates.SMTP.Host, f.cfg.Updates.MQTT.Broker = "smtp.example", "ssl://mqtt.example:8883"
+	f.addAlias()
+	f.tick(t, "")
+	// Maintenance reached the new address once, but it never supplied a snapshot.
+	f.cfg.Hosts[2].URL = "https://new.example"
+	f.cfg.Hosts[2].client = &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return (&httptest.ResponseRecorder{Code: 502}).Result(), nil
+	})}
+	f.fleet, f.tracker = nil, incidentTracker{}
+	failImageHost(f.App, 1, "offline")
+	f.collectFleet(t.Context())
+	f.fleet[0].Containers[0].Diagnostics.Health = "healthy"
+	f.tick(t, "")
+	for _, id := range []string{"remote", "alias"} {
+		delete(f.verification.Infos, id)
+		delete(f.verification.VerifiedHosts, id)
+	}
+	f.verification.Errors["remote"] = errMaintenanceUnavailable.Error()
+	f.verification.Errors["alias"] = errMaintenanceTLS.Error()
+	failImageHost(f.App, 2, "tls")
+	for _, want := range []string{"", "", hostOffline} {
+		f.collectFleet(t.Context())
+		f.fleet[0].Containers[0].Diagnostics.Health = "healthy"
+		f.tick(t, want)
+	}
+	checkOfflineDelivery(t, f, "remote")
+}
+
 func TestHealthOfflineChoosesEligibleAlias(t *testing.T) {
 	for _, id := range []string{"remote", "alias"} {
 		t.Run(id, func(t *testing.T) {
@@ -346,6 +379,11 @@ func checkOfflineDelivery(t *testing.T, f *incidentFixture, id string) {
 }
 
 func TestHealthOfflineRetryAfterIdentityReverts(t *testing.T) {
+	t.Run("same process", func(t *testing.T) { checkOfflineRetryAfterRevert(t, false) })
+	t.Run("restart before poll", func(t *testing.T) { checkOfflineRetryAfterRevert(t, true) })
+}
+
+func checkOfflineRetryAfterRevert(t *testing.T, restart bool) {
 	a, agents, _ := maintenanceApp(t)
 	a.cfg.FleetInterval, a.cfg.HealthNotifications = time.Minute, true
 	a.cfg.Updates.SMTP.Host, a.cfg.Updates.MQTT.Broker = "smtp.example", "ssl://mqtt.example:8883"
@@ -364,6 +402,16 @@ func TestHealthOfflineRetryAfterIdentityReverts(t *testing.T) {
 		agents[1].mu.Unlock()
 		a.checkMaster(t.Context(), false)
 	}
+	if restart {
+		normal := a.cfg.Hosts[1].client.Transport
+		failImageHost(a, 1, "offline")
+		f.restartUI(t)
+		a = f.App
+		a.checkMaster(t.Context(), false)
+		a.collectFleet(t.Context())
+		f.tick(t, hostOffline)
+		a.cfg.Hosts[1].client.Transport = normal
+	}
 	var sent int
 	if err := a.deliverHealth(t.Context(), f.now, func(context.Context, string, string) error {
 		sent++
@@ -374,6 +422,7 @@ func TestHealthOfflineRetryAfterIdentityReverts(t *testing.T) {
 	}); err != nil || sent != 0 {
 		t.Fatal("sent a pending outage without a fresh snapshot", sent, err)
 	}
+	a.checkMaster(t.Context(), false)
 	a.collectFleet(t.Context())
 	f.tick(t, hostOffline)
 	checkOfflineDelivery(t, f, "remote")
