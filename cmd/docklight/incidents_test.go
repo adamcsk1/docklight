@@ -327,14 +327,16 @@ func TestIncidentRouteRenamedWhileOffline(t *testing.T) {
 	info := f.verification.Infos["remote"]
 	delete(f.verification.Infos, "remote")
 	delete(f.verification.VerifiedHosts, "remote")
-	f.cfg.Hosts[1].ID = "renamed"
 	normal := f.cfg.Hosts[1].client.Transport
 	failImageHost(f.App, 1, "offline")
-	for range 2 {
+	for _, id := range []string{"renamed", "renamed", "remote", "renamed"} {
+		f.cfg.Hosts[1].ID = id
 		f.fleet, f.tracker = nil, incidentTracker{}
 		f.collectFleet(t.Context())
 		f.fleet[0].Containers[0].Diagnostics.Health = "healthy"
-		f.tick(t, unhealthy)
+		for range 3 {
+			f.tick(t, unhealthy)
+		}
 	}
 	f.cfg.Hosts[1].client.Transport = normal
 	f.verification.Infos["renamed"], f.verification.VerifiedHosts["renamed"] = info, true
