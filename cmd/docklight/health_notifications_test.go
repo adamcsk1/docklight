@@ -272,6 +272,46 @@ func TestHealthOfflineRetryAfterAliasMovesBetweenPolls(t *testing.T) {
 	}
 }
 
+func TestHealthOfflineAfterAliasRegistrationFails(t *testing.T) {
+	f := incidentApp(t)
+	f.cfg.HealthNotifications = true
+	f.cfg.Updates.SMTP.Host, f.cfg.Updates.MQTT.Broker = "smtp.example", "ssl://mqtt.example:8883"
+	f.addAlias()
+	f.tick(t, "")
+	// Maintenance sees a different agent on remote, but its registration fails.
+	f.verification.Infos["remote"] = f.verification.Infos["main"]
+	delete(f.verification.VerifiedHosts, "remote")
+	delete(f.verification.Infos, "alias")
+	delete(f.verification.VerifiedHosts, "alias")
+	f.verification.Errors["alias"] = errMaintenanceUnavailable.Error()
+	f.fleet[1].Status, f.fleet[2].Status = fleetUnverified, fleetOffline
+	f.tick(t, "")
+	f.tick(t, "")
+	f.tick(t, hostOffline)
+	var bodies []string
+	var events []healthEvent
+	for range 2 {
+		err := f.deliverHealth(t.Context(), f.now, func(_ context.Context, _, body string) error {
+			bodies = append(bodies, body)
+			return nil
+		}, func(_ context.Context, batch ...imageupdates.Publication) error {
+			var e healthEvent
+			if err := json.Unmarshal(batch[0].Payload, &e); err != nil {
+				return err
+			}
+			events = append(events, e)
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(bodies) != 1 || !strings.Contains(bodies[0], "Alias: Agent offline") ||
+		len(events) != 1 || events[0].Host != "alias" || events[0].Type != hostOffline {
+		t.Fatal("expected one outage per channel on the surviving alias", bodies, events)
+	}
+}
+
 func TestHealthOfflineRetryAfterFailedReplacementSnapshot(t *testing.T) {
 	f := incidentApp(t)
 	f.cfg.HealthNotifications = true
