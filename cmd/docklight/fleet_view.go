@@ -106,6 +106,8 @@ func (app *App) populateFleetUpdates(row fleetHost, data *PageData) {
 	}
 	host, _ := app.host(row.ID)
 	app.populateImageUpdates(host, data)
+	// All aliases in a scheduled scan share a timestamp. Prefer a conclusive result.
+	priority := map[string]int{"untracked": 1, "current": 2, "available": 3}
 	// A manual check may have refreshed only a secondary route to this agent.
 	for _, id := range row.aliases {
 		if !app.fleetIdentity(id, row.FleetSnapshot) {
@@ -115,8 +117,12 @@ func (app *App) populateFleetUpdates(row fleetHost, data *PageData) {
 		other := PageData{Inventory: data.Inventory}
 		app.populateImageUpdates(alias, &other)
 		for container, result := range other.ImageUpdates {
+			if result.Checked.IsZero() || result.Status == "stale" {
+				continue
+			}
 			current := data.ImageUpdates[container]
-			if !result.Checked.IsZero() && result.Status != "stale" && (current.Status == "stale" || result.Checked.After(current.Checked)) {
+			if current.Status == "stale" || result.Checked.After(current.Checked) ||
+				result.Checked.Equal(current.Checked) && priority[result.Status] > priority[current.Status] {
 				data.ImageUpdates[container] = result
 			}
 		}
