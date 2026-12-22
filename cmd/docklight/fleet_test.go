@@ -158,6 +158,29 @@ func TestFleetMovedAliasStopsSharingItsFormerSnapshot(t *testing.T) {
 	check(fleetOffline)
 }
 
+func TestFleetMovedAliasWithFailedRegistration(t *testing.T) {
+	a, _, _ := maintenanceApp(t)
+	a.cfg.FleetInterval = time.Minute
+	failImageHost(a, 1, "registration")
+	v := a.checkMaster(t.Context(), false)
+	if !v.VerifiedHosts["main"] || v.Infos["remote"].HostID == "" || v.VerifiedHosts["remote"] {
+		t.Fatal("expected a known but unregistered replacement")
+	}
+	// Both routes used to reach main. Only the moved route still responds.
+	main := v.Infos["main"]
+	now := time.Now()
+	for _, h := range a.cfg.Hosts {
+		a.fleet = append(a.fleet, fleetHost{hostView: hostView{h.ID, h.Name}, Checked: now, Seen: now, Status: fleetOnline,
+			FleetSnapshot: management.FleetSnapshot{HostID: main.HostID, NodeID: main.State.NodeID}})
+	}
+	a.fleet[0].Status = fleetOffline
+	rows := a.fleetHosts(now)
+	if len(rows) != 2 || rows[0].Status != fleetOffline || rows[1].Status != fleetUnverified ||
+		rows[1].HostID != "" || rows[1].NodeID != "" || !rows[1].Seen.IsZero() {
+		t.Fatalf("failed registration masked an outage or authorized the replacement: %+v", rows)
+	}
+}
+
 func TestFleetSlowSnapshotIsNotAnOutage(t *testing.T) {
 	a := fleetApp(t)
 	seen := a.fleet[1].Seen

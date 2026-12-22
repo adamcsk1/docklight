@@ -52,6 +52,7 @@ func (i incident) Reason() string {
 
 type monitoredHost struct {
 	Endpoint, Docker, Node string
+	PendingEndpoint        string `json:",omitempty"` // Match further renames without authorizing outages.
 }
 
 // Caller holds verificationMu. An unreachable route cannot undo a known identity change.
@@ -81,18 +82,18 @@ type incidentState struct {
 func (app *App) renamedBinding(hosts map[string]monitoredHost, endpoint string) (monitoredHost, bool) {
 	var match monitoredHost
 	for id, h := range hosts {
-		if h.Endpoint != endpoint {
+		if cmp.Or(h.Endpoint, h.PendingEndpoint) != endpoint {
 			continue
 		}
 		if _, err := app.host(id); err == nil {
 			continue
 		}
+		h.Endpoint, h.PendingEndpoint = "", endpoint
 		if match.Docker != "" && match != h {
 			return monitoredHost{}, false
 		}
 		match = h
 	}
-	match.Endpoint = ""
 	return match, match.Docker != ""
 }
 
@@ -195,7 +196,7 @@ func (app *App) checkIncidents(tracker *incidentTracker, now time.Time) error {
 		endpoint := h.monitorEndpoint()
 		identity, known := state.Hosts[row.ID]
 		if row.Status == fleetOnline {
-			identity = monitoredHost{endpoint, row.HostID, row.NodeID}
+			identity = monitoredHost{Endpoint: endpoint, Docker: row.HostID, Node: row.NodeID}
 		} else {
 			if !known {
 				identity, known = app.renamedBinding(state.Hosts, endpoint)
