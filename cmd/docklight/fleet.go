@@ -12,6 +12,11 @@ import (
 	"docklight/internal/management"
 )
 
+type fleetAgent struct {
+	Docker, Node string
+	generation   uint64
+}
+
 type fleetHost struct {
 	hostView
 	management.FleetSnapshot
@@ -19,6 +24,7 @@ type fleetHost struct {
 	Status        string
 	aliases       []string
 	needsSnapshot bool
+	generation    uint64
 }
 
 const (
@@ -75,19 +81,23 @@ func (app *App) fleetLoop(ctx context.Context) {
 	}
 }
 
-func (app *App) fleetIdentity(id string, s management.FleetSnapshot) bool {
-	info, ok := app.verifiedAgent(id)
-	return ok && s.HostID == info.HostID && s.NodeID == info.State.NodeID
+func (app *App) fleetIdentity(id string, s management.FleetSnapshot) (uint64, bool) {
+	info, generation, ok := app.verifiedAgent(id)
+	return generation, ok && s.HostID == info.HostID && s.NodeID == info.State.NodeID
 }
 
 // An alias can move between polls. Group it with its verified daemon without
 // carrying over readings from the old agent.
 func (app *App) alignFleetIdentity(row *fleetHost) {
+	info, generation, ok := app.verifiedAgent(row.ID)
+	if row.generation != generation {
+		row.generation, row.needsSnapshot = generation, true
+		row.FleetSnapshot, row.Seen, row.Status = management.FleetSnapshot{}, time.Time{}, fleetUnverified
+	}
 	// A stale maintenance check must not reattach an alias disproved by Fleet.
 	if row.needsSnapshot {
 		return
 	}
-	info, ok := app.verifiedAgent(row.ID)
 	same := row.HostID == info.HostID && row.NodeID == info.State.NodeID
 	if ok && same {
 		return
@@ -105,6 +115,7 @@ func (app *App) alignFleetIdentity(row *fleetHost) {
 }
 
 func (app *App) readFleet(ctx context.Context, h *Host, row *fleetHost) string {
+	app.alignFleetIdentity(row)
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	// A slow Docker inspect can outlast the deadline on a working connection.
@@ -139,7 +150,7 @@ func (app *App) readFleet(ctx context.Context, h *Host, row *fleetHost) string {
 		row.needsSnapshot = true
 		row.FleetSnapshot, row.Seen = management.FleetSnapshot{}, time.Time{}
 	}
-	if !app.fleetIdentity(h.ID, s) {
+	if generation, ok := app.fleetIdentity(h.ID, s); !ok || generation != row.generation {
 		return fleetUnverified
 	}
 	if s.Containers == nil {
@@ -174,7 +185,6 @@ func (app *App) collectFleet(ctx context.Context) {
 		if !allowed || ctx.Err() != nil {
 			continue
 		}
-		app.alignFleetIdentity(row)
 		select {
 		case slots <- struct{}{}:
 		case <-ctx.Done():
