@@ -108,6 +108,14 @@ func TestFleetUsesLatestMatchingImageCheckAcrossAliases(t *testing.T) {
 	a.verification.Infos["remote"] = info
 	check(wrong, 0)
 	a.verification.Infos["remote"] = a.verification.Infos["main"]
+	// A scheduled scan timestamps all aliases together, even if one image inspect fails.
+	for status, want := range map[string]int{"current": 0, "available": 1} {
+		primary = cache(0, now, "unknown")
+		check(cache(1, now, status), want)
+		primary = cache(0, now, status)
+		check(cache(1, now, "unknown"), want)
+	}
+	primary = cache(0, now.Add(-time.Minute), "current")
 	delete(a.verification.VerifiedHosts, "remote")
 	check(cache(1, now, "available"), 0)
 }
