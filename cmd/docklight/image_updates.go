@@ -130,7 +130,7 @@ func (app *App) verifiedAgent(id string) (management.MaintenanceInfo, uint64, bo
 	defer app.verificationMu.RUnlock()
 	v, checked := app.verification, app.verifiedAt
 	info := v.Infos[id]
-	return info, app.lastAgents[id].generation, info.HostID != "" && info.State.NodeID != "" && !v.Conflict &&
+	return info, app.lastAgents[id].Generation, info.HostID != "" && info.State.NodeID != "" && !v.Conflict &&
 		v.VerifiedHosts[master.ID] && v.VerifiedHosts[id] &&
 		!checked.IsZero() && time.Since(checked) <= 2*time.Minute && !time.Now().Before(checked)
 }

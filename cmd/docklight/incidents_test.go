@@ -1,6 +1,7 @@
 package main
 
 import (
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -272,13 +273,18 @@ func TestIncidentReadFailureBreaksStreaksButKeepsExitEvidence(t *testing.T) {
 func TestIncidentStartupRetriesUnavailableBindings(t *testing.T) {
 	f := incidentApp(t)
 	saved := f.tick(t, "")
-	f.fleet, f.tracker = nil, incidentTracker{}
-	delete(f.verification.VerifiedHosts, "remote")
-	delete(f.verification.Infos, "remote")
-	failImageHost(f.App, 1, "offline")
+	if _, err := f.db.Exec(`DELETE FROM maintenance WHERE key='health_agents'`); err != nil {
+		t.Fatal(err)
+	}
 	if err := f.maintenanceValue("health", "unreadable"); err != nil {
 		t.Fatal(err)
 	}
+	verification := f.verification
+	f.restartUI(t)
+	f.verification, f.verifiedAt = verification, time.Now()
+	delete(f.verification.VerifiedHosts, "remote")
+	delete(f.verification.Infos, "remote")
+	failImageHost(f.App, 1, "offline")
 	f.collectFleet(t.Context())
 	if len(f.fleet) != 2 || f.fleet[0].Status != fleetOnline {
 		t.Fatal("unavailable bindings blocked a healthy host")
@@ -364,14 +370,26 @@ func checkOfflineRename(t *testing.T, mismatch bool) {
 }
 
 func TestIncidentOfflineRenameWithReusedID(t *testing.T) {
+	t.Run("new ID", func(t *testing.T) { checkReusedID(t, false) })
+	t.Run("swap existing IDs", func(t *testing.T) { checkReusedID(t, true) })
+}
+
+func checkReusedID(t *testing.T, swap bool) {
 	f := incidentApp(t)
+	if swap {
+		f.addAlias()
+		f.fleet[2].FleetSnapshot, f.verification.Infos["alias"] = f.fleet[0].FleetSnapshot, f.verification.Infos["main"]
+	}
 	f.c.Diagnostics.Health = "unhealthy"
 	f.tick(t, "")
 	before := f.tick(t, unhealthy)
 	original, info := f.host.FleetSnapshot, f.verification.Infos["remote"]
 	// The original address is offline under a new ID. The old ID now reaches main.
-	f.addAlias()
-	f.cfg.Hosts[1].URL, f.cfg.Hosts[2].URL = f.cfg.Hosts[0].URL, f.cfg.Hosts[1].URL
+	if !swap {
+		f.addAlias()
+		f.cfg.Hosts[2].URL = f.cfg.Hosts[0].URL
+	}
+	f.cfg.Hosts[1].URL, f.cfg.Hosts[2].URL = f.cfg.Hosts[2].URL, f.cfg.Hosts[1].URL
 	f.fleet[1].FleetSnapshot, f.verification.Infos["remote"] = f.fleet[0].FleetSnapshot, f.verification.Infos["main"]
 	f.fleet[2].FleetSnapshot, f.fleet[2].Status = management.FleetSnapshot{}, fleetOffline
 	delete(f.verification.Infos, "alias")
@@ -686,6 +704,76 @@ func checkReplacementBetweenPolls(t *testing.T, reverts bool) {
 	}
 }
 
+func (f *incidentFixture) restartUI(t *testing.T) {
+	t.Helper()
+	*f = incidentFixture{App: &App{cfg: f.cfg, db: f.db}, now: f.now}
+	if err := f.initDB(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestIncidentRestartBeforeReplacementPoll(t *testing.T) {
+	t.Run("immediate", func(t *testing.T) { checkRestartBeforePoll(t, false) })
+	t.Run("legacy state and failed checkpoint", func(t *testing.T) { checkRestartBeforePoll(t, true) })
+}
+
+func checkRestartBeforePoll(t *testing.T, retry bool) {
+	a, agents, _ := maintenanceApp(t)
+	a.cfg.FleetInterval = time.Minute
+	original := a.checkMaster(t.Context(), false).Infos["remote"]
+	a.collectFleet(t.Context())
+	f := incidentFixture{App: a, now: time.Now().UTC()}
+	f.tick(t, "")
+	if retry {
+		if _, err := f.db.Exec(`DELETE FROM maintenance WHERE key='health_agents';
+			CREATE TRIGGER block_agents BEFORE INSERT ON maintenance
+			WHEN NEW.key='health_agents' BEGIN SELECT RAISE(FAIL, 'disk unavailable'); END`); err != nil {
+			t.Fatal(err)
+		}
+		f.restartUI(t)
+	}
+	agents[1].mu.Lock()
+	agents[1].info.HostID = "replacement"
+	agents[1].mu.Unlock()
+	if v := f.checkMaster(t.Context(), false); !v.VerifiedHosts["remote"] {
+		t.Fatal(v.Error)
+	}
+	normal := f.cfg.Hosts[1].client.Transport
+	if retry {
+		if _, err := f.db.Exec(`DROP TRIGGER block_agents`); err != nil {
+			t.Fatal(err)
+		}
+		// Even an offline maintenance cycle must flush the outstanding invalidation.
+		failImageHost(f.App, 1, "offline")
+		f.checkMaster(t.Context(), false)
+	}
+	restartOffline := func() {
+		t.Helper()
+		failImageHost(f.App, 1, "offline")
+		f.restartUI(t)
+		f.checkMaster(t.Context(), false)
+		f.collectFleet(t.Context())
+	}
+	restartOffline()
+	for range 3 {
+		if saved := f.tick(t, "").Hosts["remote"]; saved.Endpoint != "" || saved.PendingEndpoint != f.cfg.Hosts[1].monitorEndpoint() {
+			t.Fatal("restart restored the revoked route", saved)
+		}
+	}
+	// The original agent can earn a new binding, which must also survive restart.
+	agents[1].mu.Lock()
+	agents[1].info.HostID = original.HostID
+	agents[1].mu.Unlock()
+	f.cfg.Hosts[1].client.Transport = normal
+	f.checkMaster(t.Context(), false)
+	f.collectFleet(t.Context())
+	f.tick(t, "")
+	restartOffline()
+	f.tick(t, "")
+	f.tick(t, "")
+	f.tick(t, hostOffline)
+}
+
 func TestIncidentSnapshotContradictsCachedRoute(t *testing.T) {
 	f := incidentApp(t)
 	f.tick(t, "")
@@ -827,24 +915,79 @@ func (f *incidentFixture) addAlias() {
 }
 
 func TestIncidentOfflineAfterAliasAddressChange(t *testing.T) {
+	for _, failure := range []string{"offline", "tls", "authentication"} {
+		t.Run(failure, func(t *testing.T) { checkChangedAlias(t, failure) })
+	}
+}
+
+func checkChangedAlias(t *testing.T, failure string) {
 	f := incidentApp(t)
 	f.addAlias()
 	f.tick(t, "")
-	f.cfg.Hosts[2].URL = "https://new.example"
-	f.fleet, f.tracker = nil, incidentTracker{}
+	f.cfg.Hosts[2].URL, f.cfg.Hosts[2].client = "https://new.example", &http.Client{}
 	for _, id := range []string{"remote", "alias"} {
 		delete(f.verification.Infos, id)
 		delete(f.verification.VerifiedHosts, id)
 	}
-	failImageHost(f.App, 1, "offline") // Both routes use the same test client.
-	f.collectFleet(t.Context())
-	f.fleet[0].Containers[0].Diagnostics.Health = "healthy"
-	f.tick(t, "")
-	f.tick(t, "")
-	for _, i := range f.tick(t, hostOffline).Active {
-		if i.Host != "remote" {
-			t.Fatal("an unverified address took over an outage", i)
+	failImageHost(f.App, 1, "offline")
+	failImageHost(f.App, 2, failure)
+	f.fleet, f.tracker = nil, incidentTracker{}
+	for _, want := range []string{"", "", hostOffline} {
+		f.collectFleet(t.Context())
+		f.fleet[0].Containers[0].Diagnostics.Health = "healthy"
+		for _, i := range f.tick(t, want).Active {
+			if i.Host != "remote" {
+				t.Fatal("outage attributed to the unverified address", i)
+			}
 		}
+	}
+}
+
+func TestIncidentVerifiedAliasInspectionFailure(t *testing.T) {
+	for _, mode := range []string{"moved", "returned"} {
+		t.Run(mode, func(t *testing.T) {
+			a, agents, _ := maintenanceApp(t)
+			a.cfg.FleetInterval = time.Minute
+			infos := a.checkMaster(t.Context(), false).Infos
+			pointAt := func(id string) {
+				t.Helper()
+				agents[1].mu.Lock()
+				agents[1].info.HostID, agents[1].info.State.NodeID = infos[id].HostID, infos[id].State.NodeID
+				agents[1].mu.Unlock()
+				if v := a.checkMaster(t.Context(), false); !v.VerifiedHosts["remote"] {
+					t.Fatal(v.Error)
+				}
+			}
+			if mode == "returned" {
+				pointAt("main")
+			}
+			a.collectFleet(t.Context())
+			f := incidentFixture{App: a, now: time.Now().UTC()}
+			f.tick(t, "")
+			want := ""
+			if mode == "moved" {
+				a.fleet[1].Status = fleetOffline
+				f.tick(t, "")
+				f.tick(t, "")
+				f.tick(t, hostOffline)
+				want = hostOffline
+			} else {
+				pointAt("remote")
+			}
+			pointAt("main")
+			failImageHost(a, 0, "offline")
+			agents[1].mu.Lock()
+			agents[1].offline = true // HTTP 502 on the verified alias.
+			agents[1].mu.Unlock()
+			for range 3 {
+				a.collectFleet(t.Context())
+				for _, i := range f.tick(t, want).Active {
+					if i.Host != "remote" {
+						t.Fatal("the old incident followed the new daemon", i)
+					}
+				}
+			}
+		})
 	}
 }
 

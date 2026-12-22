@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"slices"
 	"strings"
 	"time"
@@ -50,19 +51,53 @@ func (i incident) Reason() string {
 
 type monitoredHost struct {
 	Endpoint, Docker, Node string
+	Generation             uint64 `json:",omitempty"`
 	PendingEndpoint        string `json:",omitempty"` // Match further renames without authorizing outages.
+}
+
+// Maintenance checkpoints identities independently of the slower incident writer.
+func (app *App) restoreFleetAgents() error {
+	var raw string
+	err := app.db.QueryRow(`SELECT value FROM maintenance WHERE key='health_agents'`).Scan(&raw)
+	var saved map[string]fleetAgent
+	if errors.Is(err, sql.ErrNoRows) {
+		// Older databases only recorded the identity of the last verified snapshot.
+		state, _, err := app.loadIncidents()
+		saved = make(map[string]fleetAgent, len(state.Hosts))
+		if err != nil {
+			// The collector retries unavailable bindings. Until then the first
+			// identity observed on each route must advance its generation.
+			log.Print("Cannot restore fleet bindings; retry scheduled")
+			for _, h := range app.cfg.Hosts {
+				saved[h.ID] = fleetAgent{}
+			}
+		} else {
+			for id, h := range state.Hosts {
+				saved[id] = fleetAgent{Docker: h.Docker, Node: h.Node, Generation: h.Generation}
+			}
+		}
+	} else if err != nil || json.Unmarshal([]byte(raw), &saved) != nil || saved == nil {
+		return errors.New("invalid or unavailable fleet identity state")
+	}
+	app.lastAgents = make(map[string]fleetAgent)
+	for _, h := range app.cfg.Hosts {
+		if last, ok := saved[h.ID]; ok {
+			app.lastAgents[h.ID] = last
+		}
+	}
+	return nil
 }
 
 // Caller holds verificationMu. An unreachable route cannot undo a known identity change.
 func (app *App) bindingChanged(row *fleetHost, h monitoredHost) bool {
-	last, known := app.lastAgents[row.ID]
-	if last.generation != row.generation {
+	last := app.lastAgents[row.ID]
+	if last.Generation != row.generation || h.Generation != row.generation {
 		return true
 	}
 	if info, ok := app.verification.Infos[row.ID]; ok {
 		return info.HostID != h.Docker || info.State.NodeID != h.Node
 	}
-	return known && (last.Docker != h.Docker || last.Node != h.Node)
+	return last.Docker != "" && (last.Docker != h.Docker || last.Node != h.Node)
 }
 
 // A loopback URL alone cannot distinguish two SSH destinations.
@@ -89,7 +124,7 @@ func (app *App) renamedBinding(hosts map[string]monitoredHost, endpoint string) 
 		if current, err := app.host(id); err == nil && current.monitorEndpoint() == endpoint {
 			continue
 		}
-		h.Endpoint, h.PendingEndpoint = "", endpoint
+		h.Endpoint, h.PendingEndpoint, h.Generation = "", endpoint, 0
 		if match.Docker != "" && match != h {
 			return monitoredHost{}, false
 		}
@@ -192,16 +227,18 @@ func (app *App) checkIncidents(tracker *incidentTracker, now time.Time) error {
 	}
 	endpoints := app.fleetEndpoints(now)
 	bindings := make(map[string]monitoredHost, len(state.Hosts))
+	responding := map[[2]string]bool{}
 	for index, row := range endpoints {
 		h := &app.cfg.Hosts[index]
 		endpoint := h.monitorEndpoint()
 		identity, known := state.Hosts[row.ID]
 		if row.Status == fleetOnline {
-			identity = monitoredHost{Endpoint: endpoint, Docker: row.HostID, Node: row.NodeID}
+			identity = monitoredHost{Endpoint: endpoint, Docker: row.HostID, Node: row.NodeID, Generation: row.generation}
 		} else {
-			if !known {
-				identity, known = app.renamedBinding(state.Hosts, endpoint)
-				if !known {
+			if cmp.Or(identity.Endpoint, identity.PendingEndpoint) != endpoint {
+				if moved, ok := app.renamedBinding(state.Hosts, endpoint); ok {
+					identity = moved
+				} else if !known {
 					continue
 				}
 			}
@@ -214,12 +251,14 @@ func (app *App) checkIncidents(tracker *incidentTracker, now time.Time) error {
 				identity.PendingEndpoint, identity.Endpoint = identity.Endpoint, ""
 			}
 			if identity.Endpoint != endpoint || identity.Docker != row.HostID || identity.Node != row.NodeID {
-				// Keep the old binding for incident grouping only. A new route cannot prove an outage.
-				endpoints[index].Status = fleetUnverified
-				if rejected || row.Status == fleetOffline {
-					// The moved alias no longer speaks for the old host's other routes.
-					endpoints[index].Status = fleetFormerRoute
+				// A responding alias can disprove an outage on its current daemon
+				// while its former binding keeps a different incident visible.
+				if row.Status == fleetUnavailable || row.Status == fleetUnsupported {
+					if generation, ok := app.fleetIdentity(row.ID, row.FleetSnapshot); ok && generation == row.generation {
+						responding[[2]string{row.HostID, row.NodeID}] = true
+					}
 				}
+				endpoints[index].Status = fleetFormerRoute
 				endpoints[index].FleetSnapshot = management.FleetSnapshot{HostID: identity.Docker, NodeID: identity.Node}
 			}
 		}
@@ -247,6 +286,9 @@ func (app *App) checkIncidents(tracker *incidentTracker, now time.Time) error {
 			// A maintenance-only alias can identify an existing incident, not advance it.
 			identity.Docker, identity.Node = row.HostID, row.NodeID
 			row.Status = fleetUnverified
+		}
+		if row.Status == fleetOffline && responding[[2]string{identity.Docker, identity.Node}] {
+			row.Status = fleetUnavailable
 		}
 		prefix := identity.Docker + "/" + identity.Node + "/"
 		// A route can change owners before we visit the old agent's other alias.

@@ -317,15 +317,26 @@ func (app *App) checkMasterSelected(ctx context.Context, discovery bool, skipOff
 			// A route can change owners and change back between two fleet polls.
 			for id, info := range v.Infos {
 				last, known := app.lastAgents[id]
-				if known && (last.Docker != info.HostID || last.Node != info.State.NodeID) {
-					last.generation++
+				if known && last.Docker == info.HostID && last.Node == info.State.NodeID {
+					continue
+				}
+				if known {
+					last.Generation++
 				}
 				last.Docker, last.Node = info.HostID, info.State.NodeID
 				app.lastAgents[id] = last
+				app.retryAgents = true
 			}
 		}
 		app.verification, app.verifiedAt = v, time.Now()
 		app.verificationMu.Unlock()
+		// maintenanceMu serializes writers. Keep SQLite I/O outside verificationMu.
+		if app.retryAgents {
+			app.retryAgents = app.maintenanceValue("health_agents", app.lastAgents) != nil
+			if app.retryAgents {
+				log.Print("Cannot persist fleet identities; retry scheduled")
+			}
+		}
 	}()
 	master := app.masterHost()
 	if master == nil {
