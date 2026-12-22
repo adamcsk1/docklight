@@ -17,6 +17,7 @@ type fleetHost struct {
 	management.FleetSnapshot
 	Checked, Seen time.Time
 	Status        string
+	needsSnapshot bool
 }
 
 const (
@@ -81,6 +82,10 @@ func (app *App) fleetIdentity(id string, s management.FleetSnapshot) bool {
 // An alias can move between polls. Group it with its verified daemon without
 // carrying over readings from the old agent.
 func (app *App) alignFleetIdentity(row *fleetHost) {
+	// A stale maintenance check must not reattach an alias disproved by Fleet.
+	if row.needsSnapshot {
+		return
+	}
 	info, ok := app.verifiedAgent(row.ID)
 	same := row.HostID == info.HostID && row.NodeID == info.State.NodeID
 	if ok && same {
@@ -129,6 +134,10 @@ func (app *App) readFleet(ctx context.Context, h *Host, row *fleetHost) string {
 	if s.Version != management.FleetSnapshotVersion {
 		return fleetUnsupported
 	}
+	if row.HostID != "" && (s.HostID != row.HostID || s.NodeID != row.NodeID) {
+		row.needsSnapshot = true
+		row.FleetSnapshot, row.Seen = management.FleetSnapshot{}, time.Time{}
+	}
 	if !app.fleetIdentity(h.ID, s) {
 		return fleetUnverified
 	}
@@ -143,6 +152,7 @@ func (app *App) readFleet(ctx context.Context, h *Host, row *fleetHost) string {
 		seen[c.ID] = true
 	}
 	row.FleetSnapshot, row.Seen = s, time.Now().UTC()
+	row.needsSnapshot = false
 	return fleetOnline
 }
 
