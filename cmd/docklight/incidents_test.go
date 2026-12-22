@@ -320,11 +320,21 @@ func TestIncidentBindingReadRecoversDuringFirstPoll(t *testing.T) {
 }
 
 func TestIncidentRouteRenamedWhileOffline(t *testing.T) {
+	t.Run("offline", func(t *testing.T) { checkOfflineRename(t, false) })
+	t.Run("after identity mismatch", func(t *testing.T) { checkOfflineRename(t, true) })
+}
+
+func checkOfflineRename(t *testing.T, mismatch bool) {
 	f := incidentApp(t)
 	f.c.Diagnostics.Health = "unhealthy"
 	f.tick(t, "")
 	before := f.tick(t, unhealthy)
 	info := f.verification.Infos["remote"]
+	if mismatch {
+		f.verification.Infos["remote"] = f.verification.Infos["main"]
+		delete(f.verification.VerifiedHosts, "remote")
+		f.tick(t, unhealthy)
+	}
 	delete(f.verification.Infos, "remote")
 	delete(f.verification.VerifiedHosts, "remote")
 	normal := f.cfg.Hosts[1].client.Transport
@@ -593,6 +603,52 @@ func TestIncidentSnapshotContradictsCachedRoute(t *testing.T) {
 	f.fleet[0].Containers[0].Diagnostics.Health = "healthy"
 	f.tick(t, "")
 	f.fleet[1].Status = fleetOffline
+	for range 3 {
+		f.tick(t, "")
+	}
+}
+
+func TestIncidentContradictedSnapshotDoesNotMaskAliasOutage(t *testing.T) {
+	t.Run("cached", func(t *testing.T) { checkContradictedAlias(t, false) })
+	t.Run("after restart", func(t *testing.T) { checkContradictedAlias(t, true) })
+}
+
+func checkContradictedAlias(t *testing.T, restart bool) {
+	f := incidentApp(t)
+	f.addAlias()
+	f.tick(t, "")
+	// Only /v1/fleet sees the replacement. The other route cannot connect.
+	f.cfg.Hosts[1].client, f.cfg.Hosts[1].Token = f.cfg.Hosts[0].client, f.cfg.Hosts[0].Token
+	failImageHost(f.App, 2, "offline")
+	if restart {
+		f.collectFleet(t.Context())
+		f.tick(t, "")
+		f.fleet, f.tracker = nil, incidentTracker{}
+		delete(f.verification.Infos, "remote")
+		delete(f.verification.VerifiedHosts, "remote")
+	}
+	for _, want := range []string{"", "", hostOffline} {
+		f.collectFleet(t.Context())
+		f.fleet[0].Containers[0].Diagnostics.Health = "healthy"
+		for _, i := range f.tick(t, want).Active {
+			if i.Host != "alias" {
+				t.Fatal("outage attributed to the replacement", i)
+			}
+		}
+		delete(f.verification.Infos, "remote")
+		delete(f.verification.VerifiedHosts, "remote")
+	}
+}
+
+func TestIncidentRenamedAliasStillResponds(t *testing.T) {
+	f := incidentApp(t)
+	f.addAlias()
+	f.tick(t, "")
+	// Maintenance confirms the renamed route, but its first inspection fails.
+	f.cfg.Hosts[2].ID, f.fleet[2].ID = "renamed", "renamed"
+	f.verification.Infos["renamed"], f.verification.VerifiedHosts["renamed"] = f.verification.Infos["alias"], true
+	f.fleet[2].FleetSnapshot = management.FleetSnapshot{}
+	f.fleet[1].Status, f.fleet[2].Status = fleetOffline, fleetUnavailable
 	for range 3 {
 		f.tick(t, "")
 	}

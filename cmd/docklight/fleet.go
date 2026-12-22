@@ -97,8 +97,8 @@ func (app *App) fleetIdentity(id string, s management.FleetSnapshot) bool {
 	return ok && s.HostID == info.HostID && s.NodeID == info.State.NodeID
 }
 
-// A response received before SQLite recovers can disprove a saved binding,
-// but cannot supply an identity for grouping, detection or delivery.
+// An unverified response can disprove a saved binding, including a pending
+// one after restart, but cannot supply an identity for grouping or delivery.
 func (h fleetHost) rejectsBinding(id monitoredHost) bool {
 	return h.needsSnapshot || h.unverified != nil && (h.unverified.Docker != id.Docker || h.unverified.Node != id.Node)
 }
@@ -183,7 +183,7 @@ func (app *App) readFleet(ctx context.Context, h *Host, row *fleetHost) string {
 		row.needsSnapshot = true
 	}
 	if !app.fleetIdentity(h.ID, s) {
-		if row.HostID == "" && app.retryBindings {
+		if row.HostID == "" {
 			row.noteUnverified(s.HostID, s.NodeID)
 		}
 		return fleetUnverified
