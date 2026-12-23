@@ -717,6 +717,43 @@ func TestIncidentRestartBeforeReplacementPoll(t *testing.T) {
 	t.Run("legacy state and failed checkpoint", func(t *testing.T) { checkRestartBeforePoll(t, true) })
 }
 
+func TestIncidentRestartWithNewerVerifiedBinding(t *testing.T) {
+	a, agents, _ := maintenanceApp(t)
+	a.cfg.FleetInterval = time.Minute
+	a.checkMaster(t.Context(), false)
+	a.collectFleet(t.Context())
+	f := incidentFixture{App: a, now: time.Now().UTC()}
+	f.tick(t, "")
+	if _, err := f.db.Exec(`CREATE TRIGGER block_agents BEFORE INSERT ON maintenance
+		WHEN NEW.key='health_agents' BEGIN SELECT RAISE(FAIL, 'disk unavailable'); END`); err != nil {
+		t.Fatal(err)
+	}
+	agents[1].mu.Lock()
+	agents[1].info.HostID = "replacement"
+	agents[1].mu.Unlock()
+	if v := f.checkMaster(t.Context(), false); !v.VerifiedHosts["remote"] || !f.retryAgents {
+		t.Fatal("expected verification with a failed identity checkpoint", v.Error)
+	}
+	f.collectFleet(t.Context())
+	saved := f.tick(t, "").Hosts["remote"]
+	if saved.Docker != "replacement" || saved.Generation == 0 || saved.Endpoint == "" {
+		t.Fatal("new verified binding was not saved", saved)
+	}
+	// Restart after health commits but before maintenance can retry health_agents.
+	if _, err := f.db.Exec(`DROP TRIGGER block_agents`); err != nil {
+		t.Fatal(err)
+	}
+	failImageHost(f.App, 1, "offline")
+	f.restartUI(t)
+	f.checkMaster(t.Context(), false)
+	for _, want := range []string{"", "", hostOffline} {
+		f.collectFleet(t.Context())
+		if got := f.tick(t, want).Hosts["remote"]; got != saved {
+			t.Fatal("older checkpoint revoked the replacement's verified binding", got)
+		}
+	}
+}
+
 func checkRestartBeforePoll(t *testing.T, retry bool) {
 	a, agents, _ := maintenanceApp(t)
 	a.cfg.FleetInterval = time.Minute
@@ -919,6 +956,8 @@ func TestIncidentOfflineAfterAliasAddressChange(t *testing.T) {
 		t.Run(failure, func(t *testing.T) { checkChangedAlias(t, failure, false) })
 	}
 	t.Run("TLS after initial verification", func(t *testing.T) { checkChangedAlias(t, "tls", true) })
+	t.Run("502 after verification lost", func(t *testing.T) { checkChangedAlias(t, "unavailable", true) })
+	t.Run("404 after verification lost", func(t *testing.T) { checkChangedAlias(t, "unsupported", true) })
 }
 
 func checkChangedAlias(t *testing.T, failure string, provisional bool) {
@@ -952,7 +991,7 @@ func checkChangedAlias(t *testing.T, failure string, provisional bool) {
 }
 
 func TestIncidentVerifiedAliasInspectionFailure(t *testing.T) {
-	for _, mode := range []string{"moved", "returned"} {
+	for _, mode := range []string{"moved", "returned", "Fleet-only contradiction"} {
 		t.Run(mode, func(t *testing.T) {
 			a, agents, _ := maintenanceApp(t)
 			a.cfg.FleetInterval = time.Minute
@@ -966,7 +1005,7 @@ func TestIncidentVerifiedAliasInspectionFailure(t *testing.T) {
 					t.Fatal(v.Error)
 				}
 			}
-			if mode == "returned" {
+			if mode != "moved" {
 				pointAt("main")
 			}
 			a.collectFleet(t.Context())
@@ -979,8 +1018,14 @@ func TestIncidentVerifiedAliasInspectionFailure(t *testing.T) {
 				f.tick(t, "")
 				f.tick(t, hostOffline)
 				want = hostOffline
-			} else {
+			} else if mode == "returned" {
 				pointAt("remote")
+			} else {
+				agents[1].mu.Lock()
+				agents[1].info.HostID = "temporary"
+				agents[1].mu.Unlock()
+				a.collectFleet(t.Context())
+				f.tick(t, "")
 			}
 			pointAt("main")
 			failImageHost(a, 0, "offline")
@@ -989,7 +1034,11 @@ func TestIncidentVerifiedAliasInspectionFailure(t *testing.T) {
 			agents[1].mu.Unlock()
 			for range 3 {
 				a.collectFleet(t.Context())
-				for _, i := range f.tick(t, want).Active {
+				state := f.tick(t, want)
+				if state.Hosts["remote"].Endpoint != "" {
+					t.Fatal("an unsuccessful inspection restored outage authority")
+				}
+				for _, i := range state.Active {
 					if i.Host != "remote" {
 						t.Fatal("the old incident followed the new daemon", i)
 					}

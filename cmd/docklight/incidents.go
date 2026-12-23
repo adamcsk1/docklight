@@ -60,30 +60,27 @@ func (app *App) restoreFleetAgents() error {
 	var raw string
 	err := app.db.QueryRow(`SELECT value FROM maintenance WHERE key='health_agents'`).Scan(&raw)
 	var saved map[string]fleetAgent
-	if errors.Is(err, sql.ErrNoRows) {
-		// Older databases only recorded the identity of the last verified snapshot.
-		state, _, err := app.loadIncidents()
-		saved = make(map[string]fleetAgent, len(state.Hosts))
-		if err != nil {
-			// The collector retries unavailable bindings. Until then the first
-			// identity observed on each route must advance its generation.
-			log.Print("Cannot restore fleet bindings; retry scheduled")
-			for _, h := range app.cfg.Hosts {
-				saved[h.ID] = fleetAgent{}
-			}
-		} else {
-			for id, h := range state.Hosts {
-				saved[id] = fleetAgent{Docker: h.Docker, Node: h.Node, Generation: h.Generation}
-			}
-		}
-	} else if err != nil || json.Unmarshal([]byte(raw), &saved) != nil || saved == nil {
+	if !errors.Is(err, sql.ErrNoRows) && (err != nil || json.Unmarshal([]byte(raw), &saved) != nil || saved == nil) {
 		return errors.New("invalid or unavailable fleet identity state")
+	}
+	state, _, err := app.loadIncidents()
+	if err != nil {
+		log.Print("Cannot restore fleet bindings; retry scheduled")
 	}
 	app.lastAgents = make(map[string]fleetAgent)
 	for _, h := range app.cfg.Hosts {
-		if last, ok := saved[h.ID]; ok {
-			app.lastAgents[h.ID] = last
+		last, known := saved[h.ID]
+		// A verified snapshot can commit while the maintenance checkpoint is pending.
+		// Older databases have only the snapshot binding.
+		b, bound := state.Hosts[h.ID]
+		if err == nil && bound && (!known || b.Generation > last.Generation && b.Endpoint == h.monitorEndpoint()) {
+			last = fleetAgent{Docker: b.Docker, Node: b.Node, Generation: b.Generation}
+			app.retryAgents = true
+		} else if err == nil && !known {
+			continue
 		}
+		// A placeholder forces a generation change if neither source could be read.
+		app.lastAgents[h.ID] = last
 	}
 	return nil
 }

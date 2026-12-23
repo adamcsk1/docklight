@@ -152,6 +152,10 @@ func (app *App) alignFleetIdentity(row *fleetHost) {
 		row.Seen = time.Time{}
 		return
 	}
+	// Without a verified snapshot, an HTTP response proves reachability only while ownership is current.
+	if row.maintenanceOnly && (row.Status == fleetUnavailable || row.Status == fleetUnsupported) {
+		row.Status = fleetUnverified
+	}
 	// Failed registration can disprove the old identity, not authorize the new one.
 	moved := !same && info.HostID != "" && info.State.NodeID != ""
 	if moved && row.HostID == "" {
