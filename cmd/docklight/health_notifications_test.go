@@ -219,6 +219,11 @@ func TestHealthRetirementDuringDelivery(t *testing.T) {
 }
 
 func TestHealthOfflineRetryAfterDelayedBindingRestore(t *testing.T) {
+	t.Run("unchanged", func(t *testing.T) { checkDelayedOfflineRetry(t, false) })
+	t.Run("reused generation", func(t *testing.T) { checkDelayedOfflineRetry(t, true) })
+}
+
+func checkDelayedOfflineRetry(t *testing.T, collision bool) {
 	a, agents, _ := maintenanceApp(t)
 	a.cfg.FleetInterval, a.cfg.HealthNotifications = time.Minute, true
 	a.cfg.Updates.SMTP.Host, a.cfg.Updates.MQTT.Broker = "smtp.example", "ssl://mqtt.example:8883"
@@ -231,6 +236,7 @@ func TestHealthOfflineRetryAfterDelayedBindingRestore(t *testing.T) {
 	a.collectFleet(t.Context())
 	f := &incidentFixture{App: a, now: time.Now().UTC()}
 	f.tick(t, "")
+	normal := a.cfg.Hosts[1].client.Transport
 	failImageHost(a, 1, "offline")
 	f.checkMaster(t.Context(), false)
 	f.collectFleet(t.Context())
@@ -245,12 +251,40 @@ func TestHealthOfflineRetryAfterDelayedBindingRestore(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.restartUI(t)
+	if collision {
+		f.cfg.Hosts[1].client.Transport = normal
+		for _, docker := range []string{old["remote"].Docker, "replacement"} {
+			agents[1].mu.Lock()
+			agents[1].info.HostID = docker
+			agents[1].mu.Unlock()
+			f.checkMaster(t.Context(), false)
+		}
+		failImageHost(f.App, 1, "offline")
+	}
 	f.checkMaster(t.Context(), false)
 	f.collectFleet(t.Context())
 	if err := f.maintenanceValue("health", pending); err != nil {
 		t.Fatal(err)
 	}
 	f.collectFleet(t.Context())
+	if collision {
+		// Delivery can run before the incident writer has retired the old binding.
+		var emails, publications int
+		err := f.deliverHealth(t.Context(), time.Now(), func(context.Context, string, string) error {
+			emails++
+			return nil
+		}, func(context.Context, ...imageupdates.Publication) error {
+			publications++
+			return nil
+		})
+		if err != nil || emails != 0 || publications != 0 {
+			t.Fatal("old outage authorized by a reused generation", emails, publications, err)
+		}
+		f.tick(t, hostOffline)
+		f.cfg.Hosts[1].client.Transport = normal
+		f.checkMaster(t.Context(), false)
+		f.collectFleet(t.Context())
+	}
 	f.tick(t, hostOffline)
 	checkOfflineDelivery(t, f, "remote")
 }
