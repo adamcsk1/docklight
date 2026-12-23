@@ -307,11 +307,29 @@ func (app *App) checkMasterSkipping(ctx context.Context, discovery bool, skipOff
 	return app.checkMasterSelected(ctx, discovery, skipOffline, nil)
 }
 
+func (v masterView) confirmsOwner(id string) bool {
+	owner := v.Infos[id].State.Owner
+	return v.Errors[id] == "" && owner.Coordinator == v.Claim.Coordinator && owner.Master == v.Claim.Master
+}
+
 func (app *App) checkMasterSelected(ctx context.Context, discovery bool, skipOffline map[string]bool, selected []string) masterView {
 	v := masterView{checkID: app.verificationID.Add(1), Infos: map[string]management.MaintenanceInfo{}, Errors: map[string]string{}, VerifiedHosts: map[string]bool{}, Selected: selected}
 	defer func() {
 		app.verificationMu.Lock()
+		checked := time.Now()
 		if app.cfg.FleetInterval > 0 {
+			if discovery && ctx.Err() == context.DeadlineExceeded && !v.Conflict {
+				// Keep only unchanged, confirmed owners until fallback finishes or the old check expires.
+				checked = app.verifiedAt
+				v.VerifiedHosts = make(map[string]bool)
+				for id, info := range v.Infos {
+					old := app.verification.Infos[id]
+					if app.verification.VerifiedHosts[id] && v.confirmsOwner(id) &&
+						old.HostID == info.HostID && old.State.NodeID == info.State.NodeID {
+						v.VerifiedHosts[id] = true
+					}
+				}
+			}
 			if app.lastAgents == nil {
 				app.lastAgents = make(map[string]fleetAgent)
 			}
@@ -325,7 +343,7 @@ func (app *App) checkMasterSelected(ctx context.Context, discovery bool, skipOff
 				app.lastAgents[id] = last
 			}
 		}
-		app.verification, app.verifiedAt = v, time.Now()
+		app.verification, app.verifiedAt = v, checked
 		app.verificationMu.Unlock()
 	}()
 	master := app.masterHost()
@@ -473,8 +491,8 @@ func (app *App) checkMasterSelected(ctx context.Context, discovery bool, skipOff
 	if ctx.Err() != nil || v.Conflict {
 		v.VerifiedHosts = nil
 	} else {
-		for id, info := range v.Infos {
-			if v.Errors[id] == "" && info.State.Owner.Coordinator == v.Claim.Coordinator && info.State.Owner.Master == v.Claim.Master {
+		for id := range v.Infos {
+			if v.confirmsOwner(id) {
 				v.VerifiedHosts[id] = true
 			}
 		}
