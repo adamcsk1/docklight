@@ -218,6 +218,23 @@ func TestHealthRetirementDuringDelivery(t *testing.T) {
 	}
 }
 
+func TestHealthOfflineAfterDelayedStartup(t *testing.T) {
+	for _, mode := range []string{"missing checkpoint", "fresh snapshot during retry"} {
+		t.Run(mode, func(t *testing.T) {
+			f := delayedStartup(t, mode)
+			f.cfg.HealthNotifications = true
+			f.cfg.Updates.SMTP.Host, f.cfg.Updates.MQTT.Broker = "smtp.example", "ssl://mqtt.example:8883"
+			for range 3 {
+				f.collectFleet(t.Context())
+				if err := f.sample(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			checkOfflineDelivery(t, f, "remote")
+		})
+	}
+}
+
 func TestHealthOfflineRetryAfterDelayedBindingRestore(t *testing.T) {
 	t.Run("unchanged", func(t *testing.T) { checkDelayedOfflineRetry(t, false) })
 	t.Run("reused generation", func(t *testing.T) { checkDelayedOfflineRetry(t, true) })
