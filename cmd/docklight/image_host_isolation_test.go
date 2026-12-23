@@ -67,6 +67,10 @@ func failImageHost(a *App, host int, failure string) {
 			return nil, &tls.CertificateVerificationError{Err: errors.New("untrusted certificate")}
 		case "authentication":
 			return (&httptest.ResponseRecorder{Code: 401}).Result(), nil
+		case "unavailable":
+			return (&httptest.ResponseRecorder{Code: 502}).Result(), nil
+		case "unsupported":
+			return (&httptest.ResponseRecorder{Code: 404}).Result(), nil
 		case "registration", "registration-conflict":
 			if r.Method == "POST" && r.URL.Path == "/v1/maintenance" {
 				code := 503

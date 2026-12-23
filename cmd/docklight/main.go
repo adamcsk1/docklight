@@ -35,6 +35,7 @@ type App struct {
 	sessions       map[string]uiSession
 	maintenanceMu  sync.Mutex
 	verificationMu sync.RWMutex
+	verificationID atomic.Uint64
 	verification   masterView
 	lastAgents     map[string]fleetAgent
 	retryAgents    bool
