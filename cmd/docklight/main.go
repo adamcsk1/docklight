@@ -38,7 +38,7 @@ type App struct {
 	verificationID atomic.Uint64
 	verification   masterView
 	lastAgents     map[string]fleetAgent
-	pendingAgents  map[string]bool
+	pendingAgents  bool
 	retryAgents    bool
 	verifiedAt     time.Time
 	coordinator    string

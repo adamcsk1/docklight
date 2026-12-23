@@ -308,30 +308,52 @@ func (app *App) checkMasterSkipping(ctx context.Context, discovery bool, skipOff
 	return app.checkMasterSelected(ctx, discovery, skipOffline, nil)
 }
 
+func (v masterView) confirmsOwner(id string) bool {
+	owner := v.Infos[id].State.Owner
+	return v.Errors[id] == "" && owner.Coordinator == v.Claim.Coordinator && owner.Master == v.Claim.Master
+}
+
 func (app *App) checkMasterSelected(ctx context.Context, discovery bool, skipOffline map[string]bool, selected []string) masterView {
 	v := masterView{checkID: app.verificationID.Add(1), Infos: map[string]management.MaintenanceInfo{}, Errors: map[string]string{}, VerifiedHosts: map[string]bool{}, Selected: selected}
 	defer func() {
 		app.verificationMu.Lock()
+		checked := time.Now()
 		if app.cfg.FleetInterval > 0 {
+			if discovery && ctx.Err() == context.DeadlineExceeded && !v.Conflict {
+				// Keep only unchanged, confirmed owners until fallback finishes or the old check expires.
+				checked = app.verifiedAt
+				v.VerifiedHosts = make(map[string]bool)
+				for id, info := range v.Infos {
+					old := app.verification.Infos[id]
+					if app.verification.VerifiedHosts[id] && v.confirmsOwner(id) &&
+						old.HostID == info.HostID && old.State.NodeID == info.State.NodeID {
+						v.VerifiedHosts[id] = true
+					}
+				}
+			}
 			if app.lastAgents == nil {
 				app.lastAgents = make(map[string]fleetAgent)
 			}
 			// A route can change owners and change back between two fleet polls.
 			for id, info := range v.Infos {
-				delete(app.pendingAgents, id)
 				last, known := app.lastAgents[id]
-				if known && last.Docker == info.HostID && last.Node == info.State.NodeID {
-					continue
+				next := last
+				if known && (last.Docker != info.HostID || last.Node != info.State.NodeID) {
+					next.Generation++
+					next.Contradicted = last.Observed
 				}
-				if known {
-					last.Generation++
+				next.Observed = app.pendingAgents
+				next.Docker, next.Node = info.HostID, info.State.NodeID
+				if next != last {
+					if app.pendingAgents {
+						next.RecoveryID = uuid.NewString()
+					}
+					app.lastAgents[id] = next
+					app.retryAgents = true
 				}
-				last.Docker, last.Node = info.HostID, info.State.NodeID
-				app.lastAgents[id] = last
-				app.retryAgents = true
 			}
 		}
-		app.verification, app.verifiedAt = v, time.Now()
+		app.verification, app.verifiedAt = v, checked
 		var checkpoint map[string]fleetAgent
 		if app.retryAgents {
 			// A delayed startup read can reconcile bindings while SQLite is busy.
@@ -491,8 +513,8 @@ func (app *App) checkMasterSelected(ctx context.Context, discovery bool, skipOff
 	if ctx.Err() != nil || v.Conflict {
 		v.VerifiedHosts = nil
 	} else {
-		for id, info := range v.Infos {
-			if v.Errors[id] == "" && info.State.Owner.Coordinator == v.Claim.Coordinator && info.State.Owner.Master == v.Claim.Master {
+		for id := range v.Infos {
+			if v.confirmsOwner(id) {
 				v.VerifiedHosts[id] = true
 			}
 		}

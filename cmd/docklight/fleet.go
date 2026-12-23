@@ -16,6 +16,9 @@ import (
 type fleetAgent struct {
 	Docker, Node string
 	Generation   uint64
+	// A fresh snapshot can confirm this recovery before the next maintenance checkpoint.
+	RecoveryID             string `json:",omitempty"`
+	Observed, Contradicted bool   `json:",omitempty"`
 }
 
 type fleetHost struct {
@@ -27,6 +30,7 @@ type fleetHost struct {
 	maintenanceOnly bool
 	superseded      bool
 	verifyFrom      uint64
+	contradicted    bool
 	generation      uint64
 	unverified      *monitoredHost
 }
@@ -69,7 +73,7 @@ func (h fleetHost) aliasPriority() int {
 		return -2
 	case fleetOffline:
 		// Prefer a route with a previous snapshot when all aliases are offline.
-		if h.maintenanceOnly || h.verifyFrom != 0 {
+		if h.maintenanceOnly || h.contradicted {
 			return -1
 		}
 		return 0
@@ -119,14 +123,14 @@ func (app *App) fleetIdentity(id string, s management.FleetSnapshot) (uint64, bo
 // An unverified response can disprove a saved binding, including a pending
 // one after restart, but cannot supply an identity for grouping or delivery.
 func (h fleetHost) rejectsBinding(id monitoredHost) bool {
-	return h.verifyFrom != 0 || h.unverified != nil && (h.unverified.Docker != id.Docker || h.unverified.Node != id.Node)
+	return h.contradicted || h.unverified != nil && (h.unverified.Docker != id.Docker || h.unverified.Node != id.Node)
 }
 
 func (app *App) noteUnverified(h *fleetHost, docker, node string) {
 	claim := monitoredHost{Docker: docker, Node: node}
-	if h.rejectsBinding(claim) {
-		h.verifyFrom = app.verificationID.Load() + 1
-	}
+	// A first claim blocks older checks but may still match a delayed SQLite read.
+	h.contradicted = h.HostID != "" || h.rejectsBinding(claim)
+	h.verifyFrom = app.verificationID.Load() + 1
 	h.unverified = &claim
 }
 
@@ -135,16 +139,15 @@ func (app *App) noteUnverified(h *fleetHost, docker, node string) {
 func (app *App) alignFleetIdentity(row *fleetHost) {
 	info, generation, checkID, ok := app.verifiedAgent(row.ID)
 	if row.generation != generation {
-		// A different identity can come from a check that predates the contradiction.
+		// Discard readings, but keep evidence against bindings we have not loaded yet.
 		row.generation = generation
-		row.unverified = nil
 		row.FleetSnapshot, row.Seen, row.Status = management.FleetSnapshot{}, time.Time{}, fleetUnverified
 	}
-	// Only a check started after the contradiction can establish reachability.
-	if checkID < row.verifyFrom && row.HostID == "" {
+	same := row.HostID == info.HostID && row.NodeID == info.State.NodeID
+	// An older check cannot attach an identity, even after a binding was restored.
+	if checkID < row.verifyFrom && (row.HostID == "" || ok && !same) {
 		return
 	}
-	same := row.HostID == info.HostID && row.NodeID == info.State.NodeID
 	if ok && same {
 		return
 	}
@@ -154,7 +157,7 @@ func (app *App) alignFleetIdentity(row *fleetHost) {
 	if ok {
 		// A first maintenance reading is not evidence against a binding we couldn't load.
 		if row.HostID != "" {
-			row.verifyFrom = checkID + 1
+			row.contradicted, row.verifyFrom = true, checkID+1
 		}
 		row.maintenanceOnly = true
 		row.FleetSnapshot = management.FleetSnapshot{HostID: info.HostID, NodeID: info.State.NodeID}
@@ -178,7 +181,7 @@ func (app *App) alignFleetIdentity(row *fleetHost) {
 		app.verificationMu.RUnlock()
 	}
 	if moved {
-		row.verifyFrom = checkID + 1
+		row.contradicted, row.verifyFrom = true, checkID+1
 		row.FleetSnapshot, row.Seen = management.FleetSnapshot{}, time.Time{}
 	}
 }
@@ -215,14 +218,11 @@ func (app *App) readFleet(ctx context.Context, h *Host, row *fleetHost) string {
 	if s.Version != management.FleetSnapshotVersion {
 		return fleetUnsupported
 	}
-	if (row.HostID != "" || row.verifyFrom != 0) && (s.HostID != row.HostID || s.NodeID != row.NodeID) {
-		row.verifyFrom = app.verificationID.Load() + 1
+	if row.HostID == "" || s.HostID != row.HostID || s.NodeID != row.NodeID {
+		app.noteUnverified(row, s.HostID, s.NodeID)
 		row.FleetSnapshot, row.Seen = management.FleetSnapshot{}, time.Time{}
 	}
 	if generation, ok := app.fleetIdentity(h.ID, s); !ok || generation != row.generation {
-		if row.HostID == "" && row.verifyFrom == 0 {
-			app.noteUnverified(row, s.HostID, s.NodeID)
-		}
 		return fleetUnverified
 	}
 	if s.Containers == nil {
@@ -236,7 +236,7 @@ func (app *App) readFleet(ctx context.Context, h *Host, row *fleetHost) string {
 		seen[c.ID] = true
 	}
 	row.FleetSnapshot, row.Seen = s, time.Now().UTC()
-	row.maintenanceOnly, row.verifyFrom, row.unverified = false, 0, nil
+	row.maintenanceOnly, row.contradicted, row.verifyFrom, row.unverified = false, false, 0, nil
 	return fleetOnline
 }
 
