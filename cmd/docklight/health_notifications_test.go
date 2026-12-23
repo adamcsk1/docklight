@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -217,28 +218,63 @@ func TestHealthRetirementDuringDelivery(t *testing.T) {
 	}
 }
 
-func TestHealthOfflineUsesCurrentAgentAlias(t *testing.T) {
-	f := incidentApp(t)
-	f.cfg.HealthNotifications = true
-	f.cfg.Updates.MQTT.Broker = "ssl://mqtt.example:8883"
-	f.fleet[0].FleetSnapshot = f.host.FleetSnapshot
-	f.verification.Infos["main"] = f.verification.Infos["remote"]
+func TestHealthOfflineRetryAfterDelayedBindingRestore(t *testing.T) {
+	a, agents, _ := maintenanceApp(t)
+	a.cfg.FleetInterval, a.cfg.HealthNotifications = time.Minute, true
+	a.cfg.Updates.SMTP.Host, a.cfg.Updates.MQTT.Broker = "smtp.example", "ssl://mqtt.example:8883"
+	a.checkMaster(t.Context(), false)
+	old := maps.Clone(a.lastAgents)
+	agents[1].mu.Lock()
+	agents[1].info.HostID = "replacement"
+	agents[1].mu.Unlock()
+	a.checkMaster(t.Context(), false)
+	a.collectFleet(t.Context())
+	f := &incidentFixture{App: a, now: time.Now().UTC()}
 	f.tick(t, "")
-	f.fleet[0].Status = fleetOffline
-	info := f.verification.Infos["remote"]
-	info.State.NodeID, f.host.NodeID = "new-agent", "new-agent"
-	f.verification.Infos["remote"] = info
-	f.tick(t, "")
-	f.host.Status = fleetOffline
+	failImageHost(a, 1, "offline")
+	f.checkMaster(t.Context(), false)
+	f.collectFleet(t.Context())
 	f.tick(t, "")
 	f.tick(t, "")
+	pending := f.tick(t, hostOffline)
+	// Only the older maintenance checkpoint is readable at startup.
+	if err := f.maintenanceValue("health_agents", old); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.maintenanceValue("health", "unreadable"); err != nil {
+		t.Fatal(err)
+	}
+	f.restartUI(t)
+	f.checkMaster(t.Context(), false)
+	f.collectFleet(t.Context())
+	if err := f.maintenanceValue("health", pending); err != nil {
+		t.Fatal(err)
+	}
+	f.collectFleet(t.Context())
 	f.tick(t, hostOffline)
-	var event healthEvent
-	err := f.deliverHealth(t.Context(), f.now, nil, func(_ context.Context, batch ...imageupdates.Publication) error {
-		return json.Unmarshal(batch[0].Payload, &event)
-	})
-	if err != nil || event.Host != "remote" || event.Kind != hostOffline {
-		t.Fatal("old offline alias masked the replacement's outage", event, err)
+	checkOfflineDelivery(t, f, "remote")
+}
+
+func TestHealthOfflineUsesCurrentAgentAlias(t *testing.T) {
+	for _, status := range []string{fleetOffline, fleetUnavailable} {
+		t.Run(status, func(t *testing.T) {
+			f := incidentApp(t)
+			f.cfg.HealthNotifications = true
+			f.cfg.Updates.SMTP.Host, f.cfg.Updates.MQTT.Broker = "smtp.example", "ssl://mqtt.example:8883"
+			f.fleet[0].FleetSnapshot = f.host.FleetSnapshot
+			f.verification.Infos["main"] = f.verification.Infos["remote"]
+			f.tick(t, "")
+			f.fleet[0].Status = fleetOffline
+			info := f.verification.Infos["remote"]
+			info.State.NodeID, f.host.NodeID = "new-agent", "new-agent"
+			f.verification.Infos["remote"] = info
+			f.tick(t, "")
+			f.fleet[0].Status, f.host.Status = status, fleetOffline
+			f.tick(t, "")
+			f.tick(t, "")
+			f.tick(t, hostOffline)
+			checkOfflineDelivery(t, f, "remote")
+		})
 	}
 }
 
@@ -380,7 +416,7 @@ func checkOfflineDelivery(t *testing.T, f *incidentFixture, id string) {
 		}
 	}
 	if len(bodies) != 1 || !strings.Contains(bodies[0], host.Name+": Agent offline") ||
-		len(events) != 1 || events[0].Host != id || events[0].Type != hostOffline {
+		len(events) != 1 || events[0].Host != id || events[0].Type != hostOffline || events[0].Kind != hostOffline {
 		t.Fatal("expected one outage per channel on the surviving alias", bodies, events)
 	}
 }
