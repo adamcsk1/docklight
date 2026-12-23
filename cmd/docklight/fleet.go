@@ -16,6 +16,9 @@ import (
 type fleetAgent struct {
 	Docker, Node string
 	Generation   uint64
+	// A fresh snapshot can confirm this recovery before the next maintenance checkpoint.
+	RecoveryID             string `json:",omitempty"`
+	Observed, Contradicted bool   `json:",omitempty"`
 }
 
 type fleetHost struct {
@@ -131,9 +134,8 @@ func (app *App) noteUnverified(h *fleetHost, docker, node string) {
 func (app *App) alignFleetIdentity(row *fleetHost) {
 	info, generation, checkID, ok := app.verifiedAgent(row.ID)
 	if row.generation != generation {
-		// A different identity can come from a check that predates the contradiction.
+		// Discard readings, but keep evidence against bindings we have not loaded yet.
 		row.generation = generation
-		row.unverified = nil
 		row.FleetSnapshot, row.Seen, row.Status = management.FleetSnapshot{}, time.Time{}, fleetUnverified
 	}
 	same := row.HostID == info.HostID && row.NodeID == info.State.NodeID

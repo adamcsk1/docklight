@@ -336,17 +336,21 @@ func (app *App) checkMasterSelected(ctx context.Context, discovery bool, skipOff
 			}
 			// A route can change owners and change back between two fleet polls.
 			for id, info := range v.Infos {
-				delete(app.pendingAgents, id)
 				last, known := app.lastAgents[id]
-				if known && last.Docker == info.HostID && last.Node == info.State.NodeID {
-					continue
+				next := last
+				if known && (last.Docker != info.HostID || last.Node != info.State.NodeID) {
+					next.Generation++
+					next.Contradicted = last.Observed
 				}
-				if known {
-					last.Generation++
+				next.Observed = app.pendingAgents
+				next.Docker, next.Node = info.HostID, info.State.NodeID
+				if next != last {
+					if app.pendingAgents {
+						next.RecoveryID = uuid.NewString()
+					}
+					app.lastAgents[id] = next
+					app.retryAgents = true
 				}
-				last.Docker, last.Node = info.HostID, info.State.NodeID
-				app.lastAgents[id] = last
-				app.retryAgents = true
 			}
 		}
 		app.verification, app.verifiedAt = v, checked

@@ -52,6 +52,7 @@ func (i incident) Reason() string {
 type monitoredHost struct {
 	Endpoint, Docker, Node string
 	Generation             uint64 `json:",omitempty"`
+	RecoveryID             string `json:",omitempty"`
 	PendingEndpoint        string `json:",omitempty"` // Match further renames without authorizing outages.
 }
 
@@ -65,9 +66,8 @@ func (app *App) restoreFleetAgents() error {
 	}
 	state, _, err := app.loadIncidents()
 	app.lastAgents = make(map[string]fleetAgent)
-	app.pendingAgents = make(map[string]bool)
+	app.pendingAgents = true
 	for _, h := range app.cfg.Hosts {
-		app.pendingAgents[h.ID] = true
 		// A placeholder forces a generation change if neither source could be read.
 		if last, known := saved[h.ID]; known || err != nil {
 			app.lastAgents[h.ID] = last
@@ -81,32 +81,41 @@ func (app *App) restoreFleetAgents() error {
 	return nil
 }
 
-// A snapshot can commit before the maintenance checkpoint. After a delayed read,
-// only restore routes that have not been contradicted or observed by maintenance.
+// A snapshot can commit before the maintenance checkpoint. Its generation may
+// have been reused while startup bindings were unreadable.
 func (app *App) reconcileFleetAgents(bindings map[string]monitoredHost, rows []fleetHost) {
 	app.verificationMu.Lock()
 	defer app.verificationMu.Unlock()
-	if app.pendingAgents == nil {
+	if !app.pendingAgents {
 		return
 	}
 	for i, h := range app.cfg.Hosts {
-		b, bound := bindings[h.ID]
-		if !bound || !app.pendingAgents[h.ID] || i < len(rows) && rows[i].rejectsBinding(b) {
-			continue
-		}
 		last := app.lastAgents[h.ID]
-		if last.Docker == "" || b.Generation > last.Generation && b.Endpoint == h.monitorEndpoint() {
-			app.lastAgents[h.ID] = fleetAgent{Docker: b.Docker, Node: b.Node, Generation: b.Generation}
+		next := last
+		next.Observed, next.Contradicted = false, false
+		if b, bound := bindings[h.ID]; bound {
+			unconfirmed := last.Observed && last.RecoveryID != b.RecoveryID
+			changed := last.Contradicted || last.Docker != b.Docker || last.Node != b.Node
+			switch {
+			case unconfirmed && changed, i < len(rows) && rows[i].rejectsBinding(b):
+				// Move past both histories before an offline poll can reuse the old binding.
+				next.Generation = max(last.Generation, b.Generation+1)
+			case last.Docker == "" || b.Generation > last.Generation && b.Endpoint == h.monitorEndpoint():
+				next.Docker, next.Node, next.Generation = b.Docker, b.Node, b.Generation
+			}
+		}
+		if next != last {
+			app.lastAgents[h.ID] = next
 			app.retryAgents = true
 		}
 	}
-	app.pendingAgents = nil
+	app.pendingAgents = false
 }
 
 // Caller holds verificationMu. An unreachable route cannot undo a known identity change.
 func (app *App) bindingChanged(row *fleetHost, h monitoredHost) bool {
 	last := app.lastAgents[row.ID]
-	if last.Generation != row.generation || h.Generation != row.generation {
+	if last.Contradicted || last.Generation != row.generation || h.Generation != row.generation {
 		return true
 	}
 	if info, ok := app.verification.Infos[row.ID]; ok {
@@ -139,7 +148,7 @@ func (app *App) renamedBinding(hosts map[string]monitoredHost, endpoint string) 
 		if current, err := app.host(id); err == nil && current.monitorEndpoint() == endpoint {
 			continue
 		}
-		h.Endpoint, h.PendingEndpoint, h.Generation = "", endpoint, 0
+		h.Endpoint, h.PendingEndpoint, h.Generation, h.RecoveryID = "", endpoint, 0, ""
 		if match.Docker != "" && match != h {
 			return monitoredHost{}, false
 		}
@@ -257,7 +266,11 @@ func (app *App) checkIncidents(tracker *incidentTracker, now time.Time) error {
 		endpoint := h.monitorEndpoint()
 		identity, known := state.Hosts[row.ID]
 		if row.Status == fleetOnline {
-			identity = monitoredHost{Endpoint: endpoint, Docker: row.HostID, Node: row.NodeID, Generation: row.generation}
+			app.verificationMu.RLock()
+			recoveryID := app.lastAgents[row.ID].RecoveryID
+			app.verificationMu.RUnlock()
+			identity = monitoredHost{Endpoint: endpoint, Docker: row.HostID, Node: row.NodeID,
+				Generation: row.generation, RecoveryID: recoveryID}
 		} else {
 			if cmp.Or(identity.Endpoint, identity.PendingEndpoint) != endpoint {
 				if moved, ok := app.renamedBinding(state.Hosts, endpoint); ok {

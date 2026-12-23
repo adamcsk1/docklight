@@ -719,7 +719,8 @@ func TestIncidentRestartBeforeReplacementPoll(t *testing.T) {
 }
 
 func TestIncidentRestartWithNewerVerifiedBinding(t *testing.T) {
-	for _, mode := range []string{"immediate", "delayed read", "during poll", "contradicted before retry"} {
+	for _, mode := range []string{"immediate", "delayed read", "during poll", "matching before retry",
+		"contradicted before retry", "unverified snapshot", "reused generation", "restart after reuse", "restart after fresh snapshot"} {
 		t.Run(mode, func(t *testing.T) { checkNewerVerifiedBinding(t, mode) })
 	}
 }
@@ -757,32 +758,81 @@ func checkNewerVerifiedBinding(t *testing.T, mode string) {
 		}
 	}
 	f.restartUI(t)
-	if mode == "contradicted before retry" {
-		// Maintenance saw the original daemon again after startup, then lost contact.
+	setDocker := func(docker string) {
 		agents[1].mu.Lock()
-		agents[1].info.HostID = original.HostID
+		agents[1].info.HostID = docker
 		agents[1].mu.Unlock()
+	}
+	observe := func(docker string) {
+		t.Helper()
+		setDocker(docker)
+		if v := f.checkMaster(t.Context(), false); !v.VerifiedHosts["remote"] {
+			t.Fatal(v.Error)
+		}
+	}
+	normal := f.cfg.Hosts[1].client.Transport
+	revoked := false
+	switch mode {
+	case "matching before retry":
+		observe(saved.Docker)
+	case "contradicted before retry":
+		observe(original.HostID)
+		revoked = true
+	case "unverified snapshot":
+		failImageHost(f.App, 1, "offline")
 		f.checkMaster(t.Context(), false)
+		f.cfg.Hosts[1].client.Transport = normal
+		setDocker(original.HostID)
+		f.collectFleet(t.Context())
+		observe(saved.Docker)
+		revoked = true
+	case "reused generation", "restart after reuse", "restart after fresh snapshot":
+		// The old checkpoint starts at zero. Returning to the replacement recreates generation one.
+		observe(original.HostID)
+		observe(saved.Docker)
+		revoked = mode != "restart after fresh snapshot"
+	}
+	if mode == "restart after fresh snapshot" {
+		if err := f.maintenanceValue("health", state); err != nil {
+			t.Fatal(err)
+		}
+		f.collectFleet(t.Context())
+		saved = f.tick(t, "").Hosts["remote"]
+		if saved.Endpoint == "" {
+			t.Fatal("fresh snapshot failed to restore the route")
+		}
+		// Restart before the next maintenance tick can checkpoint reconciliation.
+		f.restartUI(t)
 	}
 	failImageHost(f.App, 1, "offline")
 	f.checkMaster(t.Context(), false)
-	if mode != "immediate" {
+	if mode != "immediate" && mode != "restart after fresh snapshot" {
 		f.collectFleet(t.Context())
 		if err := f.maintenanceValue("health", state); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if mode == "restart after reuse" {
+		f.restartUI(t)
+		f.checkMaster(t.Context(), false)
 	}
 	if mode == "during poll" {
 		if got := f.tick(t, "").Hosts["remote"]; got != saved {
 			t.Fatal("a mid-poll retry revoked the verified binding", got)
 		}
 	}
-	if mode == "contradicted before retry" {
+	if revoked {
 		for range 3 {
 			f.collectFleet(t.Context())
-			if got := f.tick(t, "").Hosts["remote"]; got.Endpoint != "" {
+			if got := f.tick(t, "").Hosts["remote"]; got.Endpoint != "" || got.PendingEndpoint != saved.Endpoint {
 				t.Fatal("a late read overrode a newer maintenance observation", got)
 			}
+		}
+		f.cfg.Hosts[1].client.Transport = normal
+		observe(saved.Docker)
+		f.collectFleet(t.Context())
+		if got := f.tick(t, "").Hosts["remote"]; got.Endpoint != saved.Endpoint {
+			t.Fatal("a fresh verified snapshot did not restore monitoring", got)
 		}
 		return
 	}
