@@ -68,8 +68,8 @@ func (app *App) restoreFleetAgents() error {
 	app.lastAgents = make(map[string]fleetAgent)
 	app.pendingAgents = true
 	for _, h := range app.cfg.Hosts {
-		// A placeholder forces a generation change if neither source could be read.
-		if last, known := saved[h.ID]; known || err != nil {
+		// Empty checkpoints are not evidence of a previous owner.
+		if last := saved[h.ID]; last != (fleetAgent{}) {
 			app.lastAgents[h.ID] = last
 		}
 	}
@@ -89,6 +89,7 @@ func (app *App) reconcileFleetAgents(bindings map[string]monitoredHost, rows []f
 	if !app.pendingAgents {
 		return
 	}
+	var refreshed []fleetHost
 	for i, h := range app.cfg.Hosts {
 		last := app.lastAgents[h.ID]
 		next := last
@@ -108,6 +109,26 @@ func (app *App) reconcileFleetAgents(bindings map[string]monitoredHost, rows []f
 			app.lastAgents[h.ID] = next
 			app.retryAgents = true
 		}
+		// Only a verified reading from this poll can follow a generation correction.
+		if !app.retryBindings || next.Generation == last.Generation || i >= len(rows) {
+			continue
+		}
+		row := rows[i]
+		if row.Status != fleetOnline || row.generation != last.Generation ||
+			row.HostID != next.Docker || row.NodeID != next.Node {
+			continue
+		}
+		if refreshed == nil {
+			app.fleetMu.RLock()
+			refreshed = slices.Clone(app.fleet)
+			app.fleetMu.RUnlock()
+		}
+		refreshed[i].generation = next.Generation
+	}
+	if refreshed != nil {
+		app.fleetMu.Lock()
+		app.fleet = refreshed
+		app.fleetMu.Unlock()
 	}
 	app.pendingAgents = false
 }
