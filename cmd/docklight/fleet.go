@@ -22,7 +22,7 @@ type fleetHost struct {
 	management.FleetSnapshot
 	Checked, Seen time.Time
 	Status        string
-	needsSnapshot bool
+	rejectedAt    time.Time
 	generation    uint64
 }
 
@@ -81,21 +81,21 @@ func (app *App) fleetLoop(ctx context.Context) {
 }
 
 func (app *App) fleetIdentity(id string, s management.FleetSnapshot) (uint64, bool) {
-	info, generation, ok := app.verifiedAgent(id)
+	info, generation, _, ok := app.verifiedAgent(id)
 	return generation, ok && s.HostID == info.HostID && s.NodeID == info.State.NodeID
 }
 
 // An alias can move between polls. Group it with its verified daemon without
 // carrying over readings from the old agent.
 func (app *App) alignFleetIdentity(row *fleetHost) {
-	info, generation, ok := app.verifiedAgent(row.ID)
+	info, generation, started, ok := app.verifiedAgent(row.ID)
 	if row.generation != generation {
 		// A new verification can identify a responding alias, never restore its readings.
-		row.generation, row.needsSnapshot = generation, false
+		row.generation, row.rejectedAt = generation, time.Time{}
 		row.FleetSnapshot, row.Seen, row.Status = management.FleetSnapshot{}, time.Time{}, fleetUnverified
 	}
-	// A stale maintenance check must not reattach an alias disproved by Fleet.
-	if row.needsSnapshot {
+	// Only a check started after the contradiction can establish reachability.
+	if !row.rejectedAt.IsZero() && (!ok || !started.After(row.rejectedAt)) {
 		return
 	}
 	same := row.HostID == info.HostID && row.NodeID == info.State.NodeID
@@ -147,7 +147,7 @@ func (app *App) readFleet(ctx context.Context, h *Host, row *fleetHost) string {
 		return fleetUnsupported
 	}
 	if row.HostID != "" && (s.HostID != row.HostID || s.NodeID != row.NodeID) {
-		row.needsSnapshot = true
+		row.rejectedAt = time.Now()
 		row.FleetSnapshot, row.Seen = management.FleetSnapshot{}, time.Time{}
 	}
 	if generation, ok := app.fleetIdentity(h.ID, s); !ok || generation != row.generation {
@@ -164,7 +164,7 @@ func (app *App) readFleet(ctx context.Context, h *Host, row *fleetHost) string {
 		seen[c.ID] = true
 	}
 	row.FleetSnapshot, row.Seen = s, time.Now().UTC()
-	row.needsSnapshot = false
+	row.rejectedAt = time.Time{}
 	return fleetOnline
 }
 

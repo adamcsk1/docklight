@@ -46,6 +46,7 @@ type maintenanceRun struct {
 	Steps                       []maintenanceStep
 }
 type masterView struct {
+	started       time.Time
 	Selected      []string
 	Errors        map[string]string
 	Claim         management.MasterClaim
@@ -307,7 +308,7 @@ func (app *App) checkMasterSkipping(ctx context.Context, discovery bool, skipOff
 }
 
 func (app *App) checkMasterSelected(ctx context.Context, discovery bool, skipOffline map[string]bool, selected []string) masterView {
-	v := masterView{Infos: map[string]management.MaintenanceInfo{}, Errors: map[string]string{}, VerifiedHosts: map[string]bool{}, Selected: selected}
+	v := masterView{started: time.Now(), Infos: map[string]management.MaintenanceInfo{}, Errors: map[string]string{}, VerifiedHosts: map[string]bool{}, Selected: selected}
 	defer func() {
 		app.verificationMu.Lock()
 		if app.cfg.FleetInterval > 0 {
@@ -872,7 +873,8 @@ const maintenanceConfigChanged = "Configuration changed; verify the original hos
 func (app *App) maintenanceTick(parent context.Context) {
 	app.maintenanceMu.Lock()
 	defer app.maintenanceMu.Unlock()
-	ctx, cancel := context.WithTimeout(parent, 40*time.Second)
+	const budget = 40 * time.Second
+	ctx, cancel := context.WithTimeout(parent, budget)
 	defer cancel()
 	run, err := app.loadMaintenance()
 	if err != nil {
@@ -895,6 +897,12 @@ func (app *App) maintenanceTick(parent context.Context) {
 			if err := h.maintenanceCommand(ctx, "renew", run.Claim, run.ID); err != nil {
 				run.stall(rh.ID + ": ownership renewal unavailable; reconnecting")
 				app.saveRun(run)
+				if app.cfg.FleetInterval > 0 && parent.Err() == nil {
+					// Renewal may have consumed the entire tick. Keep other hosts verified.
+					verify, stop := context.WithTimeout(parent, budget)
+					defer stop()
+					app.checkMaster(verify, false)
+				}
 				return
 			}
 		}

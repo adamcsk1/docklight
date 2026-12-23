@@ -131,6 +131,37 @@ func TestFleetRejectsCachedReplacementBeforeNextPoll(t *testing.T) {
 	}
 }
 
+func TestFleetStalledRenewalKeepsOtherHostsMonitored(t *testing.T) {
+	a, _, order := maintenanceApp(t)
+	a.cfg.FleetInterval = time.Minute
+	skipped := a.cfg.Hosts[1]
+	skipped.ID, skipped.client = "skipped", &http.Client{}
+	a.cfg.Hosts = append(a.cfg.Hosts, skipped)
+	failImageHost(a, 2, "offline")
+	v := a.checkMasterSelected(t.Context(), true, map[string]bool{"skipped": true}, []string{"remote", "skipped"})
+	run, err := a.preflight(v, nil)
+	if err != nil || !a.saveRun(run) {
+		t.Fatal("cannot start maintenance", err)
+	}
+	if run := tickMaintenance(t, a, 1); len(run.Hosts) != 1 || !run.Hosts[0].Locked || len(run.Skipped) != 1 {
+		t.Fatal("expected one locked target and one skipped host")
+	}
+	failImageHost(a, 1, "offline")
+	a.verifiedAt = time.Now().Add(-3 * time.Minute)
+	if stalled := tickMaintenance(t, a, 1); stalled.Stalled == 0 || stalled.Status != "running" || len(*order) != 1 {
+		t.Fatal("renewal failure did not stall maintenance")
+	}
+	a.collectFleet(t.Context())
+	if a.fleet[0].Status != fleetOnline || a.fleet[2].Status != fleetOffline {
+		t.Fatal("failed renewal stopped unrelated monitoring", a.fleet[0].Status, a.fleet[2].Status)
+	}
+	failImageHost(a, 0, "authentication")
+	tickMaintenance(t, a, 1)
+	if a.coordinatorVerified() {
+		t.Fatal("failed master verification left monitoring authorized")
+	}
+}
+
 func TestFleetMovedAliasStopsSharingItsFormerSnapshot(t *testing.T) {
 	a := fleetApp(t)
 	// The last poll saw two aliases. Ownership now places remote on a separate daemon.
@@ -279,6 +310,39 @@ func TestFleetVerifiedAliasAfterIdentityChange(t *testing.T) {
 	if len(rows) != 1 || rows[0].Status != fleetUnavailable || rows[0].HostID != main.HostID ||
 		rows[0].NodeID != main.State.NodeID || !rows[0].Seen.IsZero() || rows[0].Containers != nil {
 		t.Fatalf("verified alias lost reachability or retained old readings: %+v", rows)
+	}
+}
+
+func TestFleetFreshVerificationAfterContradictorySnapshot(t *testing.T) {
+	a, agents, _ := maintenanceApp(t)
+	a.cfg.FleetInterval = time.Minute
+	main := agents[0].info
+	agents[1].info.HostID, agents[1].info.State.NodeID = main.HostID, main.State.NodeID
+	a.checkMaster(t.Context(), false)
+	a.collectFleet(t.Context())
+
+	// Only Fleet observes the temporary replacement between ownership checks.
+	agents[1].mu.Lock()
+	agents[1].info.HostID = "temporary"
+	agents[1].mu.Unlock()
+	a.collectFleet(t.Context())
+	if rows := a.fleetHosts(time.Now()); len(rows) != 2 || rows[1].HostID != "" || !rows[1].Seen.IsZero() {
+		t.Fatal("old verification reattached a contradicted route")
+	}
+	agents[1].mu.Lock()
+	agents[1].info.HostID = main.HostID
+	agents[1].mu.Unlock()
+	if v := a.checkMaster(t.Context(), false); !v.VerifiedHosts["remote"] {
+		t.Fatal(v.Error)
+	}
+	failImageHost(a, 0, "offline")
+	agents[1].mu.Lock()
+	agents[1].offline = true // The alias responds with HTTP 502.
+	agents[1].mu.Unlock()
+	a.collectFleet(t.Context())
+	rows := a.fleetHosts(time.Now())
+	if len(rows) != 1 || rows[0].Status != fleetUnavailable || rows[0].HostID != main.HostID || !rows[0].Seen.IsZero() {
+		t.Fatal("fresh ownership did not restore reachability without old readings", rows)
 	}
 }
 
