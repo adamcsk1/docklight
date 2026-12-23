@@ -121,16 +121,16 @@ func (app *App) imageUpdateHostAllowed(id, node string) bool {
 	return ok && (node == "" || info.State.NodeID == node)
 }
 
-func (app *App) verifiedAgent(id string) (management.MaintenanceInfo, uint64, time.Time, bool) {
+func (app *App) verifiedAgent(id string) (management.MaintenanceInfo, uint64, uint64, bool) {
 	master := app.masterHost()
 	if master == nil {
-		return management.MaintenanceInfo{}, 0, time.Time{}, false
+		return management.MaintenanceInfo{}, 0, 0, false
 	}
 	app.verificationMu.RLock()
 	defer app.verificationMu.RUnlock()
 	v, checked := app.verification, app.verifiedAt
 	info := v.Infos[id]
-	return info, app.lastAgents[id].generation, v.started, info.HostID != "" && info.State.NodeID != "" && !v.Conflict &&
+	return info, app.lastAgents[id].generation, v.checkID, info.HostID != "" && info.State.NodeID != "" && !v.Conflict &&
 		v.VerifiedHosts[master.ID] && v.VerifiedHosts[id] &&
 		!checked.IsZero() && time.Since(checked) <= 2*time.Minute && !time.Now().Before(checked)
 }

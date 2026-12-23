@@ -22,7 +22,7 @@ type fleetHost struct {
 	management.FleetSnapshot
 	Checked, Seen time.Time
 	Status        string
-	rejectedAt    time.Time
+	verifyFrom    uint64
 	generation    uint64
 }
 
@@ -88,14 +88,14 @@ func (app *App) fleetIdentity(id string, s management.FleetSnapshot) (uint64, bo
 // An alias can move between polls. Group it with its verified daemon without
 // carrying over readings from the old agent.
 func (app *App) alignFleetIdentity(row *fleetHost) {
-	info, generation, started, ok := app.verifiedAgent(row.ID)
+	info, generation, checkID, ok := app.verifiedAgent(row.ID)
 	if row.generation != generation {
 		// A new verification can identify a responding alias, never restore its readings.
-		row.generation, row.rejectedAt = generation, time.Time{}
+		row.generation, row.verifyFrom = generation, 0
 		row.FleetSnapshot, row.Seen, row.Status = management.FleetSnapshot{}, time.Time{}, fleetUnverified
 	}
 	// Only a check started after the contradiction can establish reachability.
-	if !row.rejectedAt.IsZero() && (!ok || !started.After(row.rejectedAt)) {
+	if checkID < row.verifyFrom {
 		return
 	}
 	same := row.HostID == info.HostID && row.NodeID == info.State.NodeID
@@ -146,8 +146,8 @@ func (app *App) readFleet(ctx context.Context, h *Host, row *fleetHost) string {
 	if s.Version != management.FleetSnapshotVersion {
 		return fleetUnsupported
 	}
-	if row.HostID != "" && (s.HostID != row.HostID || s.NodeID != row.NodeID) {
-		row.rejectedAt = time.Now()
+	if (row.HostID != "" || row.verifyFrom != 0) && (s.HostID != row.HostID || s.NodeID != row.NodeID) {
+		row.verifyFrom = app.verificationID.Load() + 1
 		row.FleetSnapshot, row.Seen = management.FleetSnapshot{}, time.Time{}
 	}
 	if generation, ok := app.fleetIdentity(h.ID, s); !ok || generation != row.generation {
@@ -164,7 +164,7 @@ func (app *App) readFleet(ctx context.Context, h *Host, row *fleetHost) string {
 		seen[c.ID] = true
 	}
 	row.FleetSnapshot, row.Seen = s, time.Now().UTC()
-	row.rejectedAt = time.Time{}
+	row.verifyFrom = 0
 	return fleetOnline
 }
 

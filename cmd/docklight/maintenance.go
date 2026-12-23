@@ -46,7 +46,7 @@ type maintenanceRun struct {
 	Steps                       []maintenanceStep
 }
 type masterView struct {
-	started       time.Time
+	checkID       uint64
 	Selected      []string
 	Errors        map[string]string
 	Claim         management.MasterClaim
@@ -308,7 +308,7 @@ func (app *App) checkMasterSkipping(ctx context.Context, discovery bool, skipOff
 }
 
 func (app *App) checkMasterSelected(ctx context.Context, discovery bool, skipOffline map[string]bool, selected []string) masterView {
-	v := masterView{started: time.Now(), Infos: map[string]management.MaintenanceInfo{}, Errors: map[string]string{}, VerifiedHosts: map[string]bool{}, Selected: selected}
+	v := masterView{checkID: app.verificationID.Add(1), Infos: map[string]management.MaintenanceInfo{}, Errors: map[string]string{}, VerifiedHosts: map[string]bool{}, Selected: selected}
 	defer func() {
 		app.verificationMu.Lock()
 		if app.cfg.FleetInterval > 0 {

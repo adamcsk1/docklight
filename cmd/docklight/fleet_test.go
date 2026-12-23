@@ -321,17 +321,27 @@ func TestFleetFreshVerificationAfterContradictorySnapshot(t *testing.T) {
 	a.checkMaster(t.Context(), false)
 	a.collectFleet(t.Context())
 
-	// Only Fleet observes the temporary replacement between ownership checks.
-	agents[1].mu.Lock()
-	agents[1].info.HostID = "temporary"
-	agents[1].mu.Unlock()
-	a.collectFleet(t.Context())
+	// The check reads the original identity but finishes after Fleet sees a replacement.
+	h := &a.cfg.Hosts[1]
+	normal := h.client.Transport
+	h.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		response, err := normal.RoundTrip(r)
+		if r.Method == "GET" && r.URL.Path == "/v1/maintenance" {
+			agents[1].mu.Lock()
+			agents[1].info.HostID = "temporary"
+			agents[1].mu.Unlock()
+			a.collectFleet(t.Context())
+			agents[1].mu.Lock()
+			agents[1].info.HostID = main.HostID
+			agents[1].mu.Unlock()
+		}
+		return response, err
+	})
+	a.checkMaster(t.Context(), false)
+	h.client.Transport = normal
 	if rows := a.fleetHosts(time.Now()); len(rows) != 2 || rows[1].HostID != "" || !rows[1].Seen.IsZero() {
 		t.Fatal("old verification reattached a contradicted route")
 	}
-	agents[1].mu.Lock()
-	agents[1].info.HostID = main.HostID
-	agents[1].mu.Unlock()
 	if v := a.checkMaster(t.Context(), false); !v.VerifiedHosts["remote"] {
 		t.Fatal(v.Error)
 	}
