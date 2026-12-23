@@ -90,8 +90,8 @@ func (app *App) fleetIdentity(id string, s management.FleetSnapshot) (uint64, bo
 func (app *App) alignFleetIdentity(row *fleetHost) {
 	info, generation, checkID, ok := app.verifiedAgent(row.ID)
 	if row.generation != generation {
-		// A new verification can identify a responding alias, never restore its readings.
-		row.generation, row.verifyFrom = generation, 0
+		// A different identity can come from a check that predates the contradiction.
+		row.generation = generation
 		row.FleetSnapshot, row.Seen, row.Status = management.FleetSnapshot{}, time.Time{}, fleetUnverified
 	}
 	// Only a check started after the contradiction can establish reachability.
