@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -294,16 +293,24 @@ func TestHealthOfflineAfterAliasRegistrationFails(t *testing.T) {
 }
 
 func TestHealthOfflineAfterAliasAddressChange(t *testing.T) {
+	for failure, err := range map[string]error{
+		"tls":         errMaintenanceTLS,
+		"unavailable": maintenanceHTTPError{502},
+		"unsupported": maintenanceHTTPError{404},
+	} {
+		t.Run(failure, func(t *testing.T) { checkOfflineAfterAddressChange(t, failure, err) })
+	}
+}
+
+func checkOfflineAfterAddressChange(t *testing.T, failure string, verificationErr error) {
 	f := incidentApp(t)
 	f.cfg.HealthNotifications = true
 	f.cfg.Updates.SMTP.Host, f.cfg.Updates.MQTT.Broker = "smtp.example", "ssl://mqtt.example:8883"
 	f.addAlias()
 	f.tick(t, "")
 	// Maintenance reached the new address once, but it never supplied a snapshot.
-	f.cfg.Hosts[2].URL = "https://new.example"
-	f.cfg.Hosts[2].client = &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
-		return (&httptest.ResponseRecorder{Code: 502}).Result(), nil
-	})}
+	f.cfg.Hosts[2].URL, f.cfg.Hosts[2].client = "https://new.example", &http.Client{}
+	failImageHost(f.App, 2, "unavailable")
 	f.fleet, f.tracker = nil, incidentTracker{}
 	failImageHost(f.App, 1, "offline")
 	f.collectFleet(t.Context())
@@ -314,8 +321,8 @@ func TestHealthOfflineAfterAliasAddressChange(t *testing.T) {
 		delete(f.verification.VerifiedHosts, id)
 	}
 	f.verification.Errors["remote"] = errMaintenanceUnavailable.Error()
-	f.verification.Errors["alias"] = errMaintenanceTLS.Error()
-	failImageHost(f.App, 2, "tls")
+	f.verification.Errors["alias"] = maintenanceVerificationError(verificationErr)
+	failImageHost(f.App, 2, failure)
 	for _, want := range []string{"", "", hostOffline} {
 		f.collectFleet(t.Context())
 		f.fleet[0].Containers[0].Diagnostics.Health = "healthy"
