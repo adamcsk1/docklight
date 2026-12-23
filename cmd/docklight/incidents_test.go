@@ -2,6 +2,7 @@ package main
 
 import (
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -718,9 +719,15 @@ func TestIncidentRestartBeforeReplacementPoll(t *testing.T) {
 }
 
 func TestIncidentRestartWithNewerVerifiedBinding(t *testing.T) {
+	for _, mode := range []string{"immediate", "delayed read", "during poll", "contradicted before retry"} {
+		t.Run(mode, func(t *testing.T) { checkNewerVerifiedBinding(t, mode) })
+	}
+}
+
+func checkNewerVerifiedBinding(t *testing.T, mode string) {
 	a, agents, _ := maintenanceApp(t)
 	a.cfg.FleetInterval = time.Minute
-	a.checkMaster(t.Context(), false)
+	original := a.checkMaster(t.Context(), false).Infos["remote"]
 	a.collectFleet(t.Context())
 	f := incidentFixture{App: a, now: time.Now().UTC()}
 	f.tick(t, "")
@@ -735,7 +742,8 @@ func TestIncidentRestartWithNewerVerifiedBinding(t *testing.T) {
 		t.Fatal("expected verification with a failed identity checkpoint", v.Error)
 	}
 	f.collectFleet(t.Context())
-	saved := f.tick(t, "").Hosts["remote"]
+	state := f.tick(t, "")
+	saved := state.Hosts["remote"]
 	if saved.Docker != "replacement" || saved.Generation == 0 || saved.Endpoint == "" {
 		t.Fatal("new verified binding was not saved", saved)
 	}
@@ -743,9 +751,41 @@ func TestIncidentRestartWithNewerVerifiedBinding(t *testing.T) {
 	if _, err := f.db.Exec(`DROP TRIGGER block_agents`); err != nil {
 		t.Fatal(err)
 	}
-	failImageHost(f.App, 1, "offline")
+	if mode != "immediate" {
+		if err := f.maintenanceValue("health", "unreadable"); err != nil {
+			t.Fatal(err)
+		}
+	}
 	f.restartUI(t)
+	if mode == "contradicted before retry" {
+		// Maintenance saw the original daemon again after startup, then lost contact.
+		agents[1].mu.Lock()
+		agents[1].info.HostID = original.HostID
+		agents[1].mu.Unlock()
+		f.checkMaster(t.Context(), false)
+	}
+	failImageHost(f.App, 1, "offline")
 	f.checkMaster(t.Context(), false)
+	if mode != "immediate" {
+		f.collectFleet(t.Context())
+		if err := f.maintenanceValue("health", state); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if mode == "during poll" {
+		if got := f.tick(t, "").Hosts["remote"]; got != saved {
+			t.Fatal("a mid-poll retry revoked the verified binding", got)
+		}
+	}
+	if mode == "contradicted before retry" {
+		for range 3 {
+			f.collectFleet(t.Context())
+			if got := f.tick(t, "").Hosts["remote"]; got.Endpoint != "" {
+				t.Fatal("a late read overrode a newer maintenance observation", got)
+			}
+		}
+		return
+	}
 	for _, want := range []string{"", "", hostOffline} {
 		f.collectFleet(t.Context())
 		if got := f.tick(t, want).Hosts["remote"]; got != saved {
@@ -1079,6 +1119,48 @@ func TestIncidentMovedAliasDoesNotMaskOriginalOutage(t *testing.T) {
 		if i.Host != "remote" {
 			t.Fatal("outage attributed to the moved alias", i)
 		}
+	}
+}
+
+func TestIncidentDashboardFollowsReplacementDuringOutage(t *testing.T) {
+	f := incidentApp(t)
+	f.addAlias()
+	f.tick(t, "")
+	// The second route has a verified replacement on the same Docker daemon.
+	f.host.Status = fleetOffline
+	delete(f.verification.Infos, "remote")
+	delete(f.verification.VerifiedHosts, "remote")
+	info := f.verification.Infos["alias"]
+	info.State.NodeID, f.fleet[2].NodeID = "new-agent", "new-agent"
+	f.verification.Infos["alias"] = info
+	f.tick(t, "")
+	// Only the obsolete address responds, with an HTTP 502.
+	f.host.Status, f.fleet[2].Status = fleetUnavailable, fleetOffline
+	f.tick(t, "")
+	f.tick(t, "")
+	f.tick(t, hostOffline)
+	view := f.fleetView(nil, f.now)
+	if view.Offline != 1 || len(view.Rows) != 2 || view.Rows[1].ID != "alias" || view.Rows[1].Status != fleetOffline {
+		t.Fatal("dashboard disagrees with the current agent's outage", view.Attention)
+	}
+	view = f.fleetView(url.Values{"node": {"remote"}}, f.now)
+	if len(view.Rows) != 1 || view.Rows[0].ID != "alias" || view.Rows[0].Status != fleetOffline {
+		t.Fatal("filter for the former alias lost the Docker host", view.Attention)
+	}
+}
+
+func TestIncidentDashboardShowsUninspectedReplacement(t *testing.T) {
+	f := incidentApp(t)
+	f.tick(t, "")
+	// Maintenance identifies a new agent, but it does not support Fleet yet.
+	info := f.verification.Infos["remote"]
+	info.State.NodeID, f.host.NodeID = "new-agent", "new-agent"
+	f.verification.Infos["remote"] = info
+	f.host.Status = fleetUnsupported
+	f.tick(t, "")
+	view := f.fleetView(nil, f.now)
+	if view.Hosts != 2 || len(view.Rows) != 2 || view.Rows[1].Status != fleetUnsupported {
+		t.Fatal("an old binding hid the only configured route", view.Attention)
 	}
 }
 

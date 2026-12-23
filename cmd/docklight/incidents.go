@@ -64,25 +64,43 @@ func (app *App) restoreFleetAgents() error {
 		return errors.New("invalid or unavailable fleet identity state")
 	}
 	state, _, err := app.loadIncidents()
+	app.lastAgents = make(map[string]fleetAgent)
+	app.pendingAgents = make(map[string]bool)
+	for _, h := range app.cfg.Hosts {
+		app.pendingAgents[h.ID] = true
+		// A placeholder forces a generation change if neither source could be read.
+		if last, known := saved[h.ID]; known || err != nil {
+			app.lastAgents[h.ID] = last
+		}
+	}
 	if err != nil {
 		log.Print("Cannot restore fleet bindings; retry scheduled")
-	}
-	app.lastAgents = make(map[string]fleetAgent)
-	for _, h := range app.cfg.Hosts {
-		last, known := saved[h.ID]
-		// A verified snapshot can commit while the maintenance checkpoint is pending.
-		// Older databases have only the snapshot binding.
-		b, bound := state.Hosts[h.ID]
-		if err == nil && bound && (!known || b.Generation > last.Generation && b.Endpoint == h.monitorEndpoint()) {
-			last = fleetAgent{Docker: b.Docker, Node: b.Node, Generation: b.Generation}
-			app.retryAgents = true
-		} else if err == nil && !known {
-			continue
-		}
-		// A placeholder forces a generation change if neither source could be read.
-		app.lastAgents[h.ID] = last
+	} else {
+		app.reconcileFleetAgents(state.Hosts, nil)
 	}
 	return nil
+}
+
+// A snapshot can commit before the maintenance checkpoint. After a delayed read,
+// only restore routes that have not been contradicted or observed by maintenance.
+func (app *App) reconcileFleetAgents(bindings map[string]monitoredHost, rows []fleetHost) {
+	app.verificationMu.Lock()
+	defer app.verificationMu.Unlock()
+	if app.pendingAgents == nil {
+		return
+	}
+	for i, h := range app.cfg.Hosts {
+		b, bound := bindings[h.ID]
+		if !bound || !app.pendingAgents[h.ID] || i < len(rows) && rows[i].rejectsBinding(b) {
+			continue
+		}
+		last := app.lastAgents[h.ID]
+		if last.Docker == "" || b.Generation > last.Generation && b.Endpoint == h.monitorEndpoint() {
+			app.lastAgents[h.ID] = fleetAgent{Docker: b.Docker, Node: b.Node, Generation: b.Generation}
+			app.retryAgents = true
+		}
+	}
+	app.pendingAgents = nil
 }
 
 // Caller holds verificationMu. An unreachable route cannot undo a known identity change.
@@ -130,9 +148,9 @@ func (app *App) renamedBinding(hosts map[string]monitoredHost, endpoint string) 
 	return match, match.Docker != ""
 }
 
-// Keep aliases of one agent per daemon. A verified replacement supersedes stale
-// routes, even if an old alias comes first in hosts.yml during the next outage.
-func (s incidentState) agentRoutes(rows []fleetHost) []fleetHost {
+// A verified replacement supersedes stale routes, even if an old alias comes
+// first in hosts.yml during the next outage.
+func (s incidentState) markSuperseded(rows []fleetHost) {
 	nodes := map[string]string{}
 	for _, row := range rows {
 		if h, ok := s.Hosts[row.ID]; ok && nodes[h.Docker] == "" {
@@ -151,10 +169,15 @@ func (s incidentState) agentRoutes(rows []fleetHost) []fleetHost {
 			online[row.HostID] = row.NodeID
 		}
 	}
-	return slices.DeleteFunc(rows, func(row fleetHost) bool {
+	for i, row := range rows {
 		node := cmp.Or(online[row.HostID], nodes[row.HostID])
-		return node != "" && node != row.NodeID
-	})
+		rows[i].superseded = node != "" && node != row.NodeID
+	}
+}
+
+func (s incidentState) agentRoutes(rows []fleetHost) []fleetHost {
+	s.markSuperseded(rows)
+	return slices.DeleteFunc(rows, func(row fleetHost) bool { return row.superseded })
 }
 
 func (app *App) loadIncidents() (incidentState, string, error) {
@@ -205,6 +228,10 @@ func (app *App) checkIncidents(tracker *incidentTracker, now time.Time) error {
 	if err != nil {
 		tracker.missedPoll()
 		return err
+	}
+	if app.retryBindings {
+		// SQLite recovered during the poll, before the collector could restore the rows.
+		app.reconcileFleetAgents(state.Hosts, app.fleetEndpoints(now))
 	}
 	run, err := app.loadMaintenance()
 	if err != nil {

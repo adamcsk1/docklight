@@ -25,6 +25,7 @@ type fleetHost struct {
 	Status          string
 	aliases         []string
 	maintenanceOnly bool
+	superseded      bool
 	verifyFrom      uint64
 	generation      uint64
 	unverified      *monitoredHost
@@ -52,6 +53,9 @@ func (h fleetHost) status(now time.Time, interval time.Duration) string {
 
 // Only report an outage when every known route failed to connect.
 func (h fleetHost) aliasPriority() int {
+	if h.superseded {
+		return -3
+	}
 	switch h.Status {
 	case fleetOnline:
 		return 3
@@ -243,6 +247,7 @@ func (app *App) collectFleet(ctx context.Context) {
 		state, _, err := app.loadIncidents()
 		app.retryBindings = err != nil
 		if err == nil {
+			app.reconcileFleetAgents(state.Hosts, rows)
 			for i, h := range app.cfg.Hosts {
 				row, id := &rows[i], state.Hosts[h.ID]
 				if row.Seen.IsZero() && !row.rejectsBinding(id) && id.Endpoint == h.monitorEndpoint() &&
@@ -305,10 +310,6 @@ func (app *App) fleetEndpoints(now time.Time) []fleetHost {
 		endpoints[i] = row
 	}
 	return endpoints
-}
-
-func (app *App) fleetHosts(now time.Time) []fleetHost {
-	return distinctFleetHosts(app.fleetEndpoints(now))
 }
 
 // Count each Docker daemon once, preferring a working alias.

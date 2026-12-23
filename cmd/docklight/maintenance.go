@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net/http"
 	"net/http/httptrace"
 	"os"
@@ -317,6 +318,7 @@ func (app *App) checkMasterSelected(ctx context.Context, discovery bool, skipOff
 			}
 			// A route can change owners and change back between two fleet polls.
 			for id, info := range v.Infos {
+				delete(app.pendingAgents, id)
 				last, known := app.lastAgents[id]
 				if known && last.Docker == info.HostID && last.Node == info.State.NodeID {
 					continue
@@ -330,13 +332,18 @@ func (app *App) checkMasterSelected(ctx context.Context, discovery bool, skipOff
 			}
 		}
 		app.verification, app.verifiedAt = v, time.Now()
-		app.verificationMu.Unlock()
-		// maintenanceMu serializes writers. Keep SQLite I/O outside verificationMu.
+		var checkpoint map[string]fleetAgent
 		if app.retryAgents {
-			app.retryAgents = app.maintenanceValue("health_agents", app.lastAgents) != nil
-			if app.retryAgents {
-				log.Print("Cannot persist fleet identities; retry scheduled")
-			}
+			// A delayed startup read can reconcile bindings while SQLite is busy.
+			checkpoint = maps.Clone(app.lastAgents)
+			app.retryAgents = false
+		}
+		app.verificationMu.Unlock()
+		if checkpoint != nil && app.maintenanceValue("health_agents", checkpoint) != nil {
+			app.verificationMu.Lock()
+			app.retryAgents = true
+			app.verificationMu.Unlock()
+			log.Print("Cannot persist fleet identities; retry scheduled")
 		}
 	}()
 	master := app.masterHost()
