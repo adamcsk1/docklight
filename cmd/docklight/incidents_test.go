@@ -300,6 +300,85 @@ func TestIncidentStartupRetriesUnavailableBindings(t *testing.T) {
 	}
 }
 
+func TestIncidentOutageAfterDelayedStartup(t *testing.T) {
+	for _, mode := range []string{"missing checkpoint", "fresh snapshot during retry"} {
+		t.Run(mode, func(t *testing.T) {
+			f := delayedStartup(t, mode)
+			for _, want := range []string{"", "", hostOffline} {
+				f.collectFleet(t.Context())
+				f.tick(t, want)
+			}
+		})
+	}
+}
+
+func delayedStartup(t *testing.T, mode string) *incidentFixture {
+	t.Helper()
+	fresh := mode == "fresh snapshot during retry"
+	a, agents, _ := maintenanceApp(t)
+	a.cfg.FleetInterval = time.Minute
+	f := &incidentFixture{App: a, now: time.Now().UTC()}
+	observe := func(docker string) {
+		t.Helper()
+		agents[1].mu.Lock()
+		agents[1].info.HostID = docker
+		agents[1].mu.Unlock()
+		if v := f.checkMaster(t.Context(), false); !v.VerifiedHosts["remote"] {
+			t.Fatal("remote verification failed", v.Error)
+		}
+	}
+	observe("original")
+	old := f.lastAgents["remote"]
+	if fresh {
+		observe("replacement")
+	}
+	f.collectFleet(t.Context())
+	saved := f.tick(t, "")
+	if fresh {
+		if err := f.maintenanceValue("health_agents", map[string]fleetAgent{"remote": old}); err != nil {
+			t.Fatal(err)
+		}
+	} else if _, err := f.db.Exec(`DELETE FROM maintenance WHERE key='health_agents'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.maintenanceValue("health", "unreadable"); err != nil {
+		t.Fatal(err)
+	}
+	f.restartUI(t)
+	disconnect := func() {
+		failImageHost(f.App, 1, "offline")
+		f.checkMaster(t.Context(), false)
+	}
+	observe("original")
+	if fresh {
+		// Maintenance reuses the saved generation, then Fleet verifies the replacement.
+		observe("replacement")
+	} else {
+		// The original agent disconnected before it could supply a new snapshot.
+		disconnect()
+	}
+	f.collectFleet(t.Context())
+	if err := f.maintenanceValue("health", saved); err != nil {
+		t.Fatal(err)
+	}
+	if fresh {
+		published := f.fleet
+		generation := saved.Hosts["remote"].Generation
+		if published[1].Status != fleetOnline || published[1].generation != generation {
+			t.Fatal("expected a verified snapshot with a reused generation")
+		}
+		binding := f.tick(t, "").Hosts["remote"]
+		if published[1].generation != generation || binding.Generation <= generation || binding.Endpoint == "" {
+			t.Fatal("expected an independent, verified binding for the new generation", binding)
+		}
+		if row := f.fleetEndpoints(f.now)[1]; row.Status != fleetOnline || row.HostID != "replacement" {
+			t.Fatal("lost the verified snapshot during reconciliation", row.Status, row.HostID)
+		}
+		disconnect()
+	}
+	return f
+}
+
 func TestIncidentBindingReadRecoversDuringFirstPoll(t *testing.T) {
 	f := incidentApp(t)
 	saved := f.tick(t, "")
