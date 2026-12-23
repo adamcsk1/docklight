@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"docklight/internal/management"
@@ -74,6 +75,10 @@ func fleetApp(t *testing.T) *App {
 	return a
 }
 
+func (app *App) fleetHosts(now time.Time) []fleetHost {
+	return distinctFleetHosts(app.fleetEndpoints(now))
+}
+
 func TestFleetHostIsolation(t *testing.T) {
 	a := fleetApp(t)
 	first := a.fleetHosts(time.Now())
@@ -131,8 +136,9 @@ func TestFleetRejectsCachedReplacementBeforeNextPoll(t *testing.T) {
 	}
 }
 
-func TestFleetStalledRenewalKeepsOtherHostsMonitored(t *testing.T) {
-	a, _, order := maintenanceApp(t)
+func fleetDuringMaintenance(t *testing.T) (*App, []*maintenanceAgent, *[]string) {
+	t.Helper()
+	a, agents, order := maintenanceApp(t)
 	a.cfg.FleetInterval = time.Minute
 	skipped := a.cfg.Hosts[1]
 	skipped.ID, skipped.client = "skipped", &http.Client{}
@@ -146,6 +152,11 @@ func TestFleetStalledRenewalKeepsOtherHostsMonitored(t *testing.T) {
 	if run := tickMaintenance(t, a, 1); len(run.Hosts) != 1 || !run.Hosts[0].Locked || len(run.Skipped) != 1 {
 		t.Fatal("expected one locked target and one skipped host")
 	}
+	return a, agents, order
+}
+
+func TestFleetStalledRenewalKeepsOtherHostsMonitored(t *testing.T) {
+	a, _, order := fleetDuringMaintenance(t)
 	failImageHost(a, 1, "offline")
 	a.verifiedAt = time.Now().Add(-3 * time.Minute)
 	if stalled := tickMaintenance(t, a, 1); stalled.Stalled == 0 || stalled.Status != "running" || len(*order) != 1 {
@@ -160,6 +171,35 @@ func TestFleetStalledRenewalKeepsOtherHostsMonitored(t *testing.T) {
 	if a.coordinatorVerified() {
 		t.Fatal("failed master verification left monitoring authorized")
 	}
+}
+
+func TestFleetDiscoveryTimeoutKeepsOtherHostsMonitored(t *testing.T) {
+	a, agents, order := fleetDuringMaintenance(t)
+	for i, agent := range agents {
+		a.cfg.Hosts[i].client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			// A successful renewal leaves less than the discovery deadline in this tick.
+			if i == 1 && r.Method == "POST" {
+				time.Sleep(12 * time.Second)
+			}
+			if r.URL.Query().Has("discovery") {
+				<-r.Context().Done()
+				return nil, r.Context().Err()
+			}
+			w := httptest.NewRecorder()
+			agent.serve(w, r)
+			return w.Result(), nil
+		})
+	}
+	synctest.Test(t, func(t *testing.T) {
+		run := tickMaintenance(t, a, 1)
+		if run.Stalled == 0 || run.Status != "running" || !strings.Contains(run.Message, "maintenance verification timed out") || len(*order) != 1 {
+			t.Fatal("expected discovery to time out without advancing maintenance", run.Message)
+		}
+		a.collectFleet(t.Context())
+		if a.fleet[0].Status != fleetOnline || a.fleet[2].Status != fleetOffline {
+			t.Fatal("timed-out discovery stopped unrelated monitoring", a.fleet[0].Status, a.fleet[2].Status)
+		}
+	})
 }
 
 func TestFleetMovedAliasStopsSharingItsFormerSnapshot(t *testing.T) {
@@ -314,14 +354,24 @@ func TestFleetVerifiedAliasAfterIdentityChange(t *testing.T) {
 }
 
 func TestFleetFreshVerificationAfterContradictorySnapshot(t *testing.T) {
+	t.Run("same generation", func(t *testing.T) { checkContradictorySnapshot(t, false) })
+	t.Run("new generation", func(t *testing.T) { checkContradictorySnapshot(t, true) })
+}
+
+func checkContradictorySnapshot(t *testing.T, moved bool) {
 	a, agents, _ := maintenanceApp(t)
 	a.cfg.FleetInterval = time.Minute
 	main := agents[0].info
-	agents[1].info.HostID, agents[1].info.State.NodeID = main.HostID, main.State.NodeID
+	if !moved {
+		agents[1].info.HostID, agents[1].info.State.NodeID = main.HostID, main.State.NodeID
+	}
 	a.checkMaster(t.Context(), false)
 	a.collectFleet(t.Context())
 
-	// The check reads the original identity but finishes after Fleet sees a replacement.
+	// The check sees main but finishes after Fleet sees a different identity.
+	agents[1].mu.Lock()
+	agents[1].info.HostID, agents[1].info.State.NodeID = main.HostID, main.State.NodeID
+	agents[1].mu.Unlock()
 	h := &a.cfg.Hosts[1]
 	normal := h.client.Transport
 	h.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {

@@ -38,8 +38,11 @@ func (app *App) fleetView(query url.Values, now time.Time) fleetView {
 			"running", "unhealthy", "restarting", "exited", "dead", "paused", "created"}}
 	search := strings.ToLower(v.Search)
 	state, _, err := app.loadIncidents()
+	rows := app.fleetEndpoints(now)
 	v.IncidentError = err != nil
 	if err == nil {
+		// Prefer the current agent but keep every configured route for host filters.
+		state.markSuperseded(rows)
 		for _, i := range state.Active {
 			v.Active = append(v.Active, i)
 		}
@@ -53,7 +56,7 @@ func (app *App) fleetView(query url.Values, now time.Time) fleetView {
 			v.History = append(v.History, state.History[i])
 		}
 	}
-	for _, row := range app.fleetHosts(now) {
+	for _, row := range distinctFleetHosts(rows) {
 		h := fleetHostView{fleetHost: row}
 		v.Hosts++
 		matchHost := v.Filter == "" || v.Filter == row.ID || slices.Contains(row.aliases, v.Filter)
