@@ -147,7 +147,7 @@ func (app *App) readFleet(ctx context.Context, h *Host, row *fleetHost) string {
 	if s.Version != management.FleetSnapshotVersion {
 		return fleetUnsupported
 	}
-	if (row.HostID != "" || row.verifyFrom != 0) && (s.HostID != row.HostID || s.NodeID != row.NodeID) {
+	if s.HostID != row.HostID || s.NodeID != row.NodeID {
 		row.verifyFrom = app.verificationID.Load() + 1
 		row.FleetSnapshot, row.Seen = management.FleetSnapshot{}, time.Time{}
 	}
