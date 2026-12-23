@@ -890,6 +890,14 @@ func (app *App) maintenanceTick(parent context.Context) {
 		app.saveRun(run)
 		return
 	}
+	refreshFleetOwnership := func() {
+		if app.cfg.FleetInterval > 0 && parent.Err() == nil {
+			// Renewal or discovery may have consumed the entire tick.
+			verify, stop := context.WithTimeout(parent, budget)
+			defer stop()
+			app.checkMaster(verify, false)
+		}
+	}
 	// Renew every locked host before discovery or polling can consume its lease.
 	for _, rh := range run.Hosts {
 		if rh.Locked {
@@ -897,12 +905,7 @@ func (app *App) maintenanceTick(parent context.Context) {
 			if err := h.maintenanceCommand(ctx, "renew", run.Claim, run.ID); err != nil {
 				run.stall(rh.ID + ": ownership renewal unavailable; reconnecting")
 				app.saveRun(run)
-				if app.cfg.FleetInterval > 0 && parent.Err() == nil {
-					// Renewal may have consumed the entire tick. Keep other hosts verified.
-					verify, stop := context.WithTimeout(parent, budget)
-					defer stop()
-					app.checkMaster(verify, false)
-				}
+				refreshFleetOwnership()
 				return
 			}
 		}
@@ -914,6 +917,9 @@ func (app *App) maintenanceTick(parent context.Context) {
 			run.Status = "attention"
 		}
 		app.saveRun(run)
+		if !v.Conflict && ctx.Err() != nil {
+			refreshFleetOwnership()
+		}
 		return
 	}
 	if v.Claim.Master != run.Claim.Master || v.Claim.Coordinator != run.Claim.Coordinator {
