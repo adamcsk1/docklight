@@ -191,9 +191,29 @@ func TestFleetDiscoveryTimeoutKeepsOtherHostsMonitored(t *testing.T) {
 		})
 	}
 	synctest.Test(t, func(t *testing.T) {
-		run := tickMaintenance(t, a, 1)
-		if run.Stalled == 0 || run.Status != "running" || !strings.Contains(run.Message, "maintenance verification timed out") || len(*order) != 1 {
-			t.Fatal("expected discovery to time out without advancing maintenance", run.Message)
+		a.verifiedAt = time.Now().Add(-75 * time.Second)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			a.maintenanceTick(t.Context())
+		}()
+		// Discovery expires at 40s. The fallback registration takes another 12s.
+		time.Sleep(41 * time.Second)
+		a.collectFleet(t.Context())
+		if a.fleet[0].Status != fleetOnline || a.fleet[2].Status != fleetOffline {
+			t.Error("monitoring stopped during fallback", a.fleet[0].Status, a.fleet[2].Status)
+		}
+		if a.imageUpdateHostAllowed("remote", "") {
+			t.Error("timed-out route retained ownership")
+		}
+		time.Sleep(5 * time.Second)
+		if a.coordinatorVerified() {
+			t.Error("timed-out discovery extended ownership")
+		}
+		<-done
+		run, err := a.loadMaintenance()
+		if err != nil || run == nil || run.Stalled == 0 || run.Status != "running" || !strings.Contains(run.Message, "maintenance verification timed out") || len(*order) != 1 {
+			t.Fatal("expected discovery to time out without advancing maintenance", run, err)
 		}
 		a.collectFleet(t.Context())
 		if a.fleet[0].Status != fleetOnline || a.fleet[2].Status != fleetOffline {
@@ -354,16 +374,22 @@ func TestFleetVerifiedAliasAfterIdentityChange(t *testing.T) {
 }
 
 func TestFleetFreshVerificationAfterContradictorySnapshot(t *testing.T) {
-	t.Run("same generation", func(t *testing.T) { checkContradictorySnapshot(t, false) })
-	t.Run("new generation", func(t *testing.T) { checkContradictorySnapshot(t, true) })
+	for _, initial := range []string{"same generation", "new generation", "unknown route"} {
+		t.Run(initial, func(t *testing.T) { checkContradictorySnapshot(t, initial) })
+	}
 }
 
-func checkContradictorySnapshot(t *testing.T, moved bool) {
+func checkContradictorySnapshot(t *testing.T, initial string) {
 	a, agents, _ := maintenanceApp(t)
 	a.cfg.FleetInterval = time.Minute
 	main := agents[0].info
-	if !moved {
+	h := &a.cfg.Hosts[1]
+	normal := h.client.Transport
+	switch initial {
+	case "same generation":
 		agents[1].info.HostID, agents[1].info.State.NodeID = main.HostID, main.State.NodeID
+	case "unknown route":
+		failImageHost(a, 1, "offline")
 	}
 	a.checkMaster(t.Context(), false)
 	a.collectFleet(t.Context())
@@ -372,8 +398,6 @@ func checkContradictorySnapshot(t *testing.T, moved bool) {
 	agents[1].mu.Lock()
 	agents[1].info.HostID, agents[1].info.State.NodeID = main.HostID, main.State.NodeID
 	agents[1].mu.Unlock()
-	h := &a.cfg.Hosts[1]
-	normal := h.client.Transport
 	h.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		response, err := normal.RoundTrip(r)
 		if r.Method == "GET" && r.URL.Path == "/v1/maintenance" {
