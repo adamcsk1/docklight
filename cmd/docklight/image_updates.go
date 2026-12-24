@@ -169,6 +169,7 @@ func (app *App) populateImageUpdates(h *Host, d *PageData) {
 				result = cached
 				if stale {
 					result.Status = "stale"
+					result.NewerTag, result.VersionNote = "", ""
 					result.Detail = "Last result: " + cached.Status + "; awaiting fresh check"
 				}
 			}

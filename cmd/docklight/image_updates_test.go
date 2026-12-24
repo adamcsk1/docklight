@@ -69,6 +69,38 @@ func imageUpdateApp(t *testing.T, extra ...management.Container) (*App, *atomic.
 	return a, calls
 }
 
+func TestVersionSuggestionRequiresFreshMatchingInventory(t *testing.T) {
+	old := "sha256:" + strings.Repeat("a", 64)
+	a, calls := imageUpdateApp(t, management.Container{ID: "versioned", Name: "worker", Image: "registry.example/worker:v1.2.3", ImageID: old})
+	a.imageMonitor.Config.Versions = true
+	h := &a.cfg.Hosts[0]
+	host := a.imageMonitor.Host(h.ID, h.URL)
+	host.Results[2].NewerTag = "v1.3.0"
+	for _, stale := range []bool{false, true} {
+		if stale {
+			host.Checked = time.Now().Add(-2 * time.Hour)
+		}
+		if err := a.imageMonitor.Restore(imageupdates.State{Hosts: map[string]imageupdates.HostState{h.ID: host}}); err != nil {
+			t.Fatal(err)
+		}
+		r := httptest.NewRequest("GET", "/docklight/", nil)
+		d := PageData{HostID: h.ID}
+		if err := a.loadInventory(r, h, &d); err != nil {
+			t.Fatal(err)
+		}
+		w := httptest.NewRecorder()
+		a.render(w, r, "inventory", d)
+		if strings.Contains(w.Body.String(), "Newer tag: v1.3.0") == stale || calls.Load() != 1 {
+			t.Fatalf("incorrect cached version visibility: stale=%v", stale)
+		}
+		d.Inventory.Containers[2].ImageID = "replaced"
+		a.populateImageUpdates(h, &d)
+		if d.ImageUpdates["versioned"].NewerTag != "" {
+			t.Fatal("replaced image inherited a suggestion")
+		}
+	}
+}
+
 func TestImageUpdateUIUsesCacheAndCountsServices(t *testing.T) {
 	a, calls := imageUpdateApp(t)
 	r := httptest.NewRequest("GET", "/docklight/", nil)
@@ -472,11 +504,14 @@ func TestImageUpdatesRequireFreshMasterAndPerHostOwnership(t *testing.T) {
 
 func TestLoadConfigImageUpdateEnvironment(t *testing.T) {
 	for _, tc := range []struct {
-		name, enabled, interval, errorText string
-		master                             bool
-		wantInterval                       time.Duration
+		name, enabled, interval, versions, errorText string
+		master                                       bool
+		wantInterval                                 time.Duration
 	}{
 		{name: "defaults", wantInterval: 6 * time.Hour},
+		{name: "versions", enabled: "true", versions: "true", master: true, wantInterval: 6 * time.Hour},
+		{name: "versions-without-updates", versions: "true", errorText: "IMAGE_VERSIONS_ENABLED"},
+		{name: "invalid-versions", versions: "maybe", errorText: "IMAGE_VERSIONS_ENABLED"},
 		{name: "enabled", enabled: "true", interval: "2h", master: true, wantInterval: 2 * time.Hour},
 		{name: "trimmed", enabled: " true ", interval: " 3h ", master: true, wantInterval: 3 * time.Hour},
 		{name: "enabled-default-interval", enabled: "true", master: true, wantInterval: 6 * time.Hour},
@@ -492,6 +527,7 @@ func TestLoadConfigImageUpdateEnvironment(t *testing.T) {
 			t.Setenv("MQTT_FILE", filepath.Join(root, "mqtt.yml"))
 			t.Setenv("IMAGE_UPDATES_ENABLED", tc.enabled)
 			t.Setenv("IMAGE_UPDATES_INTERVAL", tc.interval)
+			t.Setenv("IMAGE_VERSIONS_ENABLED", tc.versions)
 			text := fmt.Sprintf("hosts:\n  - id: main\n    name: Main\n    url: https://agent.example\n    token: %s\n    master: %t\n", strings.Repeat("t", 32), tc.master)
 			if err := os.WriteFile(os.Getenv("HOSTS_FILE"), []byte(text), 0600); err != nil {
 				t.Fatal(err)
@@ -503,7 +539,7 @@ func TestLoadConfigImageUpdateEnvironment(t *testing.T) {
 				}
 				return
 			}
-			if err != nil || c.Updates.Enabled != (strings.TrimSpace(tc.enabled) == "true") || c.Updates.Interval != tc.wantInterval {
+			if err != nil || c.Updates.Enabled != (strings.TrimSpace(tc.enabled) == "true") || c.Updates.Interval != tc.wantInterval || c.Updates.Versions != (tc.versions == "true") {
 				t.Fatalf("wrong update environment: enabled=%v interval=%v error=%v", c.Updates.Enabled, c.Updates.Interval, err)
 			}
 		})

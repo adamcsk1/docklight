@@ -51,6 +51,7 @@ services:
       COOKIE_SECURE: "true" # Use HTTPS through a reverse proxy.
       IMAGE_UPDATES_ENABLED: "${IMAGE_UPDATES_ENABLED:-false}"
       IMAGE_UPDATES_INTERVAL: "${IMAGE_UPDATES_INTERVAL:-6h}"
+      IMAGE_VERSIONS_ENABLED: "${IMAGE_VERSIONS_ENABLED:-false}"
       FLEET_ENABLED: "${FLEET_ENABLED:-false}"
       FLEET_INTERVAL: "${FLEET_INTERVAL:-60s}"
       HEALTH_NOTIFICATIONS_ENABLED: "${HEALTH_NOTIFICATIONS_ENABLED:-false}"
@@ -405,6 +406,12 @@ Single-image and bulk cleanup both honor these records across agent restarts. Ke
 Open **Roll back service** on a container, review the retained image ID, check the confirmation and choose **Roll back**. This option appears when the agent has a matching recovery record and the image is still local. The confirmation covers all current replicas of that service. Changes to the selection require a refresh and new confirmation. Management containers, one-off tasks and stacks are not rollback targets.
 
 The agent recreates the service with that exact image and the existing replica count, without pulling or building, then verifies it and consumes the recovery record. Rollback uses the current Compose configuration and volumes. It cannot reverse migrations or restore old configuration. The override does not edit your Compose files; a later ordinary Compose deployment can replace the restored image. Check application compatibility and backups first.
+
+### Compatible version suggestions
+
+Set `IMAGE_VERSIONS_ENABLED=true` alongside `IMAGE_UPDATES_ENABLED=true` on the coordinating UI to check for newer stable tags after scheduled and manual image checks. The UI considers full semantic versions such as `1.2.3` and `v1.2.3` separately. It skips moving aliases, digest pins and local images. Suggestions require matching platform metadata, including ARM variants. They indicate platform compatibility, not application or data compatibility.
+
+The UI lists at most four pages and 2,000 tags per lookup. It probes up to five candidates in descending version order, with a 15-second deadline per lookup, 32 distinct lookups and one minute total per scan. Incomplete discovery does not invalidate configured-tag checks. A **Newer tag** suggestion is advisory: review release notes and change the Compose tag yourself. Upgrade, update counts and notifications still refer to the configured tag.
 
 ## Image update detection and notifications
 

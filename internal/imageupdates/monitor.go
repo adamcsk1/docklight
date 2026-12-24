@@ -23,6 +23,7 @@ type Source struct {
 type Result struct {
 	management.ImageContainer
 	Status, Available, Detail string
+	NewerTag, VersionNote     string `json:",omitempty"`
 	Checked                   time.Time
 }
 
@@ -72,6 +73,7 @@ type State struct {
 
 type Monitor struct {
 	Config          Config
+	VersionRegistry Registry
 	Sources         []Source
 	Resolve         func(context.Context, string, string, string, string) (string, error)
 	ResolveManifest func(context.Context, string, string, string, string) (string, error)
@@ -131,6 +133,11 @@ func (m *Monitor) Host(id, address string) HostState {
 		return HostState{Error: "Update check pending"}
 	}
 	h.Results = append([]Result(nil), h.Results...)
+	if !m.Config.Versions {
+		for i := range h.Results {
+			h.Results[i].NewerTag, h.Results[i].VersionNote = "", ""
+		}
+	}
 	return h
 }
 
@@ -271,6 +278,10 @@ func (m *Monitor) CheckSelected(ctx context.Context, now time.Time, selected []s
 			host.Error, host.Results = "Host ownership unavailable; awaiting verification", nil
 		}
 		state.Hosts[source.ID] = host
+	}
+	// Suggestions are optional. Spend their budget only after checking configured tags.
+	if m.Config.Versions && interrupted == nil {
+		m.discoverVersions(ctx, state, selected, throttled)
 	}
 	// Only a comparable observed image can resolve history; absence during startup is not proof.
 	// Delivery eligibility must not change acknowledgement identity during verification gaps.

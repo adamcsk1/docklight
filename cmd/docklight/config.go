@@ -82,6 +82,10 @@ func loadConfig() (Config, error) {
 	if err != nil {
 		return c, err
 	}
+	c.Updates.Versions, err = strconv.ParseBool(env("IMAGE_VERSIONS_ENABLED", "false"))
+	if err != nil || c.Updates.Versions && !c.Updates.Enabled {
+		return c, errors.New("IMAGE_VERSIONS_ENABLED must be a boolean and requires IMAGE_UPDATES_ENABLED when enabled")
+	}
 	fleet, err := strconv.ParseBool(env("FLEET_ENABLED", "false"))
 	if err != nil {
 		return c, errors.New("invalid FLEET_ENABLED")

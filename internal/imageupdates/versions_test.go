@@ -1,0 +1,138 @@
+package imageupdates
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/google/go-containerregistry/pkg/authn"
+	"github.com/google/go-containerregistry/pkg/name"
+	"github.com/google/go-containerregistry/pkg/registry"
+	"github.com/google/go-containerregistry/pkg/v1/remote"
+)
+
+func TestNewerVersionTags(t *testing.T) {
+	tags := []string{"1.2.3", "1.2.10", "1.2.9", "2.0.0-rc.1", "3.0.0-alpine", "1.2.10", "latest", "1.2", "v4.0.0", "01.3.0", "2.0.1"}
+	if got := newerTags("1.2.3", tags); !slices.Equal(got, []string{"2.0.1", "1.2.10", "1.2.9"}) {
+		t.Fatal(got)
+	}
+	if got := newerTags("v1.2.3", tags); !slices.Equal(got, []string{"v4.0.0"}) {
+		t.Fatal(got)
+	}
+	for _, current := range []string{"latest", "1", "1.2", "1.2.0-alpine", "nightly"} {
+		if got := newerTags(current, tags); len(got) != 0 {
+			t.Fatalf("crossed tag family %q: %v", current, got)
+		}
+	}
+}
+
+func TestVersionDiscoveryChecksPlatformAndSharesReplicaResults(t *testing.T) {
+	var pages atomic.Int32
+	backend := registry.New()
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/tags/list") {
+			pages.Add(1)
+			if r.URL.Query().Get("last") == "" {
+				w.Header().Set("Link", `</v2/web/tags/list?last=1.0.0>; rel="next"`)
+				fmt.Fprint(w, `{"tags":["1.0.0"]}`)
+			} else {
+				fmt.Fprint(w, `{"tags":["1.1.0","1.2.0","1.3.0","1.4.0"]}`)
+			}
+			return
+		}
+		backend.ServeHTTP(w, r)
+	})
+	transport := registryFixtureTransport(t, map[string]http.Handler{"registry.example": handler})
+	for _, tc := range []struct{ tag, arch, variant string }{
+		{"1.4.0", "amd64", ""}, {"1.3.0", "arm", "v6"}, {"1.2.0", "arm", ""}, {"1.1.0", "arm", "v7"},
+	} {
+		ref, _ := name.NewTag("registry.example/web:" + tc.tag)
+		if err := remote.Write(ref, configImage(t, tc.arch, tc.variant, tc.tag), remote.WithTransport(transport)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m, snapshot, stored := monitorFixture(t)
+	m.VersionRegistry = Registry{Transport: transport, Keychain: testKeychain{authn.Anonymous}}
+	m.Resolve = func(context.Context, string, string, string, string) (string, error) { return oldSHA, nil }
+	c := &snapshot.Containers[0]
+	c.Image, c.Architecture, c.Variant = "registry.example/web:1.0.0", "arm", "v7"
+	replica := *c
+	replica.ID = "two"
+	snapshot.Containers = append(snapshot.Containers, replica)
+	now := time.Now().UTC()
+	if err := m.Check(t.Context(), now); err != nil || pages.Load() != 0 {
+		t.Fatalf("discovery ran by default: %v", err)
+	}
+	m.Config.Versions = true
+	if err := m.Check(t.Context(), now); err != nil {
+		t.Fatal(err)
+	}
+	if pages.Load() != 2 || len(m.events(*stored, now, false)) != 0 {
+		t.Fatalf("unexpected page count or notification: %d", pages.Load())
+	}
+	for _, result := range stored.Hosts["nas"].Results {
+		if result.Status != "current" || result.NewerTag != "1.1.0" {
+			t.Fatalf("incorrect ARM suggestion: %+v", result)
+		}
+	}
+	m.Config.Versions = false
+	if m.Host("nas", m.Sources[0].Address).Results[0].NewerTag != "" {
+		t.Fatal("disabled discovery exposed cached suggestion")
+	}
+}
+
+func TestVersionDiscoveryBoundsAndOwnership(t *testing.T) {
+	for _, scenario := range []string{"pagination", "ownership", "throttled"} {
+		t.Run(scenario, func(t *testing.T) {
+			m, snapshot, stored := monitorFixture(t)
+			m.Config.Versions = true
+			c := &snapshot.Containers[0]
+			c.Image = "registry.example/web:1.0.0"
+			if scenario == "throttled" {
+				other := *c
+				other.ID, other.Image = "two", "registry.example/db:1.0.0"
+				snapshot.Containers = append(snapshot.Containers, other)
+			}
+			var pages atomic.Int32
+			var lost atomic.Bool
+			m.HostAllowed = func(string, string) bool { return !lost.Load() }
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if !strings.HasSuffix(r.URL.Path, "/tags/list") {
+					fmt.Fprint(w, `{}`)
+					return
+				}
+				pages.Add(1)
+				if scenario == "throttled" {
+					http.Error(w, "private diagnostics", 429)
+					return
+				}
+				if scenario == "ownership" {
+					lost.Store(true)
+				}
+				w.Header().Set("Link", `</v2/web/tags/list?last=repeat>; rel="next"`)
+				fmt.Fprint(w, `{"tags":["2.0.0"]}`)
+			})
+			m.VersionRegistry = Registry{Transport: registryFixtureTransport(t, map[string]http.Handler{"registry.example": handler}), Keychain: testKeychain{authn.Anonymous}}
+			if err := m.Check(t.Context(), time.Now().UTC()); err != nil {
+				t.Fatal(err)
+			}
+			want := int32(1)
+			if scenario == "pagination" {
+				want = 4
+			}
+			if pages.Load() != want {
+				t.Fatalf("unexpected requests: %d", pages.Load())
+			}
+			for _, r := range stored.Hosts["nas"].Results {
+				if r.Status != "available" || r.NewerTag != "" || strings.Contains(r.VersionNote, "private") {
+					t.Fatalf("version lookup corrupted digest results: %+v", r)
+				}
+			}
+		})
+	}
+}

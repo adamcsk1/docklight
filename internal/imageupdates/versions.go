@@ -1,0 +1,136 @@
+package imageupdates
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/google/go-containerregistry/pkg/name"
+	"github.com/google/go-containerregistry/pkg/v1/remote"
+	"golang.org/x/mod/semver"
+)
+
+// Require a full version. Short aliases such as 3 and 3.2 are moving tags.
+func stableVersion(tag string) string {
+	v := "v" + strings.TrimPrefix(tag, "v")
+	if semver.Canonical(v) != v || semver.Prerelease(v) != "" {
+		return ""
+	}
+	return v
+}
+
+func newerTags(current string, tags []string) []string {
+	base := stableVersion(current)
+	if base == "" {
+		return nil
+	}
+	var newer []string
+	for _, tag := range tags {
+		if len(tag) > 128 || strings.HasPrefix(tag, "v") != strings.HasPrefix(current, "v") {
+			continue
+		}
+		if v := stableVersion(tag); v != "" && semver.Compare(v, base) > 0 {
+			newer = append(newer, tag)
+		}
+	}
+	slices.SortFunc(newer, func(a, b string) int { return semver.Compare(stableVersion(b), stableVersion(a)) })
+	return slices.Compact(newer)
+}
+
+func (r Registry) tags(ctx context.Context, repo name.Repository, allowed func() bool) ([]string, error) {
+	puller, err := remote.NewPuller(append(r.options(ctx), remote.WithPageSize(500), remote.WithRetryStatusCodes())...)
+	if err != nil {
+		return nil, registryError(err)
+	}
+	list, err := puller.Lister(ctx, repo)
+	if err != nil {
+		return nil, registryError(err)
+	}
+	var tags []string
+	for page := 0; list.HasNext(); page++ {
+		if page >= 4 || !allowed() {
+			return nil, errors.New("version listing incomplete")
+		}
+		result, err := list.Next(ctx)
+		if err != nil {
+			return nil, registryError(err)
+		}
+		if len(tags)+len(result.Tags) > 2000 {
+			return nil, errors.New("version listing too large")
+		}
+		tags = append(tags, result.Tags...)
+	}
+	return tags, nil
+}
+
+func (r Registry) newerTag(ctx context.Context, ref name.Tag, result Result, allowed func() bool) (string, error) {
+	tags, err := r.tags(ctx, ref.Context(), allowed)
+	if err != nil {
+		return "", err
+	}
+	for i, tag := range newerTags(ref.TagStr(), tags) {
+		if i >= 5 || !allowed() {
+			return "", errors.New("version check incomplete")
+		}
+		image := ref.Context().Tag(tag).Name()
+		_, err := r.resolve(ctx, image, result.OS, result.Architecture, result.Variant, false, true)
+		if errors.Is(err, errPlatform) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		return tag, nil
+	}
+	return "", nil
+}
+
+func (m *Monitor) discoverVersions(ctx context.Context, state State, selected []string, throttled map[string]error) {
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	type suggestion struct{ tag, note string }
+	cache := map[string]suggestion{}
+	for _, source := range m.Sources {
+		host := state.Hosts[source.ID]
+		if host.Error != "" || selected != nil && !slices.Contains(selected, source.ID) {
+			continue
+		}
+		allowed := func() bool {
+			return m.workAllowed(ctx) == nil && m.hostAllowed(source.ID, host.NodeID)
+		}
+		for i := range host.Results {
+			result := &host.Results[i]
+			if result.Status != "available" && result.Status != "current" {
+				continue
+			}
+			ref, err := name.NewTag(result.Image, name.WeakValidation)
+			if err != nil || ref.Context().Registry.Scheme() != "https" || stableVersion(ref.TagStr()) == "" {
+				continue
+			}
+			key := ref.Name() + "\x00" + resultPlatform(*result)
+			found, ok := cache[key]
+			if !ok {
+				domain := ref.Context().RegistryStr()
+				found.note = "Version discovery incomplete"
+				if len(cache) < 32 && throttled[domain] == nil && allowed() {
+					checkCtx, stop := context.WithTimeout(ctx, 15*time.Second)
+					tag, err := m.VersionRegistry.newerTag(checkCtx, ref, *result, allowed)
+					stop()
+					var status RegistryHTTPError
+					if errors.As(err, &status) && status.Status == 429 {
+						throttled[domain] = err
+					}
+					if err == nil {
+						found = suggestion{tag: tag}
+					}
+					cache[key] = found
+				}
+			}
+			if allowed() {
+				result.NewerTag, result.VersionNote = found.tag, found.note
+			}
+		}
+	}
+}
