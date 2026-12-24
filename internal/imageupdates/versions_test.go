@@ -128,12 +128,15 @@ func TestVersionDiscoveryChecksPlatformAndSharesReplicaResults(t *testing.T) {
 }
 
 func TestVersionDiscoveryBoundsAndOwnership(t *testing.T) {
-	for _, scenario := range []string{"pagination", "ownership", "throttled"} {
+	for _, scenario := range []string{"pagination", "ownership", "throttled", "unknown-arm"} {
 		t.Run(scenario, func(t *testing.T) {
 			m, snapshot, stored := monitorFixture(t)
 			m.Config.Versions = true
 			c := &snapshot.Containers[0]
 			c.Image = "registry.example/web:1.0.0"
+			if scenario == "unknown-arm" {
+				c.Architecture, c.Variant = "arm", ""
+			}
 			if scenario == "throttled" {
 				other := *c
 				other.ID, other.Image = "two", "registry.example/db:1.0.0"
@@ -165,6 +168,8 @@ func TestVersionDiscoveryBoundsAndOwnership(t *testing.T) {
 			want := int32(1)
 			if scenario == "pagination" {
 				want = 4
+			} else if scenario == "unknown-arm" {
+				want = 0
 			}
 			if pages.Load() != want {
 				t.Fatalf("unexpected requests: %d", pages.Load())
