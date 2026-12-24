@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -107,5 +108,24 @@ func TestDeploymentRechecksReplicasAfterPreparation(t *testing.T) {
 				t.Fatalf("changed selection reached Compose up: %t, %v", deployed, err)
 			}
 		})
+	}
+}
+
+func TestDeploymentRejectsScaleChangeDuringPull(t *testing.T) {
+	f := newFixture(t)
+	pulled, deployed := false, false
+	f.e.Run = func(ctx context.Context, dir string, out io.Writer, args ...string) error {
+		if args[0] == "compose" {
+			if i := slices.Index(args, "--output"); pulled && i >= 0 {
+				return os.WriteFile(args[i+1], []byte(`{"services":{"web":{"image":"example:latest","deploy":{"replicas":0}}}}`), 0600)
+			}
+			pulled = pulled || slices.Contains(args, "pull")
+			deployed = deployed || slices.Contains(args, "up")
+		}
+		return f.run(ctx, dir, out, args...)
+	}
+	err := f.e.Execute(t.Context(), Action{Kind: "container", ID: testID, Scope: "service", Operation: "upgrade"}, io.Discard)
+	if !pulled || deployed || err == nil {
+		t.Fatalf("changed Compose scale reached up: pulled=%v deployed=%v err=%v", pulled, deployed, err)
 	}
 }
