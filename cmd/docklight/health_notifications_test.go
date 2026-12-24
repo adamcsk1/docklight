@@ -219,12 +219,13 @@ func TestHealthRetirementDuringDelivery(t *testing.T) {
 }
 
 func TestHealthOfflineAfterDelayedStartup(t *testing.T) {
-	for _, mode := range []string{"missing checkpoint", "fresh snapshot during retry"} {
+	for _, mode := range []string{"missing checkpoint", "fresh snapshot during retry", "snapshot before retry", "offline during retry"} {
 		t.Run(mode, func(t *testing.T) {
 			f := delayedStartup(t, mode)
 			f.cfg.HealthNotifications = true
 			f.cfg.Updates.SMTP.Host, f.cfg.Updates.MQTT.Broker = "smtp.example", "ssl://mqtt.example:8883"
-			for range 3 {
+			f.tick(t, "")
+			for range 2 {
 				f.collectFleet(t.Context())
 				if err := f.sample(); err != nil {
 					t.Fatal(err)
@@ -473,11 +474,12 @@ func checkOfflineDelivery(t *testing.T, f *incidentFixture, id string) {
 }
 
 func TestHealthOfflineRetryAfterIdentityReverts(t *testing.T) {
-	t.Run("same process", func(t *testing.T) { checkOfflineRetryAfterRevert(t, false) })
-	t.Run("restart before poll", func(t *testing.T) { checkOfflineRetryAfterRevert(t, true) })
+	for _, mode := range []string{"same process", "restart before poll", "Fleet only"} {
+		t.Run(mode, func(t *testing.T) { checkOfflineRetryAfterRevert(t, mode) })
+	}
 }
 
-func checkOfflineRetryAfterRevert(t *testing.T, restart bool) {
+func checkOfflineRetryAfterRevert(t *testing.T, mode string) {
 	a, agents, _ := maintenanceApp(t)
 	a.cfg.FleetInterval, a.cfg.HealthNotifications = time.Minute, true
 	a.cfg.Updates.SMTP.Host, a.cfg.Updates.MQTT.Broker = "smtp.example", "ssl://mqtt.example:8883"
@@ -489,14 +491,19 @@ func checkOfflineRetryAfterRevert(t *testing.T, restart bool) {
 	f.tick(t, "")
 	f.tick(t, "")
 	f.tick(t, hostOffline)
-	// Both maintenance checks finish before the next fleet poll or retry.
+	// Either Fleet or maintenance sees the move and return before delivery retries.
 	for _, id := range []string{"different-daemon", info.HostID} {
 		agents[1].mu.Lock()
 		agents[1].info.HostID = id
 		agents[1].mu.Unlock()
-		a.checkMaster(t.Context(), false)
+		if mode == "Fleet only" {
+			a.collectFleet(t.Context())
+			f.tick(t, hostOffline)
+		} else {
+			a.checkMaster(t.Context(), false)
+		}
 	}
-	if restart {
+	if mode == "restart before poll" {
 		normal := a.cfg.Hosts[1].client.Transport
 		failImageHost(a, 1, "offline")
 		f.restartUI(t)
