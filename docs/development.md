@@ -102,6 +102,8 @@ NODE_PATH=/tmp/docklight-browser/node_modules DOCKLIGHT_UI_BROWSER_TEST=1 \
 
 Optionally set `PLAYWRIGHT_BROWSER_CHANNEL=chrome` to use an installed Chrome browser, and `DOCKLIGHT_UI_SCREENSHOT_DIR` to retain screenshots outside the repository. Normal Go tests and Docker builds do not require Node or Playwright.
 
+Run `go test ./internal/management ./cmd/docklight -run 'TestFleet|TestSSH'` for fleet authentication, minimal Docker reads, ownership, transport, older agents and host isolation. The isolated integration test also checks the snapshot against a running Compose container.
+
 ## Isolated Docker integration tests
 
 Never run destructive integration tests against a real host. Create a disposable nested daemon:

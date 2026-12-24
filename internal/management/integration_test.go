@@ -58,6 +58,10 @@ func TestDockerIntegration(t *testing.T) {
 	id := docker("compose", "-p", project, "-f", file, "ps", "-q", "web")
 	e := &Engine{Root: root, DataDir: t.TempDir(), Run: run}
 	original := docker("inspect", "--format", "{{.Image}}", id)
+	fleet, err := e.fleetSnapshot(ctx)
+	if err != nil || fleet.Hostname != "docklight-isolated-test" || fleet.HostID == "" || len(fleet.Containers) != 1 || fleet.Containers[0].ID != id || fleet.Containers[0].Project != project || fleet.Containers[0].Diagnostics.StartedAt.IsZero() {
+		t.Fatalf("unexpected fleet snapshot: %+v, %v", fleet, err)
+	}
 	// Move the mutable tag to a genuinely different image without changing the container.
 	docker("pull", "busybox:1.37")
 	docker("tag", "busybox:1.37", "docklight-test-image:mutable")

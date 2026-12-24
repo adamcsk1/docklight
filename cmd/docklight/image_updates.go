@@ -103,6 +103,10 @@ func (app *App) imageUpdateLoop(ctx context.Context) {
 }
 
 func (app *App) imageUpdatesAllowed() bool {
+	return app.coordinatorVerified()
+}
+
+func (app *App) coordinatorVerified() bool {
 	master := app.masterHost()
 	if master == nil || !app.imageUpdateHostAllowed(master.ID, "") {
 		return false
@@ -113,16 +117,22 @@ func (app *App) imageUpdatesAllowed() bool {
 }
 
 func (app *App) imageUpdateHostAllowed(id, node string) bool {
+	info, _, _, ok := app.verifiedAgent(id)
+	return ok && (node == "" || info.State.NodeID == node)
+}
+
+func (app *App) verifiedAgent(id string) (management.MaintenanceInfo, uint64, uint64, bool) {
 	master := app.masterHost()
 	if master == nil {
-		return false
+		return management.MaintenanceInfo{}, 0, 0, false
 	}
 	app.verificationMu.RLock()
 	defer app.verificationMu.RUnlock()
 	v, checked := app.verification, app.verifiedAt
-	return !v.Conflict && v.VerifiedHosts[master.ID] && v.VerifiedHosts[id] &&
-		!checked.IsZero() && time.Since(checked) <= 2*time.Minute && !time.Now().Before(checked) &&
-		(node == "" || v.Infos[id].State.NodeID == node)
+	info := v.Infos[id]
+	return info, app.lastAgents[id].generation, v.checkID, info.HostID != "" && info.State.NodeID != "" && !v.Conflict &&
+		v.VerifiedHosts[master.ID] && v.VerifiedHosts[id] &&
+		!checked.IsZero() && time.Since(checked) <= 2*time.Minute && !time.Now().Before(checked)
 }
 
 func (app *App) populateImageUpdates(h *Host, d *PageData) {

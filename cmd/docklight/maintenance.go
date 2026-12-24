@@ -13,10 +13,12 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/http/httptrace"
 	"os"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"docklight/internal/management"
@@ -44,6 +46,7 @@ type maintenanceRun struct {
 	Steps                       []maintenanceStep
 }
 type masterView struct {
+	checkID       uint64
 	Selected      []string
 	Errors        map[string]string
 	Claim         management.MasterClaim
@@ -232,6 +235,14 @@ func (h *Host) maintenanceCall(ctx context.Context, method, path string, body, r
 	if err != nil {
 		return err
 	}
+	// A TLS peer can reject or stall the handshake before GotConn, without a typed TLS error.
+	var handshaking atomic.Bool
+	if req.URL.Scheme == "https" {
+		req = req.WithContext(httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+			TLSHandshakeStart: func() { handshaking.Store(true) },
+			GotConn:           func(httptrace.GotConnInfo) { handshaking.Store(false) },
+		}))
+	}
 	req.Header.Set("Authorization", "Bearer "+h.Token)
 	req.Header.Set("Content-Type", "application/json")
 	for k, v := range headers {
@@ -245,7 +256,7 @@ func (h *Host) maintenanceCall(ctx context.Context, method, path string, body, r
 		var certificateError *tls.CertificateVerificationError
 		var recordError tls.RecordHeaderError
 		var alertError tls.AlertError
-		if errors.As(err, &certificateError) || errors.As(err, &recordError) || errors.As(err, &alertError) {
+		if handshaking.Load() || errors.Is(err, http.ErrSchemeMismatch) || errors.As(err, &certificateError) || errors.As(err, &recordError) || errors.As(err, &alertError) {
 			return errMaintenanceTLS
 		}
 		if errors.Is(err, errSSHVerification) {
@@ -296,11 +307,43 @@ func (app *App) checkMasterSkipping(ctx context.Context, discovery bool, skipOff
 	return app.checkMasterSelected(ctx, discovery, skipOffline, nil)
 }
 
+func (v masterView) confirmsOwner(id string) bool {
+	owner := v.Infos[id].State.Owner
+	return v.Errors[id] == "" && owner.Coordinator == v.Claim.Coordinator && owner.Master == v.Claim.Master
+}
+
 func (app *App) checkMasterSelected(ctx context.Context, discovery bool, skipOffline map[string]bool, selected []string) masterView {
-	v := masterView{Infos: map[string]management.MaintenanceInfo{}, Errors: map[string]string{}, VerifiedHosts: map[string]bool{}, Selected: selected}
+	v := masterView{checkID: app.verificationID.Add(1), Infos: map[string]management.MaintenanceInfo{}, Errors: map[string]string{}, VerifiedHosts: map[string]bool{}, Selected: selected}
 	defer func() {
 		app.verificationMu.Lock()
-		app.verification, app.verifiedAt = v, time.Now()
+		checked := time.Now()
+		if app.cfg.FleetInterval > 0 {
+			if discovery && ctx.Err() == context.DeadlineExceeded && !v.Conflict {
+				// Keep only unchanged, confirmed owners until fallback finishes or the old check expires.
+				checked = app.verifiedAt
+				v.VerifiedHosts = make(map[string]bool)
+				for id, info := range v.Infos {
+					old := app.verification.Infos[id]
+					if app.verification.VerifiedHosts[id] && v.confirmsOwner(id) &&
+						old.HostID == info.HostID && old.State.NodeID == info.State.NodeID {
+						v.VerifiedHosts[id] = true
+					}
+				}
+			}
+			if app.lastAgents == nil {
+				app.lastAgents = make(map[string]fleetAgent)
+			}
+			// A route can change owners and change back between two fleet polls.
+			for id, info := range v.Infos {
+				last, known := app.lastAgents[id]
+				if known && (last.Docker != info.HostID || last.Node != info.State.NodeID) {
+					last.generation++
+				}
+				last.Docker, last.Node = info.HostID, info.State.NodeID
+				app.lastAgents[id] = last
+			}
+		}
+		app.verification, app.verifiedAt = v, checked
 		app.verificationMu.Unlock()
 	}()
 	master := app.masterHost()
@@ -448,8 +491,8 @@ func (app *App) checkMasterSelected(ctx context.Context, discovery bool, skipOff
 	if ctx.Err() != nil || v.Conflict {
 		v.VerifiedHosts = nil
 	} else {
-		for id, info := range v.Infos {
-			if v.Errors[id] == "" && info.State.Owner.Coordinator == v.Claim.Coordinator && info.State.Owner.Master == v.Claim.Master {
+		for id := range v.Infos {
+			if v.confirmsOwner(id) {
 				v.VerifiedHosts[id] = true
 			}
 		}
@@ -848,7 +891,8 @@ const maintenanceConfigChanged = "Configuration changed; verify the original hos
 func (app *App) maintenanceTick(parent context.Context) {
 	app.maintenanceMu.Lock()
 	defer app.maintenanceMu.Unlock()
-	ctx, cancel := context.WithTimeout(parent, 40*time.Second)
+	const budget = 40 * time.Second
+	ctx, cancel := context.WithTimeout(parent, budget)
 	defer cancel()
 	run, err := app.loadMaintenance()
 	if err != nil {
@@ -864,6 +908,14 @@ func (app *App) maintenanceTick(parent context.Context) {
 		app.saveRun(run)
 		return
 	}
+	refreshFleetOwnership := func() {
+		if app.cfg.FleetInterval > 0 && parent.Err() == nil {
+			// Renewal or discovery may have consumed the entire tick.
+			verify, stop := context.WithTimeout(parent, budget)
+			defer stop()
+			app.checkMaster(verify, false)
+		}
+	}
 	// Renew every locked host before discovery or polling can consume its lease.
 	for _, rh := range run.Hosts {
 		if rh.Locked {
@@ -871,6 +923,7 @@ func (app *App) maintenanceTick(parent context.Context) {
 			if err := h.maintenanceCommand(ctx, "renew", run.Claim, run.ID); err != nil {
 				run.stall(rh.ID + ": ownership renewal unavailable; reconnecting")
 				app.saveRun(run)
+				refreshFleetOwnership()
 				return
 			}
 		}
@@ -882,6 +935,9 @@ func (app *App) maintenanceTick(parent context.Context) {
 			run.Status = "attention"
 		}
 		app.saveRun(run)
+		if !v.Conflict && ctx.Err() != nil {
+			refreshFleetOwnership()
+		}
 		return
 	}
 	if v.Claim.Master != run.Claim.Master || v.Claim.Coordinator != run.Claim.Coordinator {

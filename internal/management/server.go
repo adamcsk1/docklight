@@ -97,6 +97,7 @@ func (s *Server) Handler() http.Handler {
 		_, _ = io.WriteString(w, "ok")
 	})
 	mux.HandleFunc("GET /v1/inventory", s.inventory)
+	mux.HandleFunc("GET /v1/fleet", s.fleet)
 	mux.HandleFunc("GET /v1/containers/{id}/logs", s.containerLogs)
 	mux.HandleFunc("GET /v1/image-updates", s.imageUpdates)
 	mux.HandleFunc("POST /v1/jobs", s.submit)
