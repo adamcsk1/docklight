@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -92,5 +94,31 @@ func TestRollbackSelection(t *testing.T) {
 				t.Fatalf("unexpected retention: %v %v", records, err)
 			}
 		})
+	}
+}
+
+func TestRollbackHiddenForInconsistentComposeTargets(t *testing.T) {
+	f := newFixture(t)
+	simulateUpgrade(f, "sha256:"+strings.Repeat("c", 64), "running")
+	if err := f.e.Execute(t.Context(), Action{Kind: "container", ID: testID, Operation: "upgrade", Scope: "service"}, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	replica := f.containers[0]
+	replica.ID = strings.Repeat("e", 64)
+	replica.Config.Labels = maps.Clone(replica.Config.Labels)
+	dir, err := os.MkdirTemp(f.e.Root, "other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	replica.Config.Labels[WorkingDirLabel] = dir
+	f.containers = append(f.containers, replica)
+	inv, err := f.e.Inventory(t.Context())
+	if err != nil || len(inv.Containers) != 2 {
+		t.Fatalf("inventory: %v", err)
+	}
+	for _, c := range inv.Containers {
+		if !c.ComposeAvailable || c.Rollback != nil {
+			t.Fatalf("rollback offered across different Compose directories: %+v", c.Rollback)
+		}
 	}
 }

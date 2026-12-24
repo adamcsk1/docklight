@@ -175,3 +175,45 @@ func TestVersionDiscoveryBoundsAndOwnership(t *testing.T) {
 		})
 	}
 }
+
+func TestVersionListingStaysInRequestedRepository(t *testing.T) {
+	var pages atomic.Int32
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/tags/list") {
+			pages.Add(1)
+			if r.URL.Path == "/v2/web/tags/list" {
+				w.Header().Set("Link", `</v2/other/tags/list?last=1.0.0>; rel="next"`)
+			}
+		}
+		fmt.Fprint(w, `{"tags":["1.0.0"]}`)
+	})
+	r := Registry{Transport: registryFixtureTransport(t, map[string]http.Handler{"registry.example": handler}), Keychain: testKeychain{authn.Anonymous}}
+	ref, _ := name.NewTag("registry.example/web:1.0.0")
+	if _, err := r.tags(t.Context(), ref.Context(), func() bool { return true }); err == nil || pages.Load() != 1 {
+		t.Fatalf("followed unrelated repository: requests=%d error=%v", pages.Load(), err)
+	}
+}
+
+func TestVersionDiscoveryARMVariants(t *testing.T) {
+	transport := registryFixtureTransport(t, map[string]http.Handler{"registry.example": registry.New()})
+	r := Registry{Transport: transport, Keychain: testKeychain{authn.Anonymous}}
+	for _, tc := range []struct {
+		arch, deployed, candidate string
+		match                     bool
+	}{
+		{"arm", "", "", false},
+		{"arm", "v7", "", false},
+		{"arm64", "v8", "", true},
+		{"arm64", "", "v8", true},
+		{"arm64", "", "v9", false},
+	} {
+		ref, _ := name.NewTag("registry.example/web:1.1.0")
+		if err := remote.Write(ref, configImage(t, tc.arch, tc.candidate, "candidate"), remote.WithTransport(transport)); err != nil {
+			t.Fatal(err)
+		}
+		_, err := r.resolve(t.Context(), ref.Name(), "linux", tc.arch, tc.deployed, false, true)
+		if (err == nil) != tc.match {
+			t.Errorf("%+v: %v", tc, err)
+		}
+	}
+}

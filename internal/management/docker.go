@@ -235,9 +235,9 @@ func (e *Engine) Inventory(ctx context.Context) (Inventory, error) {
 	// Capability discovery must not consume the Docker snapshot's deadline.
 	discoveryCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	e.enrichContainers(discoveryCtx, containers, &inv)
+	targets := e.enrichContainers(discoveryCtx, containers, &inv)
 	if len(retained) != 0 {
-		e.addRollbackTargets(containers, &inv, retained)
+		retained.addRollbackTargets(targets, &inv)
 	}
 	sort.Slice(inv.Containers, func(i, j int) bool {
 		a, b := inv.Containers[i], inv.Containers[j]
@@ -246,12 +246,13 @@ func (e *Engine) Inventory(ctx context.Context) (Inventory, error) {
 	return inv, nil
 }
 
-func (e *Engine) enrichContainers(ctx context.Context, containers []inspectContainer, inv *Inventory) {
+func (e *Engine) enrichContainers(ctx context.Context, containers []inspectContainer, inv *Inventory) []composeTarget {
 	type discovery struct {
 		services map[string]composeService
 		err      error
 	}
 	projects := map[string]discovery{}
+	targets := make([]composeTarget, len(containers))
 	for i, c := range containers {
 		view := &inv.Containers[i]
 		view.Diagnostics = c.diagnostics()
@@ -265,6 +266,7 @@ func (e *Engine) enrichContainers(ctx context.Context, containers []inspectConta
 		if err != nil {
 			continue
 		}
+		targets[i] = t
 		key, _ := json.Marshal(t)
 		d, ok := projects[string(key)]
 		if !ok {
@@ -283,13 +285,14 @@ func (e *Engine) enrichContainers(ctx context.Context, containers []inspectConta
 			view.Buildable = service.Build != nil
 		}
 	}
+	return targets
 }
 
 func (e *Engine) inventory(ctx context.Context, containers []inspectContainer) (Inventory, retention, error) {
 	var inv Inventory
 	retained, err := e.retainedImages()
 	if err != nil {
-		return inv, nil, err
+		inv.RetentionError = err.Error()
 	}
 	protectedImages := map[string]bool{}
 	for _, pairs := range retained {
@@ -356,7 +359,7 @@ func (e *Engine) inventory(ctx context.Context, containers []inspectContainer) (
 					r.Name = item.ID
 				}
 				r.UsedBy = images[item.ID]
-				r.Protected = protectedImages[item.ID]
+				r.Protected = inv.RetentionError != "" || protectedImages[item.ID]
 			case "volume":
 				r.ID = item.Name
 				r.UsedBy = volumes[item.Name]
