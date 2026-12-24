@@ -96,9 +96,23 @@ func (r Registry) options(ctx context.Context) []remote.Option {
 	return []remote.Option{remote.WithContext(ctx), remote.WithAuthFromKeychain(keychain), remote.WithUserAgent("docklight-image-updates"), remote.WithTransport(boundedTransport{transport})}
 }
 
+func versionVariant(architecture, variant string) string {
+	// OCI allows the default arm64/v8 variant to be omitted.
+	if architecture == "arm64" && variant == "" {
+		return "v8"
+	}
+	return variant
+}
+
 func (r Registry) resolve(ctx context.Context, image, os, architecture, variant string, manifestDigest, discovery bool) (string, error) {
 	if os == "" || architecture == "" || strings.Contains(image, "@") || strings.HasPrefix(image, "sha256:") {
 		return "", errors.New("Image tag or deployed platform unavailable")
+	}
+	if discovery {
+		if architecture == "arm" && variant == "" {
+			return "", errPlatform
+		}
+		variant = versionVariant(architecture, variant)
 	}
 	ref, err := name.NewTag(image, name.WeakValidation)
 	if err != nil || ref.Context().Registry.Scheme() != "https" {
@@ -135,7 +149,11 @@ func (r Registry) resolve(ctx context.Context, image, os, architecture, variant 
 				}
 				continue
 			}
-			if p.OS == os && p.Architecture == architecture && (variant == "" || p.Variant == variant) {
+			childVariant := p.Variant
+			if discovery {
+				childVariant = versionVariant(p.Architecture, childVariant)
+			}
+			if p.OS == os && p.Architecture == architecture && (variant == "" || childVariant == variant) {
 				matches = append(matches, child)
 			}
 		}
@@ -179,7 +197,7 @@ func (r Registry) resolve(ctx context.Context, image, os, architecture, variant 
 		if got == "" {
 			got = indexVariant
 		}
-		if got != variant && !(architecture == "arm64" && variant == "" && got == "v8") {
+		if versionVariant(architecture, got) != variant {
 			return "", errPlatform
 		}
 	}

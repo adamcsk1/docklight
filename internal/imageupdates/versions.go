@@ -3,6 +3,7 @@ package imageupdates
 import (
 	"context"
 	"errors"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -56,6 +57,12 @@ func (r Registry) tags(ctx context.Context, repo name.Repository, allowed func()
 		result, err := list.Next(ctx)
 		if err != nil {
 			return nil, registryError(err)
+		}
+		if result.Next != "" {
+			next, err := url.Parse(result.Next)
+			if err != nil || next.Scheme != "https" || next.Host != repo.RegistryStr() || next.User != nil || next.Path != "/v2/"+repo.RepositoryStr()+"/tags/list" {
+				return nil, errors.New("unexpected version listing location")
+			}
 		}
 		if len(tags)+len(result.Tags) > 2000 {
 			return nil, errors.New("version listing too large")
