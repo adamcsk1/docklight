@@ -22,6 +22,7 @@ type fleetHost struct {
 	management.FleetSnapshot
 	Checked, Seen time.Time
 	Status        string
+	aliases       []string
 	verifyFrom    uint64
 	generation    uint64
 	unverified    *fleetAgent
@@ -234,8 +235,12 @@ func (app *App) fleetHosts(now time.Time) []fleetHost {
 		app.alignFleetIdentity(&row)
 		if row.HostID != "" {
 			if index, exists := byDocker[row.HostID]; exists {
-				if row.aliasPriority() > hosts[index].aliasPriority() {
-					hosts[index] = row
+				current := &hosts[index]
+				if row.aliasPriority() > current.aliasPriority() {
+					row.aliases = append(current.aliases, current.ID)
+					*current = row
+				} else {
+					current.aliases = append(current.aliases, row.ID)
 				}
 				continue
 			}

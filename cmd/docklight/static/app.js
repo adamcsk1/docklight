@@ -11,6 +11,7 @@ function initGroups(root, states = new Map(), signal) {
       // Browser storage can be disabled; native accordions still work.
     }
     if (states.has(group.dataset.project)) group.open = states.get(group.dataset.project);
+    if (location.hash.startsWith("#container-") && group.querySelector("strong:target")) group.open = true;
     group.addEventListener("toggle", () => {
       try {
         localStorage.setItem(key, group.open ? "open" : "closed");
@@ -638,6 +639,44 @@ function initPage(states, accepted = false) {
   initGroups(document, states, signal);
   initLogs(signal);
   const uiStatus = document.querySelector("[data-ui-status]");
+  const fleet = document.querySelector("[data-fleet-results]");
+  if (fleet) {
+    const refresh = async () => {
+      try {
+        if (document.hidden || fleet.contains(document.activeElement)) return;
+        const response = await fetch(location.href, { cache: "no-store" });
+        if (loginRedirect(response)) return;
+        const page = parsePage(await response.text());
+        const next = page.querySelector("[data-fleet-results]");
+        if (signal.aborted || fleet.contains(document.activeElement)) return;
+        if (!response.ok || !next) throw new Error();
+        const previous = document.querySelector("[data-master-conflict]");
+        const conflict = page.querySelector("[data-master-conflict]");
+        if (previous?.textContent !== conflict?.textContent) {
+          previous?.remove();
+          if (conflict) document.querySelector(".fleet-filters").before(conflict);
+          fleet.closest("[data-dashboard]").toggleAttribute("data-dashboard-error", !!conflict);
+          const link = document.querySelector("[data-maintenance-link]");
+          const nextLink = page.querySelector("[data-maintenance-link]");
+          if (link === document.activeElement) document.querySelector("h1").focus({ preventScroll: true });
+          link?.remove();
+          if (nextLink) document.querySelector(".nav").append(nextLink);
+        }
+        const expanded = new Map([...fleet.querySelectorAll("[data-fleet-host]")].map(host => [host.dataset.fleetHost, host.open]));
+        for (const host of next.querySelectorAll("[data-fleet-host]")) {
+          if (expanded.has(host.dataset.fleetHost)) host.open = expanded.get(host.dataset.fleetHost);
+        }
+        fleet.replaceChildren(...next.childNodes);
+        showStatus("");
+      } catch {
+        if (!signal.aborted) showStatus("Fleet refresh failed. Showing the previous snapshot.");
+      } finally {
+        later(refresh, Number(fleet.dataset.interval));
+      }
+    };
+    later(refresh, Number(fleet.dataset.interval));
+    return dispose;
+  }
   const setBuildCommit = (component, commit) => {
     if (signal.aborted) return;
     commit ||= "unknown";
