@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 )
@@ -68,7 +69,7 @@ func (records retention) target(t composeTarget, service, current string, ids []
 	return &RollbackTarget{ImageID: previous, Selection: fmt.Sprintf("%x", sha256.Sum256(selection))}
 }
 
-func (e *Engine) addRollbackTargets(containers []inspectContainer, inv *Inventory, records retention) {
+func (records retention) addRollbackTargets(targets []composeTarget, inv *Inventory) {
 	local := map[string]bool{}
 	for _, resource := range inv.Resources {
 		if resource.Kind == "image" {
@@ -84,19 +85,16 @@ func (e *Engine) addRollbackTargets(containers []inspectContainer, inv *Inventor
 	}
 	for _, group := range groups {
 		first := inv.Containers[group[0]]
+		t := targets[group[0]]
 		var ids []string
 		for _, i := range group {
 			c := inv.Containers[i]
-			if c.Protected || !c.ComposeAvailable || c.BuildError != "" || c.ImageID != first.ImageID {
+			if c.Protected || !c.ComposeAvailable || c.BuildError != "" || c.ImageID != first.ImageID || !reflect.DeepEqual(t, targets[i]) {
 				break
 			}
 			ids = append(ids, c.ID)
 		}
 		if len(ids) != len(group) {
-			continue
-		}
-		t, err := e.composeTarget(containers[group[0]])
-		if err != nil {
 			continue
 		}
 		if target := records.target(t, first.Service, first.ImageID, ids); target != nil && local[target.ImageID] {
