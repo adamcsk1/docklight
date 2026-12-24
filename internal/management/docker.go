@@ -189,8 +189,8 @@ type imageDescriptor struct {
 	Platform          *struct{ OS, Architecture, Variant string }
 }
 
-func (e *Engine) containers(ctx context.Context) ([]inspectContainer, error) {
-	text, err := e.capture(ctx, "container", "ls", "-aq", "--no-trunc")
+func (e *Engine) containers(ctx context.Context, filters ...string) ([]inspectContainer, error) {
+	text, err := e.capture(ctx, append([]string{"container", "ls", "-aq", "--no-trunc"}, filters...)...)
 	if err != nil {
 		return nil, err
 	}

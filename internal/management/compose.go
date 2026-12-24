@@ -17,7 +17,10 @@ type composeTarget struct {
 }
 
 type composeService struct {
-	Build json.RawMessage `json:"build"`
+	Build  json.RawMessage         `json:"build"`
+	Image  string                  `json:"image"`
+	Scale  *int                    `json:"scale"`
+	Deploy struct{ Replicas *int } `json:"deploy"`
 }
 
 func (e *Engine) composeServices(ctx context.Context, t composeTarget) (map[string]composeService, error) {

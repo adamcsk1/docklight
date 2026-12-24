@@ -1,0 +1,74 @@
+package management
+
+import (
+	"bytes"
+	"context"
+	"io"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+func afterUp(f *fixture, change func()) {
+	run := f.e.Run
+	f.e.Run = func(ctx context.Context, dir string, out io.Writer, args ...string) error {
+		err := run(ctx, dir, out, args...)
+		if err == nil && args[0] == "compose" && slices.Contains(args, "up") {
+			change()
+		}
+		return err
+	}
+}
+
+func TestDeploymentVerifiesEveryReplica(t *testing.T) {
+	for _, issue := range []string{"missing", "extra", "wrong image", "exited", "unhealthy", "missing health", "old replica"} {
+		t.Run(issue, func(t *testing.T) {
+			f := newFixture(t)
+			second := f.containers[0]
+			second.ID = strings.Repeat("c", 64)
+			f.containers = append(f.containers, second)
+			op := "upgrade"
+			if issue == "old replica" {
+				op = "recreate"
+			}
+			afterUp(f, func() {
+				c := &f.containers[1]
+				switch issue {
+				case "missing":
+					f.containers = f.containers[:1]
+				case "extra":
+					second.ID = strings.Repeat("d", 64)
+					f.containers = append(f.containers, second)
+				case "wrong image":
+					c.Image = "sha256:" + strings.Repeat("e", 64)
+				case "exited":
+					c.State.Status = "exited"
+				case "unhealthy":
+					c.State.Health = &struct{ Status string }{"unhealthy"}
+				case "missing health":
+					c.Config.Healthcheck = &struct{ Test []string }{[]string{"CMD", "true"}}
+				case "old replica":
+					c.ID = second.ID
+				}
+			})
+			err := f.e.Execute(t.Context(), Action{Kind: "container", Operation: op, ID: testID, Scope: "service"}, io.Discard)
+			if err == nil || !strings.Contains(err.Error(), "verification") {
+				t.Fatalf("unverified deployment: %v", err)
+			}
+		})
+	}
+}
+
+func TestDeploymentWaitsForHealthWithinJobDeadline(t *testing.T) {
+	f := newFixture(t)
+	f.buildable = map[string]bool{"web": true}
+	afterUp(f, func() { f.containers[0].State.Health = &struct{ Status string }{"starting"} })
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+	var out bytes.Buffer
+	err := f.e.Execute(ctx, Action{Kind: "container", Operation: "build", ID: testID, Scope: "service"}, &out)
+	if err == nil || ctx.Err() == nil || !strings.Contains(out.String(), "Verifying") {
+		t.Fatalf("starting treated as ready or deadline lost: %v, %s", err, out.String())
+	}
+}

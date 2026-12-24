@@ -84,6 +84,10 @@ func (f *fixture) run(ctx context.Context, dir string, out io.Writer, args ...st
 	if len(args) > 1 && args[1] == "inspect" {
 		switch args[0] {
 		case "image":
+			if args[2] == "--format" {
+				_, err := fmt.Fprintln(out, f.containers[0].Image)
+				return err
+			}
 			return write([]map[string]any{{"ID": f.containers[0].Image, "RepoTags": []string{"example:latest"}}, {"ID": "unused-image", "RepoTags": []string{"unused:latest"}}})
 		case "volume":
 			return write([]map[string]string{{"Name": "used-volume"}, {"Name": "unused-volume"}})
@@ -92,6 +96,11 @@ func (f *fixture) run(ctx context.Context, dir string, out io.Writer, args ...st
 		}
 	}
 	if args[0] == "compose" {
+		if slices.Contains(args, "--force-recreate") {
+			for i := range f.containers {
+				f.containers[i].ID = fmt.Sprintf("%064x", i+1)
+			}
+		}
 		for i, arg := range args {
 			if arg == "--output" {
 				if f.failConfig {
@@ -312,7 +321,12 @@ func TestRecreatePinsExactImageAndNeverPullsBuildsOrDowns(t *testing.T) {
 			}
 		}
 	}
-	last := strings.Join(f.calls[len(f.calls)-1], " ")
+	last := ""
+	for _, call := range f.calls {
+		if slices.Contains(call, "up") {
+			last = strings.Join(call, " ")
+		}
+	}
 	for _, flag := range []string{"--force-recreate", "--no-build", "--pull never", "--no-deps"} {
 		if !strings.Contains(last, flag) {
 			t.Fatalf("missing %s: %s", flag, last)
@@ -320,7 +334,7 @@ func TestRecreatePinsExactImageAndNeverPullsBuildsOrDowns(t *testing.T) {
 	}
 	// Compose records the now-removed override; subsequent actions must still work.
 	f.containers[0].Config.Labels[FilesLabel] += "," + filepath.Join(f.e.DataDir, "recreate-old.json")
-	if err := f.e.Execute(context.Background(), Action{Kind: "container", ID: testID, Operation: "upgrade", Scope: "service"}, io.Discard); err != nil {
+	if err := f.e.Execute(context.Background(), Action{Kind: "container", ID: f.containers[0].ID, Operation: "upgrade", Scope: "service"}, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 }
