@@ -25,6 +25,7 @@ type fleetHost struct {
 	aliases       []string
 	verifyFrom    uint64
 	generation    uint64
+	unverified    *fleetAgent
 }
 
 const (
@@ -148,7 +149,12 @@ func (app *App) readFleet(ctx context.Context, h *Host, row *fleetHost) string {
 		return fleetUnsupported
 	}
 	if s.HostID != row.HostID || s.NodeID != row.NodeID {
-		row.verifyFrom = app.verificationID.Load() + 1
+		// Repeated claims must not keep outrunning a slower ownership check.
+		claim := fleetAgent{Docker: s.HostID, Node: s.NodeID}
+		if row.HostID != "" || row.unverified == nil || *row.unverified != claim {
+			row.verifyFrom = app.verificationID.Load() + 1
+			row.unverified = &claim
+		}
 		row.FleetSnapshot, row.Seen = management.FleetSnapshot{}, time.Time{}
 	}
 	generation, checkID, ok := app.fleetIdentity(h.ID, s)
@@ -166,7 +172,7 @@ func (app *App) readFleet(ctx context.Context, h *Host, row *fleetHost) string {
 		seen[c.ID] = true
 	}
 	row.FleetSnapshot, row.Seen = s, time.Now().UTC()
-	row.verifyFrom = 0
+	row.verifyFrom, row.unverified = 0, nil
 	return fleetOnline
 }
 
