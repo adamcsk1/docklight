@@ -56,6 +56,7 @@
 {{$readOnly := or .Blocked .Error}}
 <div data-inventory data-inventory-url="{{.Base}}/inventory?host={{.HostID}}&amp;view={{.View}}" data-agent-commit="{{.AgentCommit}}" data-ui-commit="{{.UICommit}}" data-containers="{{len .Inventory.Containers}}" data-resources="{{len .Inventory.Resources}}">
 {{if ne .View "maintenance"}}<p class="form-hint" data-image-update-summary>{{.UpdatesSummary}}</p>{{end}}
+{{with .Inventory.RetentionError}}<p role="alert">Image retention unavailable: {{.}}. Restore the agent's retention file before upgrading, building or removing images.</p>{{end}}
 <section class="resource-section" id="containers" aria-labelledby="containers-title" {{if .View}}hidden{{end}}>
   <div class="section-head"><h2 id="containers-title" tabindex="-1">Containers</h2><span class="badge">{{len .Inventory.Containers}} total</span></div>
    <p class="form-hint">Recreate preserves exact current images. Upgrade pulls registry images only. Build compiles local images, then deploys only after success. Stop containers before deletion; volumes and Compose files are preserved.</p>
@@ -191,7 +192,7 @@
     {{range .Items}}
     <article class="resource-row resource-row-cleanup" role="row">
       <div role="cell" class="resource-break"><span class="cell-label" aria-hidden="true">name</span><strong>{{.Name}}</strong>{{if ne .ID .Name}}<p class="muted resource-id">{{.ID}}</p>{{end}}{{if eq .Kind "image"}}{{range index $.ResourceUpdates .ID}}{{template "image_update" .}}{{end}}{{end}}</div>
-      <div role="cell" class="resource-users"><span class="cell-label" aria-hidden="true">used by</span>{{range .UsedBy}}<span class="resource-break">{{.}}</span>{{else}}{{if not .Protected}}<span class="badge badge-unused">unused</span>{{end}}{{end}}{{if .Protected}}<span class="muted">{{if eq .Kind "image"}}retained for rollback{{else}}protected resource{{end}}</span>{{end}}</div>
+      <div role="cell" class="resource-users"><span class="cell-label" aria-hidden="true">used by</span>{{range .UsedBy}}<span class="resource-break">{{.}}</span>{{else}}{{if not .Protected}}<span class="badge badge-unused">unused</span>{{end}}{{end}}{{if .Protected}}<span class="muted">{{if and (eq .Kind "image") (not $.Inventory.RetentionError)}}retained for rollback{{else}}protected resource{{end}}</span>{{end}}</div>
       <div role="cell"><span class="cell-label" aria-hidden="true">actions</span>
         {{if or .UsedBy .Protected $readOnly}}<span class="badge badge-muted">read-only</span>{{else}}
         <form class="cleanup-actions" method="post" action="{{$.Base}}/action" aria-label="Delete {{.Kind}} {{.Name}}">

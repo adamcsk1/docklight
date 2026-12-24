@@ -41,10 +41,11 @@ type Resource struct {
 }
 
 type Inventory struct {
-	Commit       string
-	Capabilities Capabilities `json:",omitzero"`
-	Containers   []Container
-	Resources    []Resource
+	Commit         string
+	RetentionError string       `json:",omitempty"`
+	Capabilities   Capabilities `json:",omitzero"`
+	Containers     []Container
+	Resources      []Resource
 }
 
 // Capabilities advertises optional agent operations. Older agents omit it.

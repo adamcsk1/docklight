@@ -434,6 +434,9 @@ func TestUnusedDeletionAndStoppedContainerPreserveVolumes(t *testing.T) {
 				t.Fatal(err)
 			}
 			want := []string{kind, "rm", id}
+			if kind == "image" {
+				want = []string{kind, "rm", "--no-prune", id}
+			}
 			got := f.calls[len(f.calls)-1]
 			if !reflect.DeepEqual(got, want) {
 				t.Fatalf("got %v want %v", got, want)

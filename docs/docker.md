@@ -402,6 +402,8 @@ Before Upgrade or Build replaces a service image, the agent records its previous
 
 Single-image and bulk cleanup both honor these records across agent restarts. Keep the agent data volume persistent. This protects against Docklight cleanup only: external Docker image removal or pruning can still delete a retained image. Retention uses disk space on the agent host; it does not copy image layers or back up volumes.
 
+If the retention file is unreadable or damaged, the agent blocks image removal and image replacement. Other resources stay visible. Stop the agent and restore `retained-images.json` from a known good backup before retrying.
+
 ## Image update detection and notifications
 
 Image checks are **disabled by default**. Enable them only on the coordinating UI that has one `master: true` host in `hosts.yml`. No extra container is required. The UI queries every configured agent (including the master host) through authenticated `GET /v1/image-updates`, then checks registries itself. Child agents do not schedule checks, contact registries for detection, or send notifications. Upgrade both the UI and agents; older or unreachable agents show unknown status rather than current status. Master ownership must have been verified recently and no master conflict may be present before checks or delivery start.
