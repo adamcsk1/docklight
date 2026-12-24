@@ -217,7 +217,15 @@ func (e *Engine) Execute(ctx context.Context, a Action, out io.Writer) error {
 			if err = e.Run(ctx, t.Dir, out, append(append([]string{}, args...), append(step, services...)...)...); err != nil {
 				return err
 			}
+			// Compose reads the files again for up, potentially hours after build started.
+			latest, err := e.composeServices(ctx, t)
+			if err != nil {
+				return err
+			}
 			for _, service := range services {
+				if definition, ok := latest[service]; !ok || !reflect.DeepEqual(definition, config[service]) {
+					return fmt.Errorf("%s: Compose image, build or scale changed; refresh and retry", service)
+				}
 				ref := config[service].Image
 				if ref == "" && a.Operation == "build" {
 					ref = t.Project + "-" + service

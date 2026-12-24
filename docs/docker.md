@@ -381,7 +381,7 @@ Build uses normal Docker caching; it does not force a base-image pull, disable c
 
 Build jobs allow two hours instead of the usual ten minutes. Mutations remain serialized per host while a build runs. Build does not apply to protected management containers: their dedicated Update action remains registry-based.
 
-Before running `up`, the agent checks that the original replicas are still present and that no new replica has joined the selection during preparation.
+Before running `up`, the agent checks that the original replicas are still present and that no new replica has joined the selection. After a pull or build it also checks that the selected services' image references, build definitions and replica settings have not changed during preparation.
 
 After **Upgrade**, **Build** or **Recreate**, the agent checks every selected service replica against the prepared local image ID and the expected replica count. It follows explicit Compose scaling or preserves the existing count, excluding one-off tasks. It rejects zero replicas. Recreate also requires new container IDs. Docker health checks must become healthy within two minutes or the remaining job deadline, whichever comes first. Without a health check, the agent verifies running state and image identity across two observations, not application readiness. A verification failure marks the job failed; inspect the deployed containers before retrying. Docklight does not automatically roll back.
 
