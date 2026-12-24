@@ -191,7 +191,7 @@
     {{range .Items}}
     <article class="resource-row resource-row-cleanup" role="row">
       <div role="cell" class="resource-break"><span class="cell-label" aria-hidden="true">name</span><strong>{{.Name}}</strong>{{if ne .ID .Name}}<p class="muted resource-id">{{.ID}}</p>{{end}}{{if eq .Kind "image"}}{{range index $.ResourceUpdates .ID}}{{template "image_update" .}}{{end}}{{end}}</div>
-      <div role="cell" class="resource-users"><span class="cell-label" aria-hidden="true">used by</span>{{range .UsedBy}}<span class="resource-break">{{.}}</span>{{else}}<span class="badge badge-unused">unused</span>{{end}}{{if .Protected}}<span class="muted">protected resource</span>{{end}}</div>
+      <div role="cell" class="resource-users"><span class="cell-label" aria-hidden="true">used by</span>{{range .UsedBy}}<span class="resource-break">{{.}}</span>{{else}}{{if not .Protected}}<span class="badge badge-unused">unused</span>{{end}}{{end}}{{if .Protected}}<span class="muted">{{if eq .Kind "image"}}retained for rollback{{else}}protected resource{{end}}</span>{{end}}</div>
       <div role="cell"><span class="cell-label" aria-hidden="true">actions</span>
         {{if or .UsedBy .Protected $readOnly}}<span class="badge badge-muted">read-only</span>{{else}}
         <form class="cleanup-actions" method="post" action="{{$.Base}}/action" aria-label="Delete {{.Kind}} {{.Name}}">

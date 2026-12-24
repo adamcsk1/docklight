@@ -244,6 +244,13 @@ func (e *Engine) Execute(ctx context.Context, a Action, out io.Writer) error {
 			up = append(up, "--force-recreate")
 		}
 		up = append(up, services...)
+		var retained retention
+		if a.Operation == "upgrade" || a.Operation == "build" {
+			retained, err = e.retainBeforeDeploy(t, selected, images)
+			if err != nil {
+				return fmt.Errorf("cannot protect previous images: %w", err)
+			}
+		}
 		if err := e.Run(ctx, t.Dir, out, append(args, up...)...); err != nil {
 			return err
 		}
@@ -251,7 +258,7 @@ func (e *Engine) Execute(ctx context.Context, a Action, out io.Writer) error {
 		if err := e.verifyDeployment(ctx, t, images, replicas, replaced, out); err != nil {
 			return fmt.Errorf("deployment verification failed: %w", err)
 		}
-		return nil
+		return e.finishRetention(t, images, retained)
 	}
 	return errors.New("unsupported action")
 }

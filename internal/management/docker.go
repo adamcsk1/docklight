@@ -284,6 +284,16 @@ func (e *Engine) enrichContainers(ctx context.Context, containers []inspectConta
 
 func (e *Engine) inventory(ctx context.Context, containers []inspectContainer) (Inventory, error) {
 	var inv Inventory
+	retained, err := e.retainedImages()
+	if err != nil {
+		return inv, err
+	}
+	protectedImages := map[string]bool{}
+	for _, pairs := range retained {
+		for _, id := range pairs {
+			protectedImages[id] = true
+		}
+	}
 	images, volumes, networks := map[string][]string{}, map[string][]string{}, map[string][]string{}
 	for _, c := range containers {
 		name := strings.TrimPrefix(c.Name, "/")
@@ -343,6 +353,7 @@ func (e *Engine) inventory(ctx context.Context, containers []inspectContainer) (
 					r.Name = item.ID
 				}
 				r.UsedBy = images[item.ID]
+				r.Protected = protectedImages[item.ID]
 			case "volume":
 				r.ID = item.Name
 				r.UsedBy = volumes[item.Name]

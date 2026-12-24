@@ -140,6 +140,9 @@ func TestDockerIntegration(t *testing.T) {
 	if got := docker("inspect", "--format", "{{.Image}}", newID); got == original {
 		t.Fatal("upgrade kept old image")
 	}
+	if err = e.Execute(ctx, Action{Kind: "image", ID: original, Operation: "delete", Confirmed: true}, &output); err == nil {
+		t.Fatal("deleted previous working image")
+	}
 	if err = e.Execute(ctx, Action{Kind: "container", ID: newID, Operation: "stop"}, &output); err != nil {
 		t.Fatal(err)
 	}
