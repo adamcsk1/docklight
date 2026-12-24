@@ -289,6 +289,7 @@ func TestFleetSnapshotDisprovesAliasBeforeMaintenance(t *testing.T) {
 	}
 	a.cfg.Hosts[1].client.Transport = normal
 	a.verification.Infos["remote"] = replacement
+	a.verification.checkID = a.verificationID.Add(1)
 	a.collectFleet(t.Context())
 	if row := a.fleetHosts(time.Now())[1]; row.Status != fleetOnline || row.HostID != replacement.HostID {
 		t.Fatal("verified replacement did not resume collection", row)
@@ -411,6 +412,11 @@ func checkContradictorySnapshot(t *testing.T, initial string) {
 	h.client.Transport = normal
 	if rows := a.fleetHosts(time.Now()); len(rows) != 2 || rows[1].HostID != "" || !rows[1].Seen.IsZero() {
 		t.Fatal("old verification reattached a contradicted route")
+	}
+	// The original agent answers again before a new ownership check starts.
+	a.collectFleet(t.Context())
+	if row := a.fleet[1]; row.Status != fleetUnverified || row.HostID != "" || !row.Seen.IsZero() {
+		t.Fatal("old verification authorized a returning agent", row)
 	}
 	if v := a.checkMaster(t.Context(), false); !v.VerifiedHosts["remote"] {
 		t.Fatal(v.Error)
