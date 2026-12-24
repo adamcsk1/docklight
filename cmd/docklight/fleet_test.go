@@ -75,6 +75,10 @@ func fleetApp(t *testing.T) *App {
 	return a
 }
 
+func (app *App) fleetHosts(now time.Time) []fleetHost {
+	return distinctFleetHosts(app.fleetEndpoints(now))
+}
+
 func TestFleetHostIsolation(t *testing.T) {
 	a := fleetApp(t)
 	first := a.fleetHosts(time.Now())

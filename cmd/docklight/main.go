@@ -38,6 +38,8 @@ type App struct {
 	verificationID atomic.Uint64
 	verification   masterView
 	lastAgents     map[string]fleetAgent
+	pendingAgents  bool
+	retryAgents    bool
 	verifiedAt     time.Time
 	coordinator    string
 	masterConflict string
@@ -47,6 +49,7 @@ type App struct {
 	imageCheckWake chan struct{}
 	fleetMu        sync.RWMutex
 	fleet          []fleetHost
+	retryBindings  bool
 }
 type loginAttempt struct {
 	Count     int

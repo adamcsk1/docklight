@@ -20,6 +20,13 @@
     <div><dt>Unhealthy</dt><dd>{{.Unhealthy}}</dd></div>
     <div><dt>Container updates</dt><dd>{{if $.ImageChecksEnabled}}{{.Updates}}{{if .UnknownUpdates}} · {{.UnknownUpdates}} unknown{{end}}{{else}}Disabled{{end}}</dd></div>
   </dl>
+  {{if .IncidentError}}<p class="alert alert-danger" role="alert">Incident history unavailable.</p>{{else}}
+  <section class="panel"><h2>Active incidents · {{len .Active}}</h2>
+    {{if .Active}}<ul>{{range .Active}}<li>{{.HostName}}{{if .Name}} / {{.Name}}{{end}}: {{.Reason}} · Since {{.Opened.UTC.Format "2006-01-02 15:04:05 UTC"}}</li>{{end}}</ul>{{end}}
+    {{if .History}}<details data-fleet-host=":history"><summary>Recent recoveries</summary>
+    <ul>{{range .History}}<li>{{.HostName}}{{if .Name}} / {{.Name}}{{end}}: {{.Reason}} · Recovered {{.Resolved.UTC.Format "2006-01-02 15:04:05 UTC"}}</li>{{end}}</ul></details>{{end}}
+  </section>
+  {{end}}
   <section class="panel"><h2>Needs attention</h2>
     {{if .Attention}}<ul>{{range .Attention}}<li>{{.}}</li>{{end}}</ul>{{else}}<p>No matching problems.</p>{{end}}
   </section>
