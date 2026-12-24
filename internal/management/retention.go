@@ -22,36 +22,42 @@ func retentionTag(id string) string {
 
 // Containerd can drop the old image as soon as BuildKit moves its only tag.
 // One local reference per image keeps it addressable without copying layers.
-func (e *Engine) pinImages(ctx context.Context, selected []inspectContainer, images map[string]string) error {
+func (e *Engine) pinImages(ctx context.Context, selected []inspectContainer, images map[string]string, out io.Writer) (map[string]bool, error) {
 	if _, err := e.retainedImages(); err != nil {
-		return err
+		return nil, err
 	}
-	seen := map[string]bool{}
+	pinned := map[string]bool{}
 	for _, c := range selected {
-		if c.oneOff() || images[c.Config.Labels[ServiceLabel]] == "" || seen[c.Image] {
+		if _, seen := pinned[c.Image]; seen || c.oneOff() || images[c.Config.Labels[ServiceLabel]] == "" {
 			continue
 		}
-		seen[c.Image] = true
 		if !imageIDPattern.MatchString(c.Image) {
-			return errors.New("invalid deployed image ID")
+			return nil, errors.New("invalid deployed image ID")
 		}
 		tag := retentionTag(c.Image)
 		existing, err := e.capture(ctx, "image", "ls", "-q", "--no-trunc", tag)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		switch strings.TrimSpace(existing) {
 		case c.Image:
-			continue
 		case "":
 			if err := e.Run(ctx, "", io.Discard, "image", "tag", c.Image, tag); err != nil {
-				return fmt.Errorf("cannot retain local image %s: %w", c.Image, err)
+				// An external build can already have removed the running image.
+				ids, listErr := e.capture(ctx, "image", "ls", "-aq", "--no-trunc")
+				if listErr != nil || slices.Contains(strings.Fields(ids), c.Image) {
+					return nil, fmt.Errorf("cannot retain local image %s: %w", c.Image, err)
+				}
+				fmt.Fprintf(out, "Cannot retain %s: deployed image is no longer in the local image store.\n", c.Image)
+				pinned[c.Image] = false
+				continue
 			}
 		default:
-			return fmt.Errorf("another image already uses %s", tag)
+			return nil, fmt.Errorf("another image already uses %s", tag)
 		}
+		pinned[c.Image] = true
 	}
-	return nil
+	return pinned, nil
 }
 
 // Service identity -> deployed image -> previous working image. Keep the old
@@ -127,7 +133,7 @@ func (e *Engine) retainedImages() (retention, error) {
 	return records, nil
 }
 
-func (e *Engine) retainBeforeDeploy(t composeTarget, selected []inspectContainer, images map[string]string) (retention, error) {
+func (e *Engine) retainBeforeDeploy(t composeTarget, selected []inspectContainer, images map[string]string, pinned map[string]bool) (retention, error) {
 	records, err := e.retainedImages()
 	if err != nil {
 		return nil, err
@@ -140,7 +146,7 @@ func (e *Engine) retainBeforeDeploy(t composeTarget, selected []inspectContainer
 			continue
 		}
 		health := c.diagnostics().Health
-		if health != "none" && health != "healthy" {
+		if !pinned[c.Image] || health != "none" && health != "healthy" {
 			unsafe[service] = true
 		}
 		if current[service] == nil {
