@@ -80,9 +80,9 @@ func (app *App) fleetLoop(ctx context.Context) {
 	}
 }
 
-func (app *App) fleetIdentity(id string, s management.FleetSnapshot) (uint64, bool) {
-	info, generation, _, ok := app.verifiedAgent(id)
-	return generation, ok && s.HostID == info.HostID && s.NodeID == info.State.NodeID
+func (app *App) fleetIdentity(id string, s management.FleetSnapshot) (uint64, uint64, bool) {
+	info, generation, checkID, ok := app.verifiedAgent(id)
+	return generation, checkID, ok && s.HostID == info.HostID && s.NodeID == info.State.NodeID
 }
 
 // An alias can move between polls. Group it with its verified daemon without
@@ -150,7 +150,8 @@ func (app *App) readFleet(ctx context.Context, h *Host, row *fleetHost) string {
 		row.verifyFrom = app.verificationID.Load() + 1
 		row.FleetSnapshot, row.Seen = management.FleetSnapshot{}, time.Time{}
 	}
-	if generation, ok := app.fleetIdentity(h.ID, s); !ok || generation != row.generation {
+	generation, checkID, ok := app.fleetIdentity(h.ID, s)
+	if !ok || generation != row.generation || checkID < row.verifyFrom {
 		return fleetUnverified
 	}
 	if s.Containers == nil {
