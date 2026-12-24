@@ -243,6 +243,9 @@ func (e *Engine) Execute(ctx context.Context, a Action, out io.Writer) error {
 		if a.Operation == "recreate" {
 			up = append(up, "--force-recreate")
 		}
+		if err := e.refreshDeployment(ctx, t, selected, images); err != nil {
+			return err
+		}
 		up = append(up, services...)
 		var retained retention
 		if a.Operation == "upgrade" || a.Operation == "build" {

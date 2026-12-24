@@ -22,6 +22,37 @@ func (e *Engine) localImageID(ctx context.Context, ref string) (string, error) {
 	return id, nil
 }
 
+// A build or pull can take minutes. Refresh the original replicas before up,
+// rejecting any change in membership rather than redeploying a new selection.
+func (e *Engine) refreshDeployment(ctx context.Context, target composeTarget, selected []inspectContainer, images map[string]string) error {
+	pending := map[string]int{}
+	for i, c := range selected {
+		if _, ok := images[c.Config.Labels[ServiceLabel]]; ok && !c.oneOff() {
+			pending[c.ID] = i
+		}
+	}
+	current, err := e.containers(ctx, "--filter", "label="+ProjectLabel+"="+target.Project)
+	if err != nil {
+		return err
+	}
+	for _, c := range current {
+		service := c.Config.Labels[ServiceLabel]
+		if _, ok := images[service]; !ok || c.Config.Labels[ProjectLabel] != target.Project || c.oneOff() {
+			continue
+		}
+		i, ok := pending[c.ID]
+		if !ok || protected(c) || selected[i].Image != c.Image || selected[i].Config.Labels[ServiceLabel] != service {
+			return fmt.Errorf("%s: deployment targets changed; refresh and retry", service)
+		}
+		selected[i] = c
+		delete(pending, c.ID)
+	}
+	if len(pending) != 0 {
+		return errors.New("deployment target disappeared; refresh and retry")
+	}
+	return ctx.Err()
+}
+
 func (e *Engine) verifyDeployment(ctx context.Context, target composeTarget, images map[string]string, replicas map[string]int, replaced map[string]bool, out io.Writer) error {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
