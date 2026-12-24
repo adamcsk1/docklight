@@ -31,6 +31,8 @@ type incident struct {
 	RestartCount                              *int      `json:",omitempty"`
 	ID, Kind, Host, HostName, Container, Name string
 	Opened, Resolved                          time.Time
+	Node, Docker                              string
+	Email, MQTT                               bool
 }
 
 func (i incident) Reason() string {
@@ -394,7 +396,12 @@ func (app *App) checkIncidents(tracker *incidentTracker, now time.Time) error {
 					next.streaks[key] = n
 					return
 				}
-				i = incident{ID: uuid.NewString(), Kind: kind, Host: row.ID, HostName: row.Name, Container: c.ID, Name: c.Name, Opened: now}
+				i = incident{
+					ID: uuid.NewString(), Kind: kind, Host: row.ID, HostName: row.Name, Container: c.ID, Name: c.Name, Opened: now,
+					Node: identity.Node, Docker: identity.Docker,
+					Email: app.cfg.HealthNotifications && app.cfg.Updates.SMTP.Host != "",
+					MQTT:  app.cfg.HealthNotifications && app.cfg.Updates.MQTT.Broker != "",
+				}
 				if kind == restartLoop {
 					i.LastRestart, i.RestartCount = sampled, new(c.Diagnostics.RestartCount)
 				}
@@ -479,6 +486,7 @@ func (app *App) checkIncidents(tracker *incidentTracker, now time.Time) error {
 			tracker.pending = &state
 			return err
 		}
+		app.healthRevision.Add(1)
 	}
 	return nil
 }

@@ -25,6 +25,7 @@ type Config struct {
 	Hosts                                []Host
 	Updates                              imageupdates.Config
 	FleetInterval                        time.Duration
+	HealthNotifications                  bool
 }
 type Host struct {
 	ID        string     `yaml:"id"`
@@ -76,7 +77,8 @@ func loadConfig() (Config, error) {
 	if err = configureHosts(c.Hosts); err != nil {
 		return c, err
 	}
-	c.Updates, err = imageupdates.Load(env("IMAGE_UPDATES_ENABLED", "false"), env("IMAGE_UPDATES_INTERVAL", "6h"), env("SMTP_FILE", "/data/smtp.yml"), env("MQTT_FILE", "/data/mqtt.yml"))
+	smtpFile, mqttFile := env("SMTP_FILE", "/data/smtp.yml"), env("MQTT_FILE", "/data/mqtt.yml")
+	c.Updates, err = imageupdates.Load(env("IMAGE_UPDATES_ENABLED", "false"), env("IMAGE_UPDATES_INTERVAL", "6h"), smtpFile, mqttFile)
 	if err != nil {
 		return c, err
 	}
@@ -88,6 +90,23 @@ func loadConfig() (Config, error) {
 		c.FleetInterval, err = time.ParseDuration(env("FLEET_INTERVAL", "60s"))
 		if err != nil || c.FleetInterval < 15*time.Second || c.FleetInterval > time.Hour {
 			return c, errors.New("FLEET_INTERVAL must be between 15s and 1h")
+		}
+	}
+	c.HealthNotifications, err = strconv.ParseBool(env("HEALTH_NOTIFICATIONS_ENABLED", "false"))
+	if err != nil || c.HealthNotifications && !fleet {
+		return c, errors.New("HEALTH_NOTIFICATIONS_ENABLED must be a boolean and requires FLEET_ENABLED when enabled")
+	}
+	if c.HealthNotifications {
+		if !c.Updates.Enabled {
+			if err := c.Updates.LoadNotifications(smtpFile, mqttFile); err != nil {
+				return c, err
+			}
+		}
+		if c.Updates.SMTP.Host == "" && c.Updates.MQTT.Broker == "" {
+			return c, errors.New("health notifications require SMTP or MQTT")
+		}
+		if c.Updates.Enabled && c.Updates.MQTT.Topic == healthTopic {
+			return c, errors.New("image updates and health notifications require different MQTT topics")
 		}
 	}
 	if c.Updates.Enabled || fleet {

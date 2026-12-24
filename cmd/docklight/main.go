@@ -50,6 +50,11 @@ type App struct {
 	fleetMu        sync.RWMutex
 	fleet          []fleetHost
 	retryBindings  bool
+	healthWake     chan struct{}
+	healthRevision atomic.Uint64
+	// Only the health worker advances the retry cursor and writes acknowledgements.
+	healthNext    string
+	unsavedHealth map[string]healthAck
 }
 type loginAttempt struct {
 	Count     int
@@ -86,6 +91,10 @@ func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	var workers sync.WaitGroup
+	if cfg.HealthNotifications {
+		app.healthWake = make(chan struct{}, 1)
+		workers.Go(func() { app.healthLoop(ctx) })
+	}
 	workers.Go(func() { app.sessionCleanupLoop(ctx) })
 	workers.Go(func() { app.maintenanceLoop(ctx) })
 	workers.Go(func() { app.imageUpdateLoop(ctx) })

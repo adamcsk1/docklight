@@ -16,6 +16,7 @@ services:
       IMAGE_UPDATES_INTERVAL: "${IMAGE_UPDATES_INTERVAL:-6h}"
       FLEET_ENABLED: "${FLEET_ENABLED:-false}"
       FLEET_INTERVAL: "${FLEET_INTERVAL:-60s}"
+      HEALTH_NOTIFICATIONS_ENABLED: "${HEALTH_NOTIFICATIONS_ENABLED:-false}"
     volumes:
       - ./data:/data
       - ./data/hosts.yml:/data/hosts.yml:ro
