@@ -31,6 +31,36 @@ func simulateUpgrade(f *fixture, next, status string) {
 	})
 }
 
+func TestRetentionPinsBeforeReplacingMutableTag(t *testing.T) {
+	for _, conflict := range []bool{false, true} {
+		f := newFixture(t)
+		old := f.containers[0].Image
+		pinned, prepared := false, false
+		f.e.Run = func(ctx context.Context, dir string, out io.Writer, args ...string) error {
+			if args[0] == "image" && args[1] == "ls" {
+				if conflict {
+					fmt.Fprintln(out, "sha256:"+strings.Repeat("c", 64))
+				}
+				return nil
+			}
+			if args[0] == "image" && args[1] == "tag" {
+				if conflict || prepared || args[2] != old {
+					t.Fatalf("unsafe tag: %v", args)
+				}
+				pinned = true
+			}
+			if args[0] == "compose" && slices.Contains(args, "pull") {
+				prepared = true
+			}
+			return f.run(ctx, dir, out, args...)
+		}
+		err := f.e.Execute(t.Context(), Action{Kind: "container", ID: testID, Scope: "service", Operation: "upgrade"}, io.Discard)
+		if (err != nil) != conflict || pinned == conflict || prepared == conflict {
+			t.Fatalf("conflict=%v pinned=%v prepared=%v err=%v", conflict, pinned, prepared, err)
+		}
+	}
+}
+
 func TestRetentionRotationAndFailedDeployment(t *testing.T) {
 	f := newFixture(t)
 	c := &f.containers[0]
@@ -65,6 +95,39 @@ func TestRetentionRotationAndFailedDeployment(t *testing.T) {
 		got, err := f.e.retainedImages()
 		if err != nil || got[key][step.next] != step.want || (step.complete && len(got[key]) != 1) || (!step.complete && got[key][second] != first) {
 			t.Fatalf("after %+v: %v %v", step, got, err)
+		}
+	}
+}
+
+func TestReleasedImageCleanupVerifiesRetentionAlias(t *testing.T) {
+	for _, moved := range []bool{false, true} {
+		f := newFixture(t)
+		id := "sha256:" + strings.Repeat("c", 64)
+		tag := retentionTag(id)
+		var removed []string
+		f.e.Run = func(ctx context.Context, dir string, out io.Writer, args ...string) error {
+			if args[0] == "image" && args[1] == "inspect" {
+				if args[2] == "--format" {
+					current := id
+					if moved {
+						current = f.containers[0].Image
+					}
+					_, err := fmt.Fprintln(out, current)
+					return err
+				}
+				return json.NewEncoder(out).Encode([]map[string]any{{"ID": id, "RepoTags": []string{"example:old", tag}}})
+			}
+			if args[0] == "image" && args[1] == "rm" {
+				if len(args) != 4 || args[2] != "--no-prune" {
+					t.Fatal(args)
+				}
+				removed = append(removed, args[3])
+			}
+			return f.run(ctx, dir, out, args...)
+		}
+		err := f.e.Execute(t.Context(), Action{Kind: "image", Operation: "delete", ID: id, Confirmed: true}, io.Discard)
+		if (err != nil) != moved || moved && len(removed) > 0 || !moved && !slices.Equal(removed, []string{tag, id}) {
+			t.Fatalf("moved=%v removed=%v err=%v", moved, removed, err)
 		}
 	}
 }

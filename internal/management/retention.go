@@ -1,13 +1,55 @@
 package management
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 const retentionFile = "retained-images.json"
+
+func retentionTag(id string) string {
+	return "docklight-retained:" + strings.TrimPrefix(id, "sha256:")
+}
+
+// Containerd can drop the old image as soon as BuildKit moves its only tag.
+// One local reference per image keeps it addressable without copying layers.
+func (e *Engine) pinImages(ctx context.Context, selected []inspectContainer, images map[string]string) error {
+	if _, err := e.retainedImages(); err != nil {
+		return err
+	}
+	seen := map[string]bool{}
+	for _, c := range selected {
+		if c.oneOff() || images[c.Config.Labels[ServiceLabel]] == "" || seen[c.Image] {
+			continue
+		}
+		seen[c.Image] = true
+		if !imageIDPattern.MatchString(c.Image) {
+			return errors.New("invalid deployed image ID")
+		}
+		tag := retentionTag(c.Image)
+		existing, err := e.capture(ctx, "image", "ls", "-q", "--no-trunc", tag)
+		if err != nil {
+			return err
+		}
+		switch strings.TrimSpace(existing) {
+		case c.Image:
+			continue
+		case "":
+			if err := e.Run(ctx, "", io.Discard, "image", "tag", c.Image, tag); err != nil {
+				return fmt.Errorf("cannot retain local image %s: %w", c.Image, err)
+			}
+		default:
+			return fmt.Errorf("another image already uses %s", tag)
+		}
+	}
+	return nil
+}
 
 // Service identity -> deployed image -> previous working image. Keep the old
 // mapping too until verification, since Compose can fail before replacing it.

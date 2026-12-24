@@ -195,6 +195,9 @@ func (e *Engine) Execute(ctx context.Context, a Action, out io.Writer) error {
 			return errors.New("no matching services: use Build for local images or Upgrade for registry images")
 		}
 		if a.Operation == "upgrade" || a.Operation == "build" {
+			if err := e.pinImages(ctx, selected, images); err != nil {
+				return err
+			}
 			step := []string{"pull", "--ignore-buildable", "--policy", "always"}
 			if a.Operation == "build" {
 				step = []string{"build"}
@@ -323,6 +326,17 @@ func (e *Engine) deleteResource(ctx context.Context, a Action, out io.Writer) er
 
 func (e *Engine) removeResource(ctx context.Context, r Resource, out io.Writer) error {
 	if r.Kind == "image" {
+		// Once released, our extra reference must not turn a single-tag
+		// image into a multi-tag deletion requiring --force.
+		tag := retentionTag(r.ID)
+		if names := strings.Split(r.Name, ", "); len(names) == 2 && (names[0] == tag || names[1] == tag) {
+			if id, err := e.localImageID(ctx, tag); err != nil || id != r.ID {
+				return errors.New("retention tag changed; refresh and retry")
+			}
+			if err := e.Run(ctx, "", out, "image", "rm", "--no-prune", tag); err != nil {
+				return err
+			}
+		}
 		// Docker otherwise also removes untagged parents, including retained images.
 		return e.Run(ctx, "", out, "image", "rm", "--no-prune", r.ID)
 	}
