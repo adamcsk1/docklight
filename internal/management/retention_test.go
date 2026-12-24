@@ -1,6 +1,7 @@
 package management
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -61,6 +62,65 @@ func TestRetentionPinsBeforeReplacingMutableTag(t *testing.T) {
 	}
 }
 
+func TestRetentionHandlesPreexistingImageLoss(t *testing.T) {
+	for _, scenario := range []string{"missing", "missing with fallback", "still local", "inventory unavailable"} {
+		t.Run(scenario, func(t *testing.T) {
+			f := newFixture(t)
+			old := f.containers[0].Image
+			next := "sha256:" + strings.Repeat("c", 64)
+			target, err := f.e.composeTarget(f.containers[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			key, fallback := target.serviceKey("web"), ""
+			if scenario == "missing with fallback" {
+				fallback = "sha256:" + strings.Repeat("e", 64)
+				if err := f.e.saveState(retentionFile, retention{key: {old: fallback}}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			simulateUpgrade(f, next, "running")
+			run := f.e.Run
+			f.e.Run = func(ctx context.Context, dir string, out io.Writer, args ...string) error {
+				if args[0] == "image" {
+					switch args[1] {
+					case "tag":
+						return fmt.Errorf("cannot tag image")
+					case "ls":
+						if args[len(args)-1] == retentionTag(old) {
+							return nil
+						}
+						switch scenario {
+						case "inventory unavailable":
+							return fmt.Errorf("cannot list images")
+						case "still local":
+							fmt.Fprintln(out, old)
+						}
+						_, err := fmt.Fprintln(out, next)
+						return err
+					}
+				}
+				return run(ctx, dir, out, args...)
+			}
+			var output bytes.Buffer
+			err = f.e.Execute(t.Context(), Action{Kind: "container", ID: testID, Scope: "service", Operation: "upgrade"}, &output)
+			if !strings.HasPrefix(scenario, "missing") {
+				if err == nil || strings.Contains(output.String(), "upgrade selected") {
+					t.Fatalf("unexpected deployment after tag failure: %v %s", err, &output)
+				}
+				return
+			}
+			if err != nil || f.containers[0].Image != next || !strings.Contains(output.String(), old) {
+				t.Fatalf("missing image blocked upgrade or went unreported: %v %s", err, &output)
+			}
+			records, err := f.e.retainedImages()
+			if err != nil || records[key][next] != fallback {
+				t.Fatalf("incorrect recovery image: %v %v", records, err)
+			}
+		})
+	}
+}
+
 func TestRetentionRotationAndFailedDeployment(t *testing.T) {
 	f := newFixture(t)
 	c := &f.containers[0]
@@ -82,7 +142,7 @@ func TestRetentionRotationAndFailedDeployment(t *testing.T) {
 	} {
 		c.State.Status = step.state
 		images := map[string]string{"web": step.next}
-		records, err := f.e.retainBeforeDeploy(target, f.containers, images)
+		records, err := f.e.retainBeforeDeploy(target, f.containers, images, map[string]bool{c.Image: true})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -177,7 +237,7 @@ func TestRetentionRecoversAfterPartialReplicaChange(t *testing.T) {
 		if reverse {
 			slices.Reverse(f.containers)
 		}
-		records, err := f.e.retainBeforeDeploy(target, f.containers, map[string]string{"web": next})
+		records, err := f.e.retainBeforeDeploy(target, f.containers, map[string]string{"web": next}, map[string]bool{previous: true, broken: true})
 		if err != nil || records[key][next] != previous {
 			t.Errorf("lost previous working image in mixed replicas, reverse=%v: %v %v", reverse, records, err)
 		}
