@@ -99,6 +99,7 @@ func (m *Monitor) discoverVersions(ctx context.Context, state State, selected []
 	defer cancel()
 	type suggestion struct{ tag, note string }
 	cache := map[string]suggestion{}
+	lookups := 0
 	for _, source := range m.Sources {
 		host := state.Hosts[source.ID]
 		if host.Error != "" || selected != nil && !slices.Contains(selected, source.ID) {
@@ -116,12 +117,16 @@ func (m *Monitor) discoverVersions(ctx context.Context, state State, selected []
 			if err != nil || ref.Context().Registry.Scheme() != "https" || stableVersion(ref.TagStr()) == "" {
 				continue
 			}
+			if !allowed() {
+				break
+			}
 			key := ref.Name() + "\x00" + resultPlatform(*result)
 			found, ok := cache[key]
 			if !ok {
 				domain := ref.Context().RegistryStr()
 				found.note = "Version discovery incomplete"
-				if len(cache) < 32 && throttled[domain] == nil && allowed() {
+				if lookups < 32 && throttled[domain] == nil {
+					lookups++
 					checkCtx, stop := context.WithTimeout(ctx, 15*time.Second)
 					tag, err := m.VersionRegistry.newerTag(checkCtx, ref, *result, allowed)
 					stop()
@@ -129,15 +134,17 @@ func (m *Monitor) discoverVersions(ctx context.Context, state State, selected []
 					if errors.As(err, &status) && status.Status == 429 {
 						throttled[domain] = err
 					}
+					// Count interrupted lookups but never share a host's lost permission.
+					if !allowed() {
+						break
+					}
 					if err == nil {
 						found = suggestion{tag: tag}
 					}
 					cache[key] = found
 				}
 			}
-			if allowed() {
-				result.NewerTag, result.VersionNote = found.tag, found.note
-			}
+			result.NewerTag, result.VersionNote = found.tag, found.note
 		}
 	}
 }

@@ -288,6 +288,22 @@ func registryFixtureTransport(t *testing.T, handlers map[string]http.Handler) ht
 	})
 }
 
+func TestVersionDiscoverySkipsUnsupportedIndexVariants(t *testing.T) {
+	transport := registryFixtureTransport(t, map[string]http.Handler{"registry.example": registry.New()})
+	ref, _ := name.NewTag("registry.example/test:1.2.3")
+	var variants []mutate.IndexAddendum
+	for _, v := range []string{"v2", "v3"} {
+		variants = append(variants, mutate.IndexAddendum{Add: configImage(t, "amd64", v, v), Descriptor: v1.Descriptor{Platform: &v1.Platform{OS: "linux", Architecture: "amd64", Variant: v}}})
+	}
+	if err := remote.WriteIndex(ref, mutate.AppendManifests(empty.Index, variants...), remote.WithTransport(transport)); err != nil {
+		t.Fatal(err)
+	}
+	r := Registry{Transport: transport, Keychain: testKeychain{authn.Anonymous}}
+	if _, err := r.resolve(t.Context(), ref.Name(), "linux", "amd64", "", false, true); !errors.Is(err, errPlatform) {
+		t.Fatalf("higher CPU requirements must allow checking the next tag: %v", err)
+	}
+}
+
 func TestRegistryMissingVariantFailsClosed(t *testing.T) {
 	backend := registry.New()
 	transport := registryFixtureTransport(t, map[string]http.Handler{"registry.example": backend})

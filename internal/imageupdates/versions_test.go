@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"docklight/internal/management"
+
 	"github.com/google/go-containerregistry/pkg/authn"
 	"github.com/google/go-containerregistry/pkg/name"
 	"github.com/google/go-containerregistry/pkg/registry"
@@ -176,5 +178,47 @@ func TestVersionDiscoveryARMVariants(t *testing.T) {
 		if (err == nil) != tc.match {
 			t.Errorf("%+v: %v", tc, err)
 		}
+	}
+}
+
+func TestVersionDiscoveryIsolatesLostHostOwnership(t *testing.T) {
+	m, snapshot, stored := monitorFixture(t)
+	m.Config.Versions = true
+	snapshot.Containers[0].Image = "registry.example/web:1.0.0"
+	other := *snapshot
+	other.NodeID = "other-node"
+	// The interrupted lookup and the retry both count toward the scan budget.
+	for i := range 31 {
+		c := snapshot.Containers[0]
+		c.ID = fmt.Sprintf("worker-%d", i)
+		c.Image = "registry.example/" + c.ID + ":1.1.0"
+		other.Containers = append(other.Containers, c)
+	}
+	m.Sources = append(m.Sources, Source{ID: "other", Fetch: func(context.Context) (management.ImageSnapshot, error) { return other, nil }})
+	var pages atomic.Int32
+	m.HostAllowed = func(id, node string) bool { return id != "nas" || pages.Load() == 0 }
+	backend := registry.New()
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/tags/list") {
+			pages.Add(1)
+			fmt.Fprint(w, `{"tags":["1.1.0"]}`)
+			return
+		}
+		backend.ServeHTTP(w, r)
+	})
+	transport := registryFixtureTransport(t, map[string]http.Handler{"registry.example": handler})
+	ref, _ := name.NewTag("registry.example/web:1.1.0")
+	if err := remote.Write(ref, configImage(t, "amd64", "", "candidate"), remote.WithTransport(transport)); err != nil {
+		t.Fatal(err)
+	}
+	m.VersionRegistry = Registry{Transport: transport, Keychain: testKeychain{authn.Anonymous}}
+	if err := m.Check(t.Context(), time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	if got := stored.Hosts["other"].Results[0]; got.NewerTag != "1.1.0" || stored.Hosts["nas"].Results[0].NewerTag != "" {
+		t.Fatalf("healthy host inherited interrupted discovery: tag=%q note=%q", got.NewerTag, got.VersionNote)
+	}
+	if pages.Load() != 32 || stored.Hosts["other"].Results[31].VersionNote == "" {
+		t.Fatalf("incorrect discovery budget after an interruption: %d listings", pages.Load())
 	}
 }
