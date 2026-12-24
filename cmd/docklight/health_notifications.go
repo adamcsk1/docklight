@@ -112,7 +112,7 @@ func (app *App) deliverHealth(ctx context.Context, now time.Time, email func(con
 			return false
 		}
 		if row.Status == fleetOnline {
-			generation, verified := app.fleetIdentity(row.ID, row.FleetSnapshot)
+			generation, _, verified := app.fleetIdentity(row.ID, row.FleetSnapshot)
 			return verified && generation == row.generation
 		}
 		// An unreachable remote cannot renew verification. Never substitute a

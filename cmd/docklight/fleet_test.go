@@ -293,6 +293,7 @@ func TestFleetSnapshotDisprovesAliasBeforeMaintenance(t *testing.T) {
 	}
 	a.cfg.Hosts[1].client.Transport = normal
 	a.verification.Infos["remote"] = replacement
+	a.verification.checkID = a.verificationID.Add(1)
 	a.collectFleet(t.Context())
 	if row := a.fleetHosts(time.Now())[1]; row.Status != fleetOnline || row.HostID != replacement.HostID {
 		t.Fatal("verified replacement did not resume collection", row)
@@ -379,6 +380,35 @@ func TestFleetFreshVerificationAfterContradictorySnapshot(t *testing.T) {
 	}
 }
 
+func TestFleetVerificationSpansRepeatedSnapshot(t *testing.T) {
+	a, agents, _ := maintenanceApp(t)
+	a.cfg.FleetInterval = time.Minute
+	a.checkMaster(t.Context(), false)
+	a.collectFleet(t.Context())
+	agents[1].mu.Lock()
+	agents[1].info.HostID = "replacement"
+	agents[1].mu.Unlock()
+	a.collectFleet(t.Context())
+
+	// A slower ownership check spans another poll of the same replacement.
+	h := &a.cfg.Hosts[1]
+	normal := h.client.Transport
+	h.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		response, err := normal.RoundTrip(r)
+		if r.Method == "GET" && r.URL.Path == "/v1/maintenance" {
+			a.collectFleet(t.Context())
+		}
+		return response, err
+	})
+	if v := a.checkMaster(t.Context(), false); !v.VerifiedHosts["remote"] {
+		t.Fatal(v.Error)
+	}
+	a.collectFleet(t.Context())
+	if row := a.fleet[1]; row.Status != fleetOnline || row.HostID != "replacement" {
+		t.Fatal("a repeated snapshot blocked fresh ownership", row)
+	}
+}
+
 func checkContradictorySnapshot(t *testing.T, initial string) {
 	a, agents, _ := maintenanceApp(t)
 	a.cfg.FleetInterval = time.Minute
@@ -415,6 +445,11 @@ func checkContradictorySnapshot(t *testing.T, initial string) {
 	h.client.Transport = normal
 	if rows := a.fleetHosts(time.Now()); len(rows) != 2 || rows[1].HostID != "" || !rows[1].Seen.IsZero() {
 		t.Fatal("old verification reattached a contradicted route")
+	}
+	// The original agent answers again before a new ownership check starts.
+	a.collectFleet(t.Context())
+	if row := a.fleet[1]; row.Status != fleetUnverified || row.HostID != "" || !row.Seen.IsZero() {
+		t.Fatal("old verification authorized a returning agent", row)
 	}
 	if v := a.checkMaster(t.Context(), false); !v.VerifiedHosts["remote"] {
 		t.Fatal(v.Error)

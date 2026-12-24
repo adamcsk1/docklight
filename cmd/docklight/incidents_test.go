@@ -301,10 +301,15 @@ func TestIncidentStartupRetriesUnavailableBindings(t *testing.T) {
 }
 
 func TestIncidentOutageAfterDelayedStartup(t *testing.T) {
-	for _, mode := range []string{"missing checkpoint", "fresh snapshot during retry"} {
+	for _, mode := range []string{"missing checkpoint", "fresh snapshot during retry", "snapshot before retry", "offline during retry"} {
 		t.Run(mode, func(t *testing.T) {
 			f := delayedStartup(t, mode)
-			for _, want := range []string{"", "", hostOffline} {
+			binding := f.tick(t, "").Hosts["remote"]
+			if row := f.fleet[1]; row.Status != fleetOffline || row.HostID != binding.Docker ||
+				row.NodeID != binding.Node || row.generation != binding.Generation || binding.Endpoint == "" {
+				t.Fatal("lost the verified route on the first offline poll", row, binding)
+			}
+			for _, want := range []string{"", hostOffline} {
 				f.collectFleet(t.Context())
 				f.tick(t, want)
 			}
@@ -312,9 +317,11 @@ func TestIncidentOutageAfterDelayedStartup(t *testing.T) {
 	}
 }
 
+// Return the first offline poll ready for incident evaluation.
 func delayedStartup(t *testing.T, mode string) *incidentFixture {
 	t.Helper()
 	fresh := mode == "fresh snapshot during retry"
+	before := mode == "snapshot before retry" || mode == "offline during retry"
 	a, agents, _ := maintenanceApp(t)
 	a.cfg.FleetInterval = time.Minute
 	f := &incidentFixture{App: a, now: time.Now().UTC()}
@@ -329,7 +336,7 @@ func delayedStartup(t *testing.T, mode string) *incidentFixture {
 	}
 	observe("original")
 	old := f.lastAgents["remote"]
-	if fresh {
+	if fresh || before {
 		observe("replacement")
 	}
 	f.collectFleet(t.Context())
@@ -349,15 +356,30 @@ func delayedStartup(t *testing.T, mode string) *incidentFixture {
 		failImageHost(f.App, 1, "offline")
 		f.checkMaster(t.Context(), false)
 	}
-	observe("original")
-	if fresh {
-		// Maintenance reuses the saved generation, then Fleet verifies the replacement.
+	if !before {
+		observe("original")
+	}
+	if fresh || before {
 		observe("replacement")
 	} else {
 		// The original agent disconnected before it could supply a new snapshot.
 		disconnect()
 	}
 	f.collectFleet(t.Context())
+	if before {
+		// The verified agent disconnects while the newer binding is still unreadable.
+		if row := f.fleet[1]; row.Status != fleetOnline || row.generation >= saved.Hosts["remote"].Generation {
+			t.Fatal("expected a verified snapshot behind the saved generation", row)
+		}
+		if err := f.sample(); err == nil {
+			t.Fatal("expected the first incident read to fail")
+		}
+		disconnect()
+		if mode == "offline during retry" {
+			// SQLite recovers after the first failed connection, before incident evaluation.
+			f.collectFleet(t.Context())
+		}
+	}
 	if err := f.maintenanceValue("health", saved); err != nil {
 		t.Fatal(err)
 	}
@@ -375,6 +397,9 @@ func delayedStartup(t *testing.T, mode string) *incidentFixture {
 			t.Fatal("lost the verified snapshot during reconciliation", row.Status, row.HostID)
 		}
 		disconnect()
+	}
+	if mode != "offline during retry" {
+		f.collectFleet(t.Context())
 	}
 	return f
 }
