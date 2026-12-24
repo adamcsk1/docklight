@@ -289,7 +289,7 @@ func (e *Engine) inventory(ctx context.Context, containers []inspectContainer) (
 	var inv Inventory
 	retained, err := e.retainedImages()
 	if err != nil {
-		return inv, nil, err
+		inv.RetentionError = err.Error()
 	}
 	protectedImages := map[string]bool{}
 	for _, pairs := range retained {
@@ -356,7 +356,7 @@ func (e *Engine) inventory(ctx context.Context, containers []inspectContainer) (
 					r.Name = item.ID
 				}
 				r.UsedBy = images[item.ID]
-				r.Protected = protectedImages[item.ID]
+				r.Protected = inv.RetentionError != "" || protectedImages[item.ID]
 			case "volume":
 				r.ID = item.Name
 				r.UsedBy = volumes[item.Name]

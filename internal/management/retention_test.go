@@ -87,6 +87,38 @@ func TestCorruptRetentionBlocksImageRemovalAndDeployment(t *testing.T) {
 			t.Fatalf("unsafe command: %v", call)
 		}
 	}
+	inv, err := f.e.Inventory(t.Context())
+	if err != nil || len(inv.Containers) != 1 || !slices.ContainsFunc(inv.Resources, func(r Resource) bool { return r.ID == "unused-image" && r.Protected }) {
+		t.Fatalf("corrupt retention should isolate images, not hide inventory: %v", err)
+	}
+	if err := f.e.Execute(t.Context(), Action{Kind: "volume", ID: "unused-volume", Operation: "delete", Confirmed: true}, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRetentionRecoversAfterPartialReplicaChange(t *testing.T) {
+	for _, reverse := range []bool{false, true} {
+		f := newFixture(t)
+		c := f.containers[0]
+		target, err := f.e.composeTarget(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		key := target.serviceKey("web")
+		previous, broken, next := c.Image, "sha256:"+strings.Repeat("c", 64), "sha256:"+strings.Repeat("d", 64)
+		if err := f.e.saveState(retentionFile, retention{key: {broken: previous}}); err != nil {
+			t.Fatal(err)
+		}
+		c.Image, c.State.Status = broken, "exited"
+		f.containers = append(f.containers, c)
+		if reverse {
+			slices.Reverse(f.containers)
+		}
+		records, err := f.e.retainBeforeDeploy(target, f.containers, map[string]string{"web": next})
+		if err != nil || records[key][next] != previous {
+			t.Errorf("lost previous working image in mixed replicas, reverse=%v: %v %v", reverse, records, err)
+		}
+	}
 }
 
 func TestRetainWorkingImageAcrossRestartAndCleanup(t *testing.T) {
