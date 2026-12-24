@@ -94,7 +94,8 @@ func (app *App) reconcileFleetAgents(bindings map[string]monitoredHost, rows []f
 		last := app.lastAgents[h.ID]
 		next := last
 		next.Observed, next.Contradicted = false, false
-		if b, bound := bindings[h.ID]; bound {
+		b, bound := bindings[h.ID]
+		if bound {
 			unconfirmed := last.Observed && last.RecoveryID != b.RecoveryID
 			changed := last.Contradicted || last.Docker != b.Docker || last.Node != b.Node
 			switch {
@@ -109,13 +110,25 @@ func (app *App) reconcileFleetAgents(bindings map[string]monitoredHost, rows []f
 			app.lastAgents[h.ID] = next
 			app.retryAgents = true
 		}
-		// Only a verified reading from this poll can follow a generation correction.
-		if !app.retryBindings || next.Generation == last.Generation || i >= len(rows) {
+		if next.Generation == last.Generation || i >= len(rows) {
 			continue
 		}
-		row := rows[i]
-		if row.Status != fleetOnline || row.generation != last.Generation ||
-			row.HostID != next.Docker || row.NodeID != next.Node {
+		row := &rows[i]
+		if row.generation != last.Generation || row.HostID != next.Docker || row.NodeID != next.Node {
+			continue
+		}
+		// Only a verified snapshot from this poll can carry readings forward.
+		// Otherwise restore just the matching saved route, even if it went offline.
+		if !app.retryBindings || row.Status != fleetOnline {
+			if next.Generation != b.Generation || b.Endpoint != h.monitorEndpoint() {
+				continue
+			}
+			row.FleetSnapshot = management.FleetSnapshot{HostID: b.Docker, NodeID: b.Node}
+			row.Seen, row.maintenanceOnly = time.Time{}, false
+		}
+		row.generation = next.Generation
+		if !app.retryBindings {
+			// The collector will publish these rows after polling.
 			continue
 		}
 		if refreshed == nil {
@@ -123,7 +136,7 @@ func (app *App) reconcileFleetAgents(bindings map[string]monitoredHost, rows []f
 			refreshed = slices.Clone(app.fleet)
 			app.fleetMu.RUnlock()
 		}
-		refreshed[i].generation = next.Generation
+		refreshed[i] = *row
 	}
 	if refreshed != nil {
 		app.fleetMu.Lock()
