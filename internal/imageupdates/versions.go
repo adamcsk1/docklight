@@ -113,6 +113,10 @@ func (m *Monitor) discoverVersions(ctx context.Context, state State, selected []
 			if result.Status != "available" && result.Status != "current" {
 				continue
 			}
+			// No candidate can be verified without the deployed 32-bit ARM variant.
+			if result.Architecture == "arm" && result.Variant == "" {
+				continue
+			}
 			ref, err := name.NewTag(result.Image, name.WeakValidation)
 			if err != nil || ref.Context().Registry.Scheme() != "https" || stableVersion(ref.TagStr()) == "" {
 				continue
