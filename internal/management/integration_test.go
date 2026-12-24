@@ -243,6 +243,9 @@ func TestDockerIntegration(t *testing.T) {
 	if newID == id || docker("inspect", "--format", "{{.Image}}", newID) == original {
 		t.Fatal("build did not deploy new image")
 	}
+	if id, err := e.localImageID(ctx, original); err != nil || id != original {
+		t.Fatal("rebuilding the same tag discarded the previous local image")
+	}
 	if err = os.WriteFile(dockerfile, []byte("FROM alpine:3.23\nRUN exit 1\n"), 0600); err != nil {
 		t.Fatal(err)
 	}

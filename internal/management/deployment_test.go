@@ -72,3 +72,40 @@ func TestDeploymentWaitsForHealthWithinJobDeadline(t *testing.T) {
 		t.Fatalf("starting treated as ready or deadline lost: %v, %s", err, out.String())
 	}
 }
+
+func TestDeploymentRechecksReplicasAfterPreparation(t *testing.T) {
+	for _, issue := range []string{"replacement", "extra", "removed", "protected"} {
+		t.Run(issue, func(t *testing.T) {
+			f := newFixture(t)
+			f.buildable = map[string]bool{"web": true}
+			run := f.e.Run
+			prepared, deployed := false, false
+			f.e.Run = func(ctx context.Context, dir string, out io.Writer, args ...string) error {
+				if args[0] == "compose" && slices.Contains(args, "up") {
+					deployed = true
+				}
+				err := run(ctx, dir, out, args...)
+				if args[0] == "image" && args[1] == "inspect" {
+					prepared = true
+					switch issue {
+					case "replacement":
+						f.containers[0].ID = strings.Repeat("c", 64)
+					case "extra":
+						extra := f.containers[0]
+						extra.ID = strings.Repeat("c", 64)
+						f.containers = append(f.containers, extra)
+					case "removed":
+						f.containers = nil
+					case "protected":
+						f.containers[0].Config.Labels[RoleLabel] = "agent"
+					}
+				}
+				return err
+			}
+			err := f.e.Execute(t.Context(), Action{Kind: "container", ID: testID, Scope: "service", Operation: "build"}, io.Discard)
+			if !prepared || deployed || err == nil {
+				t.Fatalf("changed selection reached Compose up: %t, %v", deployed, err)
+			}
+		})
+	}
+}

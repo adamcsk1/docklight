@@ -31,6 +31,36 @@ func simulateUpgrade(f *fixture, next, status string) {
 	})
 }
 
+func TestRetentionPinsBeforeReplacingMutableTag(t *testing.T) {
+	for _, conflict := range []bool{false, true} {
+		f := newFixture(t)
+		old := f.containers[0].Image
+		pinned, prepared := false, false
+		f.e.Run = func(ctx context.Context, dir string, out io.Writer, args ...string) error {
+			if args[0] == "image" && args[1] == "ls" {
+				if conflict {
+					fmt.Fprintln(out, "sha256:"+strings.Repeat("c", 64))
+				}
+				return nil
+			}
+			if args[0] == "image" && args[1] == "tag" {
+				if conflict || prepared || args[2] != old {
+					t.Fatalf("unsafe tag: %v", args)
+				}
+				pinned = true
+			}
+			if args[0] == "compose" && slices.Contains(args, "pull") {
+				prepared = true
+			}
+			return f.run(ctx, dir, out, args...)
+		}
+		err := f.e.Execute(t.Context(), Action{Kind: "container", ID: testID, Scope: "service", Operation: "upgrade"}, io.Discard)
+		if (err != nil) != conflict || pinned == conflict || prepared == conflict {
+			t.Fatalf("conflict=%v pinned=%v prepared=%v err=%v", conflict, pinned, prepared, err)
+		}
+	}
+}
+
 func TestRetentionRotationAndFailedDeployment(t *testing.T) {
 	f := newFixture(t)
 	c := &f.containers[0]
@@ -69,6 +99,39 @@ func TestRetentionRotationAndFailedDeployment(t *testing.T) {
 	}
 }
 
+func TestReleasedImageCleanupVerifiesRetentionAlias(t *testing.T) {
+	for _, moved := range []bool{false, true} {
+		f := newFixture(t)
+		id := "sha256:" + strings.Repeat("c", 64)
+		tag := retentionTag(id)
+		var removed []string
+		f.e.Run = func(ctx context.Context, dir string, out io.Writer, args ...string) error {
+			if args[0] == "image" && args[1] == "inspect" {
+				if args[2] == "--format" {
+					current := id
+					if moved {
+						current = f.containers[0].Image
+					}
+					_, err := fmt.Fprintln(out, current)
+					return err
+				}
+				return json.NewEncoder(out).Encode([]map[string]any{{"ID": id, "RepoTags": []string{"example:old", tag}}})
+			}
+			if args[0] == "image" && args[1] == "rm" {
+				if len(args) != 4 || args[2] != "--no-prune" {
+					t.Fatal(args)
+				}
+				removed = append(removed, args[3])
+			}
+			return f.run(ctx, dir, out, args...)
+		}
+		err := f.e.Execute(t.Context(), Action{Kind: "image", Operation: "delete", ID: id, Confirmed: true}, io.Discard)
+		if (err != nil) != moved || moved && len(removed) > 0 || !moved && !slices.Equal(removed, []string{tag, id}) {
+			t.Fatalf("moved=%v removed=%v err=%v", moved, removed, err)
+		}
+	}
+}
+
 func TestCorruptRetentionBlocksImageRemovalAndDeployment(t *testing.T) {
 	f := newFixture(t)
 	if err := os.WriteFile(filepath.Join(f.e.DataDir, retentionFile), []byte(`{"bad":null}`), 0600); err != nil {
@@ -85,6 +148,38 @@ func TestCorruptRetentionBlocksImageRemovalAndDeployment(t *testing.T) {
 	for _, call := range f.calls {
 		if slices.Contains(call, "rm") || slices.Contains(call, "up") {
 			t.Fatalf("unsafe command: %v", call)
+		}
+	}
+	inv, err := f.e.Inventory(t.Context())
+	if err != nil || len(inv.Containers) != 1 || !slices.ContainsFunc(inv.Resources, func(r Resource) bool { return r.ID == "unused-image" && r.Protected }) {
+		t.Fatalf("corrupt retention should isolate images, not hide inventory: %v", err)
+	}
+	if err := f.e.Execute(t.Context(), Action{Kind: "volume", ID: "unused-volume", Operation: "delete", Confirmed: true}, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRetentionRecoversAfterPartialReplicaChange(t *testing.T) {
+	for _, reverse := range []bool{false, true} {
+		f := newFixture(t)
+		c := f.containers[0]
+		target, err := f.e.composeTarget(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		key := target.serviceKey("web")
+		previous, broken, next := c.Image, "sha256:"+strings.Repeat("c", 64), "sha256:"+strings.Repeat("d", 64)
+		if err := f.e.saveState(retentionFile, retention{key: {broken: previous}}); err != nil {
+			t.Fatal(err)
+		}
+		c.Image, c.State.Status = broken, "exited"
+		f.containers = append(f.containers, c)
+		if reverse {
+			slices.Reverse(f.containers)
+		}
+		records, err := f.e.retainBeforeDeploy(target, f.containers, map[string]string{"web": next})
+		if err != nil || records[key][next] != previous {
+			t.Errorf("lost previous working image in mixed replicas, reverse=%v: %v %v", reverse, records, err)
 		}
 	}
 }
