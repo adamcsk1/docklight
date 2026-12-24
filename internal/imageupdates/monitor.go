@@ -133,9 +133,13 @@ func (m *Monitor) Host(id, address string) HostState {
 		return HostState{Error: "Update check pending"}
 	}
 	h.Results = append([]Result(nil), h.Results...)
-	if !m.Config.Versions {
-		for i := range h.Results {
-			h.Results[i].NewerTag, h.Results[i].VersionNote = "", ""
+	for i := range h.Results {
+		r := &h.Results[i]
+		if !m.Config.Versions {
+			r.NewerTag, r.VersionNote = "", ""
+		} else if r.NewerTag != "" && !m.Config.allowsTag(r.Image[strings.LastIndexByte(r.Image, ':')+1:], r.NewerTag) {
+			// Preferences can change before the first post-restart scan.
+			r.NewerTag = ""
 		}
 	}
 	return h

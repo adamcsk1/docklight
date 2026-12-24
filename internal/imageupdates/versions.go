@@ -3,6 +3,7 @@ package imageupdates
 import (
 	"context"
 	"errors"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -12,30 +13,47 @@ import (
 	"golang.org/x/mod/semver"
 )
 
+// Docker uses suffixes such as -alpine and -slim for distinct image families.
+var prereleaseTag = regexp.MustCompile(`^-(alpha|beta|rc|pre|preview|dev)(\.?[0-9]+)?$`)
+
 // Require a full version. Short aliases such as 3 and 3.2 are moving tags.
-func stableVersion(tag string) string {
+func tagVersion(tag string) string {
 	v := "v" + strings.TrimPrefix(tag, "v")
-	if semver.Canonical(v) != v || semver.Prerelease(v) != "" {
+	if semver.Canonical(v) != v {
+		return ""
+	}
+	if pre := semver.Prerelease(v); pre != "" && !prereleaseTag.MatchString(pre) {
 		return ""
 	}
 	return v
 }
 
-func newerTags(current string, tags []string) []string {
-	base := stableVersion(current)
-	if base == "" {
-		return nil
+func (c Config) allowsTag(current, tag string) bool {
+	if len(tag) > 128 || strings.HasPrefix(tag, "v") != strings.HasPrefix(current, "v") {
+		return false
 	}
+	base, next := tagVersion(current), tagVersion(tag)
+	if base == "" || next == "" || semver.Compare(next, base) <= 0 || !c.VersionPrereleases && semver.Prerelease(next) != "" {
+		return false
+	}
+	switch c.VersionScope {
+	case "patch":
+		return semver.MajorMinor(base) == semver.MajorMinor(next)
+	case "minor":
+		return semver.Major(base) == semver.Major(next)
+	default:
+		return true
+	}
+}
+
+func (c Config) newerTags(current string, tags []string) []string {
 	var newer []string
 	for _, tag := range tags {
-		if len(tag) > 128 || strings.HasPrefix(tag, "v") != strings.HasPrefix(current, "v") {
-			continue
-		}
-		if v := stableVersion(tag); v != "" && semver.Compare(v, base) > 0 {
+		if c.allowsTag(current, tag) {
 			newer = append(newer, tag)
 		}
 	}
-	slices.SortFunc(newer, func(a, b string) int { return semver.Compare(stableVersion(b), stableVersion(a)) })
+	slices.SortFunc(newer, func(a, b string) int { return semver.Compare(tagVersion(b), tagVersion(a)) })
 	return slices.Compact(newer)
 }
 
@@ -65,17 +83,17 @@ func (r Registry) tags(ctx context.Context, repo name.Repository, allowed func()
 	return tags, nil
 }
 
-func (r Registry) newerTag(ctx context.Context, ref name.Tag, result Result, allowed func() bool) (string, error) {
-	tags, err := r.tags(ctx, ref.Context(), allowed)
+func (m *Monitor) newerTag(ctx context.Context, ref name.Tag, result Result, allowed func() bool) (string, error) {
+	tags, err := m.VersionRegistry.tags(ctx, ref.Context(), allowed)
 	if err != nil {
 		return "", err
 	}
-	for i, tag := range newerTags(ref.TagStr(), tags) {
+	for i, tag := range m.Config.newerTags(ref.TagStr(), tags) {
 		if i >= 5 || !allowed() {
 			return "", errors.New("version check incomplete")
 		}
 		image := ref.Context().Tag(tag).Name()
-		_, err := r.resolve(ctx, image, result.OS, result.Architecture, result.Variant, false, true)
+		_, err := m.VersionRegistry.resolve(ctx, image, result.OS, result.Architecture, result.Variant, false, true)
 		if errors.Is(err, errPlatform) {
 			continue
 		}
@@ -106,7 +124,7 @@ func (m *Monitor) discoverVersions(ctx context.Context, state State, selected []
 				continue
 			}
 			ref, err := name.NewTag(result.Image, name.WeakValidation)
-			if err != nil || ref.Context().Registry.Scheme() != "https" || stableVersion(ref.TagStr()) == "" {
+			if err != nil || ref.Context().Registry.Scheme() != "https" || tagVersion(ref.TagStr()) == "" {
 				continue
 			}
 			key := ref.Name() + "\x00" + resultPlatform(*result)
@@ -116,7 +134,7 @@ func (m *Monitor) discoverVersions(ctx context.Context, state State, selected []
 				found.note = "Version discovery incomplete"
 				if len(cache) < 32 && throttled[domain] == nil && allowed() {
 					checkCtx, stop := context.WithTimeout(ctx, 15*time.Second)
-					tag, err := m.VersionRegistry.newerTag(checkCtx, ref, *result, allowed)
+					tag, err := m.newerTag(checkCtx, ref, *result, allowed)
 					stop()
 					var status RegistryHTTPError
 					if errors.As(err, &status) && status.Status == 429 {

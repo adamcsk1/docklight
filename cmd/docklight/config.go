@@ -86,6 +86,16 @@ func loadConfig() (Config, error) {
 	if err != nil || c.Updates.Versions && !c.Updates.Enabled {
 		return c, errors.New("IMAGE_VERSIONS_ENABLED must be a boolean and requires IMAGE_UPDATES_ENABLED when enabled")
 	}
+	c.Updates.VersionScope = env("IMAGE_VERSION_SCOPE", "major")
+	switch c.Updates.VersionScope {
+	case "patch", "minor", "major":
+	default:
+		return c, errors.New("IMAGE_VERSION_SCOPE must be patch, minor or major")
+	}
+	c.Updates.VersionPrereleases, err = strconv.ParseBool(env("IMAGE_VERSION_PRERELEASES", "false"))
+	if err != nil {
+		return c, errors.New("IMAGE_VERSION_PRERELEASES must be a boolean")
+	}
 	fleet, err := strconv.ParseBool(env("FLEET_ENABLED", "false"))
 	if err != nil {
 		return c, errors.New("invalid FLEET_ENABLED")

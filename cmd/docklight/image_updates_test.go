@@ -504,12 +504,15 @@ func TestImageUpdatesRequireFreshMasterAndPerHostOwnership(t *testing.T) {
 
 func TestLoadConfigImageUpdateEnvironment(t *testing.T) {
 	for _, tc := range []struct {
-		name, enabled, interval, versions, errorText string
-		master                                       bool
-		wantInterval                                 time.Duration
+		name, enabled, interval, versions, scope, prereleases, errorText string
+		master                                                           bool
+		wantInterval                                                     time.Duration
 	}{
 		{name: "defaults", wantInterval: 6 * time.Hour},
 		{name: "versions", enabled: "true", versions: "true", master: true, wantInterval: 6 * time.Hour},
+		{name: "preferences", enabled: "true", versions: "true", scope: "minor", prereleases: "true", master: true, wantInterval: 6 * time.Hour},
+		{name: "invalid-scope", scope: "latest", errorText: "IMAGE_VERSION_SCOPE"},
+		{name: "invalid-prereleases", prereleases: "sometimes", errorText: "IMAGE_VERSION_PRERELEASES"},
 		{name: "versions-without-updates", versions: "true", errorText: "IMAGE_VERSIONS_ENABLED"},
 		{name: "invalid-versions", versions: "maybe", errorText: "IMAGE_VERSIONS_ENABLED"},
 		{name: "enabled", enabled: "true", interval: "2h", master: true, wantInterval: 2 * time.Hour},
@@ -528,6 +531,8 @@ func TestLoadConfigImageUpdateEnvironment(t *testing.T) {
 			t.Setenv("IMAGE_UPDATES_ENABLED", tc.enabled)
 			t.Setenv("IMAGE_UPDATES_INTERVAL", tc.interval)
 			t.Setenv("IMAGE_VERSIONS_ENABLED", tc.versions)
+			t.Setenv("IMAGE_VERSION_SCOPE", tc.scope)
+			t.Setenv("IMAGE_VERSION_PRERELEASES", tc.prereleases)
 			text := fmt.Sprintf("hosts:\n  - id: main\n    name: Main\n    url: https://agent.example\n    token: %s\n    master: %t\n", strings.Repeat("t", 32), tc.master)
 			if err := os.WriteFile(os.Getenv("HOSTS_FILE"), []byte(text), 0600); err != nil {
 				t.Fatal(err)
@@ -541,6 +546,12 @@ func TestLoadConfigImageUpdateEnvironment(t *testing.T) {
 			}
 			if err != nil || c.Updates.Enabled != (strings.TrimSpace(tc.enabled) == "true") || c.Updates.Interval != tc.wantInterval || c.Updates.Versions != (tc.versions == "true") {
 				t.Fatalf("wrong update environment: enabled=%v interval=%v error=%v", c.Updates.Enabled, c.Updates.Interval, err)
+			}
+			if tc.scope == "" {
+				tc.scope = "major"
+			}
+			if c.Updates.VersionScope != tc.scope || c.Updates.VersionPrereleases != (tc.prereleases == "true") {
+				t.Fatal("incorrect version preferences")
 			}
 		})
 	}

@@ -17,6 +17,7 @@ import (
 )
 
 func TestNewerVersionTags(t *testing.T) {
+	newerTags := Config{}.newerTags
 	tags := []string{"1.2.3", "1.2.10", "1.2.9", "2.0.0-rc.1", "3.0.0-alpine", "1.2.10", "latest", "1.2", "v4.0.0", "01.3.0", "2.0.1"}
 	if got := newerTags("1.2.3", tags); !slices.Equal(got, []string{"2.0.1", "1.2.10", "1.2.9"}) {
 		t.Fatal(got)
@@ -27,6 +28,44 @@ func TestNewerVersionTags(t *testing.T) {
 	for _, current := range []string{"latest", "1", "1.2", "1.2.0-alpine", "nightly"} {
 		if got := newerTags(current, tags); len(got) != 0 {
 			t.Fatalf("crossed tag family %q: %v", current, got)
+		}
+	}
+}
+
+func TestVersionPreferences(t *testing.T) {
+	tags := []string{"1.2.4", "1.2.5-rc.2", "1.2.5-rc.10", "1.3.0", "1.4.0-beta.1", "2.0.0", "3.0.0-preview.1", "4.0.0-slim", "4.1.0-alpine", "4.2.0-rc.1-alpine", "4.3.0-bookworm"}
+	for _, tc := range []struct {
+		scope       string
+		prereleases bool
+		want        string
+	}{
+		{"patch", false, "1.2.4"}, {"minor", false, "1.3.0"}, {"major", false, "2.0.0"},
+		{"patch", true, "1.2.5-rc.10"}, {"minor", true, "1.4.0-beta.1"}, {"major", true, "3.0.0-preview.1"},
+	} {
+		c := Config{VersionScope: tc.scope, VersionPrereleases: tc.prereleases}
+		if got := c.newerTags("1.2.3", tags); len(got) == 0 || got[0] != tc.want {
+			t.Errorf("%+v: %v", tc, got)
+		}
+		if !c.allowsTag("1.2.3-rc.2", "1.2.3") || c.allowsTag("1.2.3", "1.2.3-rc.3") {
+			t.Fatal("incorrect stable release ordering")
+		}
+	}
+}
+
+func TestVersionPreferencesOnRestoredSuggestion(t *testing.T) {
+	m, snapshot, _ := monitorFixture(t)
+	c := snapshot.Containers[0]
+	c.Image = "registry.example:5000/web:v1.2.3"
+	m.Config.Versions = true
+	m.Config.VersionScope = "patch"
+	for _, tag := range []string{"v1.2.4", "v1.3.0", "v1.2.5-rc.1"} {
+		host := HostState{Address: m.Sources[0].Address, Results: []Result{{ImageContainer: c, Status: "current", NewerTag: tag}}}
+		if err := m.Restore(State{Hosts: map[string]HostState{"nas": host}}); err != nil {
+			t.Fatal(err)
+		}
+		got := m.Host("nas", host.Address).Results[0]
+		if got.Status != "current" || (got.NewerTag != "") != (tag == "v1.2.4") {
+			t.Fatalf("cached result ignored preferences: %+v", got)
 		}
 	}
 }
