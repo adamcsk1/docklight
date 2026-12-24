@@ -205,8 +205,10 @@ func (e *Engine) Execute(ctx context.Context, a Action, out io.Writer) error {
 			return errors.New("no matching services: use Build for local images or Upgrade for registry images")
 		}
 		var retained retention
+		var pinned map[string]bool
 		if a.Operation == "upgrade" || a.Operation == "build" {
-			if err := e.pinImages(ctx, selected, images); err != nil {
+			pinned, err = e.pinImages(ctx, selected, images, out)
+			if err != nil {
 				return err
 			}
 			step := []string{"pull", "--ignore-buildable", "--policy", "always"}
@@ -290,7 +292,7 @@ func (e *Engine) Execute(ctx context.Context, a Action, out io.Writer) error {
 		}
 		up = append(up, services...)
 		if a.Operation == "upgrade" || a.Operation == "build" {
-			retained, err = e.retainBeforeDeploy(t, selected, images)
+			retained, err = e.retainBeforeDeploy(t, selected, images, pinned)
 			if err != nil {
 				return fmt.Errorf("cannot protect previous images: %w", err)
 			}

@@ -403,6 +403,8 @@ After an update finishes, the agent saves its helper logs in the job result, the
 
 Before pulling or building, the agent gives each selected local image a `docklight-retained:<image-id>` tag so that replacing a mutable tag cannot discard the previous build. This local alias can also appear after a failed or no-op operation. It does not duplicate layers or publish anything. Reserve the `docklight-retained` repository for the agent.
 
+If an external build has already removed the deployed image from the local store, the agent reports the missing image and continues with any earlier recovery target. If the image is still local but cannot be tagged, or the agent cannot verify its absence, deployment stops before the pull or build.
+
 Before Upgrade or Build replaces a service image, the agent records its previous local image ID in `/data/retained-images.json`. Replicas must be running, healthy when checked, and on the same image. An unhealthy deployment cannot replace a known working recovery target. No-op upgrades and recreations do not rotate it. The agent retains one previous image per Compose service after verification. During an interrupted deployment, it can also protect the earlier target until the outcome is verified. Once superseded and unused, an image and its local alias are eligible for explicit cleanup.
 
 Single-image and bulk cleanup both honor these records across agent restarts. Keep the agent data volume persistent. This protects against Docklight cleanup only: external Docker image removal or pruning can still delete a retained image. Retention uses disk space on the agent host; it does not copy image layers or back up volumes.
