@@ -325,7 +325,7 @@ func (app *App) checkIncidents(tracker *incidentTracker, now time.Time) error {
 				// A responding alias can disprove an outage on its current daemon
 				// while its former binding keeps a different incident visible.
 				if row.Status == fleetUnavailable || row.Status == fleetUnsupported {
-					if generation, ok := app.fleetIdentity(row.ID, row.FleetSnapshot); ok && generation == row.generation {
+					if generation, _, ok := app.fleetIdentity(row.ID, row.FleetSnapshot); ok && generation == row.generation {
 						responding[[2]string{row.HostID, row.NodeID}] = true
 					}
 				}

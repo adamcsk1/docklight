@@ -110,9 +110,9 @@ func (app *App) fleetLoop(ctx context.Context) {
 	}
 }
 
-func (app *App) fleetIdentity(id string, s management.FleetSnapshot) (uint64, bool) {
-	info, generation, _, ok := app.verifiedAgent(id)
-	return generation, ok && s.HostID == info.HostID && s.NodeID == info.State.NodeID
+func (app *App) fleetIdentity(id string, s management.FleetSnapshot) (uint64, uint64, bool) {
+	info, generation, checkID, ok := app.verifiedAgent(id)
+	return generation, checkID, ok && s.HostID == info.HostID && s.NodeID == info.State.NodeID
 }
 
 // An unverified response can disprove a saved binding, including a pending
@@ -123,6 +123,10 @@ func (h fleetHost) rejectsBinding(id monitoredHost) bool {
 
 func (app *App) noteUnverified(h *fleetHost, docker, node string) {
 	claim := monitoredHost{Docker: docker, Node: node}
+	// Repeated claims must not keep outrunning a slower ownership check.
+	if h.HostID == "" && h.unverified != nil && *h.unverified == claim {
+		return
+	}
 	// A first claim blocks older checks but may still match a delayed SQLite read.
 	h.contradicted = h.HostID != "" || h.rejectsBinding(claim)
 	h.verifyFrom = app.verificationID.Load() + 1
@@ -217,7 +221,8 @@ func (app *App) readFleet(ctx context.Context, h *Host, row *fleetHost) string {
 		app.noteUnverified(row, s.HostID, s.NodeID)
 		row.FleetSnapshot, row.Seen = management.FleetSnapshot{}, time.Time{}
 	}
-	if generation, ok := app.fleetIdentity(h.ID, s); !ok || generation != row.generation {
+	generation, checkID, ok := app.fleetIdentity(h.ID, s)
+	if !ok || generation != row.generation || checkID < row.verifyFrom {
 		return fleetUnverified
 	}
 	if s.Containers == nil {
