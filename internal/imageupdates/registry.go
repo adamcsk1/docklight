@@ -97,9 +97,14 @@ func (r Registry) options(ctx context.Context) []remote.Option {
 }
 
 func versionVariant(architecture, variant string) string {
-	// OCI allows the default arm64/v8 variant to be omitted.
-	if architecture == "arm64" && variant == "" {
-		return "v8"
+	// OCI permits the baseline CPU variant to be omitted.
+	if variant == "" {
+		switch architecture {
+		case "arm64":
+			return "v8"
+		case "amd64":
+			return "v1"
+		}
 	}
 	return variant
 }
@@ -153,11 +158,11 @@ func (r Registry) resolve(ctx context.Context, image, os, architecture, variant 
 			if discovery {
 				childVariant = versionVariant(p.Architecture, childVariant)
 			}
-			if p.OS == os && p.Architecture == architecture && (variant == "" || childVariant == variant) {
+			if p.OS == os && p.Architecture == architecture && (childVariant == variant || !discovery && variant == "") {
 				matches = append(matches, child)
 			}
 		}
-		if len(matches) == 0 {
+		if len(matches) == 0 || discovery && len(matches) > 1 {
 			return "", errPlatform
 		}
 		if len(matches) > 1 && variant == "" {
