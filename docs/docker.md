@@ -400,6 +400,12 @@ Before Upgrade or Build replaces a service image, the agent records its previous
 
 Single-image and bulk cleanup both honor these records across agent restarts. Keep the agent data volume persistent. This protects against Docklight cleanup only: external Docker image removal or pruning can still delete a retained image. Retention uses disk space on the agent host; it does not copy image layers or back up volumes.
 
+### Manual image rollback
+
+Open **Roll back service** on a container, review the retained image ID, check the confirmation and choose **Roll back**. This option appears when the agent has a matching recovery record and the image is still local. The confirmation covers all current replicas of that service. Changes to the selection require a refresh and new confirmation. Management containers, one-off tasks and stacks are not rollback targets.
+
+The agent recreates the service with that exact image and the existing replica count, without pulling or building, then verifies it and consumes the recovery record. Rollback uses the current Compose configuration and volumes. It cannot reverse migrations or restore old configuration. The override does not edit your Compose files; a later ordinary Compose deployment can replace the restored image. Check application compatibility and backups first.
+
 ## Image update detection and notifications
 
 Image checks are **disabled by default**. Enable them only on the coordinating UI that has one `master: true` host in `hosts.yml`. No extra container is required. The UI queries every configured agent (including the master host) through authenticated `GET /v1/image-updates`, then checks registries itself. Child agents do not schedule checks, contact registries for detection, or send notifications. Upgrade both the UI and agents; older or unreachable agents show unknown status rather than current status. Master ownership must have been verified recently and no master conflict may be present before checks or delivery start.

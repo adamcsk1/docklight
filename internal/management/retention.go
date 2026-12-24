@@ -1,10 +1,13 @@
 package management
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 )
 
 const retentionFile = "retained-images.json"
@@ -12,6 +15,56 @@ const retentionFile = "retained-images.json"
 // Service identity -> deployed image -> previous working image. Keep the old
 // mapping too until verification, since Compose can fail before replacing it.
 type retention map[string]map[string]string
+
+func (records retention) target(t composeTarget, service, current string, ids []string) *RollbackTarget {
+	key := t.serviceKey(service)
+	previous := records[key][current]
+	if previous == "" {
+		return nil
+	}
+	slices.Sort(ids)
+	selection, _ := json.Marshal(append([]string{key, current, previous}, ids...))
+	return &RollbackTarget{ImageID: previous, Selection: fmt.Sprintf("%x", sha256.Sum256(selection))}
+}
+
+func (e *Engine) addRollbackTargets(containers []inspectContainer, inv *Inventory, records retention) {
+	local := map[string]bool{}
+	for _, resource := range inv.Resources {
+		if resource.Kind == "image" {
+			local[resource.ID] = true
+		}
+	}
+	groups := map[[2]string][]int{}
+	for i, c := range inv.Containers {
+		if c.Project != "" && c.Service != "" && !c.OneOff {
+			key := [2]string{c.Project, c.Service}
+			groups[key] = append(groups[key], i)
+		}
+	}
+	for _, group := range groups {
+		first := inv.Containers[group[0]]
+		var ids []string
+		for _, i := range group {
+			c := inv.Containers[i]
+			if c.Protected || !c.ComposeAvailable || c.BuildError != "" || c.ImageID != first.ImageID {
+				break
+			}
+			ids = append(ids, c.ID)
+		}
+		if len(ids) != len(group) {
+			continue
+		}
+		t, err := e.composeTarget(containers[group[0]])
+		if err != nil {
+			continue
+		}
+		if target := records.target(t, first.Service, first.ImageID, ids); target != nil && local[target.ImageID] {
+			for _, i := range group {
+				inv.Containers[i].Rollback = target
+			}
+		}
+	}
+}
 
 func (e *Engine) retainedImages() (retention, error) {
 	data, err := os.ReadFile(filepath.Join(e.DataDir, retentionFile))

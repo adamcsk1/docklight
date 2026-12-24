@@ -218,6 +218,12 @@ async function checkContainerLogs(page, base, javaScriptEnabled) {
       for (const summary of await page.locator(".stack-summary, .secondary-actions > summary").all()) await summary.press("Enter");
       await enterOnCheckbox(page.getByLabel("Confirm management update for docklight-agent"));
       await enterOnCheckbox(page.getByLabel("Confirm deletion for standalone"));
+      const rollback = page.getByRole("form", { name: "Rollback for web-stopped" });
+      const recovery = rollback.getByLabel("Confirm rollback of web/worker");
+      await rollback.getByRole("button", { name: "Roll back", exact: true }).press("Enter");
+      assert(await recovery.evaluate(el => el === document.activeElement && el.validity.valueMissing));
+      await enterOnCheckbox(recovery);
+      assert.match(await rollback.innerText(), /sha256:b{64}/);
       const form = page.getByRole("form", { name: "Actions for web-stopped" });
       const scope = form.getByLabel("Target for web-stopped");
       const confirm = form.getByLabel("Confirm deletion for web-stopped");
@@ -484,7 +490,7 @@ async function checkContainerLogs(page, base, javaScriptEnabled) {
       await summary.press("Enter");
       assert.equal(page.url(), jobURL);
       await webGroup.locator(":scope > summary").click();
-      await row("web-stopped").locator(".secondary-actions > summary").click();
+      await row("web-stopped").getByLabel("More actions for web-stopped").click();
       await row("web-stopped").getByRole("button", { name: "Build web-stopped", exact: true }).click();
       await waitForJob();
       assert.equal(await page.getByLabel("Operation output").isVisible(), true, "new operation must reopen output");
@@ -880,6 +886,7 @@ async function checkContainerLogs(page, base, javaScriptEnabled) {
       assert.equal(inventoryRequests, 3, "completion must perform three bounded inventory checks");
       assert.equal(await web.evaluate(group => group.open), true, "inventory replacement lost accordion state");
       assert.equal(await web.locator('[name="id"][value="updated-id"]').count(), 1, "update kept old container ID");
+      assert.equal(await web.locator('[name="rollback_selection"]').count(), 0, "replacement kept the old recovery target");
       assert.equal(await web.getByRole("row").filter({ has: page.getByText("web-running", { exact: true }) }).locator(".badge-exited").count(), 1, "stop left stale running state");
       assert.equal(await web.locator(".badge-unhealthy").count(), 0, "inventory refresh left stale health in the row or stack summary");
       assert(await web.locator(".container-ports[open]").getByText("80/tcp · No host binding", { exact: true }).isVisible(), "refresh lost the disclosure or retained a stale binding");

@@ -252,6 +252,26 @@ func TestDockerIntegration(t *testing.T) {
 	if got := docker("compose", "-p", project, "-f", file, "ps", "-q", "web"); got != newID {
 		t.Fatal("failed build replaced running container")
 	}
+	inv, err = e.Inventory(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rollback *RollbackTarget
+	for _, c := range inv.Containers {
+		if c.ID == newID {
+			rollback = c.Rollback
+		}
+	}
+	if rollback == nil || rollback.ImageID != original {
+		t.Fatal("previous build unavailable for rollback")
+	}
+	if err = e.Execute(ctx, Action{Kind: "container", Operation: "rollback", ID: newID, Scope: "service", Confirmed: true, RollbackSelection: rollback.Selection}, &output); err != nil {
+		t.Fatalf("rollback: %v\n%s", err, output.String())
+	}
+	newID = docker("compose", "-p", project, "-f", file, "ps", "-q", "web")
+	if docker("inspect", "--format", "{{.Image}}", newID) != original {
+		t.Fatal("rollback did not restore original build")
+	}
 	t.Run("bulk-cleanup", func(t *testing.T) {
 		writeBuild("cleanup")
 		docker("build", "-t", "docklight-cleanup-unused:latest", root)

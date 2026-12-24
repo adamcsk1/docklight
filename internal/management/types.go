@@ -18,9 +18,15 @@ type Container struct {
 	ComposeAvailable    bool
 	Buildable           bool
 	BuildError          string
+	Rollback            *RollbackTarget       `json:",omitempty"`
 	Diagnostics         *ContainerDiagnostics `json:",omitempty"`
 	HostNetwork         bool                  `json:",omitempty"`
 	Ports               map[string][]string   `json:",omitempty"` // Container port/protocol to host bindings and routed publications.
+}
+
+// RollbackTarget identifies the retained image and the exact replica set shown for confirmation.
+type RollbackTarget struct {
+	ImageID, Selection string
 }
 
 // ContainerDiagnostics is absent on older agents. Docker probe output stays on the host.
@@ -54,11 +60,12 @@ type Capabilities struct {
 }
 
 type Action struct {
-	Kind      string `json:"kind"`
-	ID        string `json:"id"`
-	Operation string `json:"operation"`
-	Scope     string `json:"scope"`
-	Confirmed bool   `json:"confirmed"`
+	Kind              string `json:"kind"`
+	ID                string `json:"id"`
+	Operation         string `json:"operation"`
+	Scope             string `json:"scope"`
+	Confirmed         bool   `json:"confirmed"`
+	RollbackSelection string `json:"rollback_selection,omitempty"`
 }
 
 type Job struct {

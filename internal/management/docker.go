@@ -227,7 +227,7 @@ func (e *Engine) Inventory(ctx context.Context) (Inventory, error) {
 	if err != nil {
 		return Inventory{}, err
 	}
-	inv, err := e.inventory(ctx, containers)
+	inv, retained, err := e.inventory(ctx, containers)
 	if err != nil {
 		return inv, err
 	}
@@ -236,6 +236,9 @@ func (e *Engine) Inventory(ctx context.Context) (Inventory, error) {
 	discoveryCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	e.enrichContainers(discoveryCtx, containers, &inv)
+	if len(retained) != 0 {
+		e.addRollbackTargets(containers, &inv, retained)
+	}
 	sort.Slice(inv.Containers, func(i, j int) bool {
 		a, b := inv.Containers[i], inv.Containers[j]
 		return a.Project+"/"+a.Name < b.Project+"/"+b.Name
@@ -282,11 +285,11 @@ func (e *Engine) enrichContainers(ctx context.Context, containers []inspectConta
 	}
 }
 
-func (e *Engine) inventory(ctx context.Context, containers []inspectContainer) (Inventory, error) {
+func (e *Engine) inventory(ctx context.Context, containers []inspectContainer) (Inventory, retention, error) {
 	var inv Inventory
 	retained, err := e.retainedImages()
 	if err != nil {
-		return inv, err
+		return inv, nil, err
 	}
 	protectedImages := map[string]bool{}
 	for _, pairs := range retained {
@@ -319,7 +322,7 @@ func (e *Engine) inventory(ctx context.Context, containers []inspectContainer) (
 		}
 		text, err := e.capture(ctx, args...)
 		if err != nil {
-			return inv, err
+			return inv, nil, err
 		}
 		ids := strings.Fields(text)
 		seen := map[string]bool{}
@@ -335,14 +338,14 @@ func (e *Engine) inventory(ctx context.Context, containers []inspectContainer) (
 		}
 		text, err = e.capture(ctx, append([]string{kind, "inspect"}, unique...)...)
 		if err != nil {
-			return inv, err
+			return inv, nil, err
 		}
 		var items []struct {
 			ID, Name string
 			RepoTags []string
 		}
 		if err = json.Unmarshal([]byte(text), &items); err != nil {
-			return inv, err
+			return inv, nil, err
 		}
 		for _, item := range items {
 			r := Resource{ID: item.ID, Name: item.Name, Kind: kind}
@@ -368,5 +371,5 @@ func (e *Engine) inventory(ctx context.Context, containers []inspectContainer) (
 		a, b := inv.Resources[i], inv.Resources[j]
 		return a.Kind+"/"+a.Name < b.Kind+"/"+b.Name
 	})
-	return inv, nil
+	return inv, retained, nil
 }

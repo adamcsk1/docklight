@@ -20,10 +20,17 @@ func ValidateAction(a Action) error {
 	if a.Scope != "" && a.Scope != "service" && a.Scope != "stack" {
 		return errors.New("invalid scope")
 	}
+	if a.Operation != "rollback" && a.RollbackSelection != "" {
+		return errors.New("unexpected rollback selection")
+	}
 	switch a.Kind {
 	case "container":
 		switch a.Operation {
 		case "start", "stop", "restart", "delete", "update":
+		case "rollback":
+			if a.Scope != "service" || !a.Confirmed || !imageIDPattern.MatchString("sha256:"+a.RollbackSelection) {
+				return errors.New("rollback requires a confirmed service and retained image selection")
+			}
 		case "recreate", "upgrade", "build":
 			// Compose always redeploys every replica of a selected service.
 			if a.Scope == "" {
@@ -124,7 +131,7 @@ func (e *Engine) Execute(ctx context.Context, a Action, out io.Writer) error {
 			args = append(args, c.ID)
 		}
 		return e.Run(ctx, "", out, args...)
-	case "recreate", "upgrade", "build":
+	case "recreate", "upgrade", "build", "rollback":
 		t, err := e.composeTarget(*target)
 		if err != nil {
 			return err
@@ -147,12 +154,12 @@ func (e *Engine) Execute(ctx context.Context, a Action, out io.Writer) error {
 				return errors.New("inconsistent Compose configuration within project")
 			}
 			service := c.Config.Labels[ServiceLabel]
-			if previous := images[service]; a.Operation == "recreate" && previous != "" && previous != c.Image {
+			if previous := images[service]; (a.Operation == "recreate" || a.Operation == "rollback") && previous != "" && previous != c.Image {
 				return errors.New("replicas use different images; cannot preserve exact image")
 			}
 			images[service] = c.Image
 			replicas[service]++
-			if a.Operation == "recreate" {
+			if a.Operation == "recreate" || a.Operation == "rollback" {
 				replaced[c.ID] = true
 			}
 		}
@@ -173,11 +180,14 @@ func (e *Engine) Execute(ctx context.Context, a Action, out io.Writer) error {
 			if !ok {
 				return fmt.Errorf("service %s missing from Compose configuration", service)
 			}
-			if a.Operation != "recreate" && (definition.Build != nil) != (a.Operation == "build") {
+			if (a.Operation == "upgrade" || a.Operation == "build") && (definition.Build != nil) != (a.Operation == "build") {
 				delete(images, service)
 				continue
 			}
-			if definition.Scale != nil {
+			if a.Operation == "rollback" {
+				// An image rollback must not also apply a pending scale change.
+				up = append(up, "--scale", fmt.Sprintf("%s=%d", service, replicas[service]))
+			} else if definition.Scale != nil {
 				replicas[service] = *definition.Scale
 			} else if definition.Deploy.Replicas != nil {
 				replicas[service] = *definition.Deploy.Replicas
@@ -194,6 +204,7 @@ func (e *Engine) Execute(ctx context.Context, a Action, out io.Writer) error {
 		if len(services) == 0 {
 			return errors.New("no matching services: use Build for local images or Upgrade for registry images")
 		}
+		var retained retention
 		if a.Operation == "upgrade" || a.Operation == "build" {
 			step := []string{"pull", "--ignore-buildable", "--policy", "always"}
 			if a.Operation == "build" {
@@ -215,6 +226,26 @@ func (e *Engine) Execute(ctx context.Context, a Action, out io.Writer) error {
 				images[service] = id
 			}
 		} else {
+			if a.Operation == "rollback" {
+				retained, err = e.retainedImages()
+				if err != nil {
+					return err
+				}
+				service := services[0]
+				ids := make([]string, 0, len(replaced))
+				for id := range replaced {
+					ids = append(ids, id)
+				}
+				rollback := retained.target(t, service, images[service], ids)
+				if rollback == nil || rollback.Selection != a.RollbackSelection {
+					return errors.New("rollback selection changed; refresh and confirm again")
+				}
+				if id, err := e.localImageID(ctx, rollback.ImageID); err != nil || id != rollback.ImageID {
+					return errors.New("retained image no longer available")
+				}
+				fmt.Fprintf(out, "Restoring %s to %s\n", service, rollback.ImageID)
+				images[service] = rollback.ImageID
+			}
 			// Override mutable tags with the exact image IDs currently in use.
 			override := struct {
 				Services map[string]map[string]string `json:"services"`
@@ -240,11 +271,10 @@ func (e *Engine) Execute(ctx context.Context, a Action, out io.Writer) error {
 			}
 			args = append(args, "-f", f.Name())
 		}
-		if a.Operation == "recreate" {
+		if a.Operation == "recreate" || a.Operation == "rollback" {
 			up = append(up, "--force-recreate")
 		}
 		up = append(up, services...)
-		var retained retention
 		if a.Operation == "upgrade" || a.Operation == "build" {
 			retained, err = e.retainBeforeDeploy(t, selected, images)
 			if err != nil {
@@ -257,6 +287,10 @@ func (e *Engine) Execute(ctx context.Context, a Action, out io.Writer) error {
 		fmt.Fprintln(out, "Verifying Compose deployment...")
 		if err := e.verifyDeployment(ctx, t, images, replicas, replaced, out); err != nil {
 			return fmt.Errorf("deployment verification failed: %w", err)
+		}
+		if a.Operation == "rollback" {
+			delete(retained, t.serviceKey(services[0]))
+			return e.saveState(retentionFile, retained)
 		}
 		return e.finishRetention(t, images, retained)
 	}
@@ -324,7 +358,7 @@ func (e *Engine) resourceForDeletion(ctx context.Context, a Action) (*Resource, 
 	if err != nil {
 		return nil, err
 	}
-	inv, err := e.inventory(ctx, containers)
+	inv, _, err := e.inventory(ctx, containers)
 	if err != nil {
 		return nil, err
 	}
@@ -344,7 +378,7 @@ func (e *Engine) deleteUnused(ctx context.Context, a Action, out io.Writer) erro
 	if err != nil {
 		return err
 	}
-	inv, err := e.inventory(ctx, containers)
+	inv, _, err := e.inventory(ctx, containers)
 	if err != nil {
 		return err
 	}
