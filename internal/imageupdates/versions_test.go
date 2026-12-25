@@ -229,6 +229,40 @@ func TestVersionListingRedirects(t *testing.T) {
 	}
 }
 
+func TestVersionDiscoveryRotatesThrottledRegistry(t *testing.T) {
+	m, snapshot, _ := monitorFixture(t)
+	m.Config.Versions = true
+	c := snapshot.Containers[0]
+	snapshot.Containers = nil
+	for _, repo := range []string{"a.example/one", "a.example/two", "b.example/three"} {
+		c.ID, c.Image = repo, repo+":1.0.0"
+		snapshot.Containers = append(snapshot.Containers, c)
+	}
+	var limited, second, other atomic.Int32
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v2/one/tags/list":
+			limited.Add(1)
+			http.Error(w, "try later", http.StatusTooManyRequests)
+			return
+		case "/v2/two/tags/list":
+			second.Add(1)
+		case "/v2/three/tags/list":
+			other.Add(1)
+		}
+		fmt.Fprint(w, `{"tags":[]}`)
+	})
+	m.VersionRegistry = Registry{Transport: registryFixtureTransport(t, map[string]http.Handler{"a.example": handler, "b.example": handler}), Keychain: testKeychain{authn.Anonymous}}
+	for i := range 2 {
+		if err := m.Check(t.Context(), time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		if limited.Load() != int32(i+1) || second.Load() != int32(i) || other.Load() != int32(i+1) {
+			t.Fatalf("scan %d: limited=%d second=%d other=%d", i, limited.Load(), second.Load(), other.Load())
+		}
+	}
+}
+
 func TestScheduledVersionDiscoveryRotatesBudget(t *testing.T) {
 	m, snapshot, _ := monitorFixture(t)
 	m.Config.Versions = true

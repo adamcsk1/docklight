@@ -117,6 +117,12 @@ func (m *Monitor) newerTag(ctx context.Context, ref name.Tag, result Result, all
 	return "", nil
 }
 
+func rotateAfter(keys []string, after string) []string {
+	slices.Sort(keys)
+	start := sort.Search(len(keys), func(i int) bool { return keys[i] > after })
+	return append(keys[start:], keys[:start]...)
+}
+
 func (m *Monitor) discoverVersions(ctx context.Context, state State, selected []string, throttled map[string]error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
@@ -148,7 +154,7 @@ func (m *Monitor) discoverVersions(ctx context.Context, state State, selected []
 			if err != nil || ref.Context().Registry.Scheme() != "https" || tagVersion(ref.TagStr()) == "" {
 				continue
 			}
-			key := ref.Name() + "\x00" + resultPlatform(*result)
+			key := ref.Name() + "\x00" + result.Platform()
 			item := byImage[key]
 			if item == nil {
 				item = &lookup{ref: ref}
@@ -159,14 +165,28 @@ func (m *Monitor) discoverVersions(ctx context.Context, state State, selected []
 			result.VersionNote = "Version discovery incomplete"
 		}
 	}
-	// Container order changes on recreation. Resume by image/platform even if a host disappeared.
-	start, lookups := 0, 0
+	// Each registry resumes independently after a 429. Rotate registries too
+	// so a large one cannot consume the whole budget on every scan.
 	if selected == nil {
-		slices.Sort(queue)
-		start = sort.Search(len(queue), func(i int) bool { return queue[i] > m.versionAfter })
+		groups := map[string][]string{}
+		var domains []string
+		for _, key := range queue {
+			domain := byImage[key].ref.Context().RegistryStr()
+			if groups[domain] == nil {
+				domains = append(domains, domain)
+			}
+			groups[domain] = append(groups[domain], key)
+		}
+		previous := m.versionAfter
+		m.versionAfter = make(map[string]string, len(domains))
+		queue = queue[:0]
+		for _, domain := range rotateAfter(domains, m.lastRegistry) {
+			m.versionAfter[domain] = previous[domain]
+			queue = append(queue, rotateAfter(groups[domain], previous[domain])...)
+		}
 	}
-	for offset := range queue {
-		key := queue[(start+offset)%len(queue)]
+	lookups := 0
+	for _, key := range queue {
 		item := byImage[key]
 		domain := item.ref.Context().RegistryStr()
 		for _, t := range item.targets {
@@ -179,7 +199,7 @@ func (m *Monitor) discoverVersions(ctx context.Context, state State, selected []
 			allowed := func() bool { return m.workAllowed(ctx) == nil && m.hostAllowed(t.host, t.node) }
 			lookups++
 			if selected == nil {
-				m.versionAfter = key
+				m.lastRegistry, m.versionAfter[domain] = domain, key
 			}
 			checkCtx, stop := context.WithTimeout(ctx, 15*time.Second)
 			tag, err := m.newerTag(checkCtx, item.ref, *t.result, allowed)

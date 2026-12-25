@@ -87,7 +87,7 @@ func (c inspectContainer) matchesPlatform(service composeService) bool {
 	return variant != "" && want == base+"/"+variant
 }
 
-func (e *Engine) verifyDeployment(ctx context.Context, target composeTarget, config map[string]composeService, images map[string]string, replicas map[string]int, replaced map[string]bool, out io.Writer) error {
+func (e *Engine) verifyDeployment(ctx context.Context, target composeTarget, config map[string]composeService, images map[string]string, replicas map[string]int, replaced map[string]string, out io.Writer) error {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	var previous map[string]string
@@ -106,7 +106,7 @@ func (e *Engine) verifyDeployment(ctx context.Context, target composeTarget, con
 				continue
 			}
 			t, err := e.composeTarget(c)
-			if err != nil || !reflect.DeepEqual(t, target) || protected(c) || replaced[c.ID] {
+			if _, old := replaced[c.ID]; err != nil || !reflect.DeepEqual(t, target) || protected(c) || old {
 				return fmt.Errorf("%s: unexpected replica %s", service, c.ID)
 			}
 			if c.Image != images[service] {

@@ -178,7 +178,7 @@ func (app *App) populateImageUpdates(h *Host, d *PageData) {
 		if container.ImageID != "" {
 			duplicate := false
 			for i, existing := range d.ResourceUpdates[container.ImageID] {
-				if existing.Image == result.Image {
+				if existing.Image == result.Image && existing.Platform() == result.Platform() {
 					duplicate = true
 					if result.Status == "available" {
 						d.ResourceUpdates[container.ImageID][i] = result

@@ -383,6 +383,8 @@ Build uses normal Docker caching; it does not force a base-image pull, disable c
 
 Build jobs allow two hours instead of the usual ten minutes. Mutations remain serialized per host while a build runs. Build does not apply to protected management containers: their dedicated Update action remains registry-based.
 
+Docklight uses a temporary Compose override to deploy the exact local image ID, even if another process moves the tag before `up`. The `io.docklight.compose.image` container label preserves the resolved image reference for inventory and update checks. The original Compose files are not edited.
+
 Before running `up`, the agent checks that the original replicas are still present and that no new replica has joined the selection. After a pull or build it also checks that the selected services' image references, platforms, build definitions and replica settings have not changed during preparation. It resolves profile services by name and checks Compose's generated image names for builds without an explicit `image:`, including compatibility mode. For an explicit `platform:`, the agent resolves the local image with `docker image inspect --platform` before replacement and verifies the selected manifest on each replica. This requires Docker Engine API 1.49 or newer.
 
 After **Upgrade**, **Build** or **Recreate**, the agent checks every selected service replica against the prepared local image ID and the expected replica count. It follows explicit Compose scaling or preserves the existing count, excluding one-off tasks. It rejects zero replicas. Recreate also requires new container IDs. Docker health checks must become healthy within two minutes or the remaining job deadline, whichever comes first. Without a health check, the agent verifies running state and image identity across two observations, not application readiness. A verification failure marks the job failed; inspect the deployed containers before retrying. Docklight does not automatically roll back.
@@ -411,7 +413,7 @@ Single-image and bulk cleanup both honor these records across agent restarts. Ke
 
 If repeated deployments leave different replica images with the same known working fallback, the agent keeps that fallback for each current image and the pending image until verification. A successful deployment reduces these mappings to one.
 
-Removing a service does not automatically discard its recovery record. After permanent removal, open **Cleanup > Images**, review the project/service and image IDs, confirm and choose **Release protection**. The agent rechecks the record and service absence, including stopped replicas. Release removes only that record. Other services' protection remains in force, and deleting unused images is a separate action.
+Removing a service does not automatically discard its recovery record. After permanent removal, open **Cleanup > Images**, review the project/service and image IDs, confirm and choose **Release protection**. The agent rechecks the record and service absence, including stopped replicas. A matching project and service name blocks release even when Compose files have moved. Release removes only that record. Other services' protection remains in force, and deleting unused images is a separate action.
 
 The agent reads older records without service names and displays their original keys. If a project has inaccessible Compose files, its records and any unnamed records cannot be released. New records include the project/service name and image mappings. Back up `retained-images.json` before downgrading: older agents cannot read these records and block image operations.
 
@@ -419,7 +421,7 @@ If the retention file is unreadable or damaged, the agent blocks image removal a
 
 ### Manual image rollback
 
-Open **Roll back service** on a container, review the retained image ID, check the confirmation and choose **Roll back**. This option appears when the agent has a matching recovery record and the image is still local. The confirmation covers all current replicas of that service. Changes to the selection require a refresh and new confirmation. Management containers, one-off tasks and stacks are not rollback targets.
+Open **Roll back service** on a container, review the retained image ID, check the confirmation and choose **Roll back**. This option appears when the agent has a matching recovery record and the image is still local. If an interrupted deployment left replicas on different images, rollback requires one unambiguous recovery image shared by all replicas. Some replicas may already be on it. The confirmation covers each replica and its current image ID. Changes require a refresh and new confirmation. Management containers, one-off tasks and stacks are not rollback targets.
 
 Inventory checks projects with recovery records first. If Compose discovery times out, use **Reconnect**. Each refresh gives a different recovery project first access to the five-second discovery budget. The agent checks projects one at a time and never offers rollback from a cached Compose configuration.
 
@@ -429,7 +431,9 @@ The agent recreates the service with that exact image and the existing replica c
 
 Set `IMAGE_VERSIONS_ENABLED=true` alongside `IMAGE_UPDATES_ENABLED=true` on the coordinating UI to check for newer stable tags after scheduled and manual image checks. The UI considers full semantic versions such as `1.2.3` and `v1.2.3` separately. It skips moving aliases, digest pins and local images. Suggestions require matching platform metadata. The UI skips discovery for 32-bit ARM images with no known variant and treats an omitted ARM64 variant as `v8`. Suggestions indicate platform compatibility, not application or data compatibility.
 
-The UI lists at most four pages and 2,000 tags per lookup. Pagination and redirects must stay on the same HTTPS repository tag list. The UI probes up to five candidates in descending version order, with a 15-second deadline per lookup, 32 lookup attempts and one minute total per scan. Scheduled scans resume after the last attempted image and platform, so larger fleets take turns. Manual checks do not move this cursor. Incomplete discovery does not invalidate configured-tag checks. A **Newer tag** suggestion is advisory: review release notes and change the Compose tag yourself. Upgrade, update counts and notifications still refer to the configured tag.
+The UI lists at most four pages and 2,000 tags per lookup. Pagination and redirects must stay on the same HTTPS repository tag list. The UI probes up to five candidates in descending version order, with a 15-second deadline per lookup, 32 lookup attempts and one minute total per scan. Scheduled scans rotate between registries and resume after the last attempted image and platform within each registry. Manual checks do not change this order. Incomplete discovery does not invalidate configured-tag checks.
+
+**Cleanup > Images** shows separate suggestions for each deployed platform, even when replicas share the same image index. A **Newer tag** suggestion is advisory: review release notes and change the Compose tag yourself. Upgrade, update counts and notifications still refer to the configured tag.
 
 Set these preferences on the UI. For example, to see only stable fixes for the current minor release:
 

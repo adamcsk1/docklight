@@ -86,7 +86,8 @@ type Monitor struct {
 	work            sync.Mutex
 	state           State
 	deliveryAfter   string
-	versionAfter    string
+	lastRegistry    string
+	versionAfter    map[string]string
 }
 
 func (m *Monitor) Restore(state State) error {
@@ -112,7 +113,7 @@ func (m *Monitor) Restore(state State) error {
 		host := state.Hosts[delivery.HostID]
 		for _, result := range host.Results {
 			if eventID(host.NodeID, result) == id {
-				delivery.Image, delivery.Platform = result.Image, resultPlatform(result)
+				delivery.Image, delivery.Platform = result.Image, result.Platform()
 				state.Sent[id] = delivery
 				break
 			}
@@ -306,7 +307,7 @@ func (m *Monitor) CheckSelected(ctx context.Context, now time.Time, selected []s
 				if result.Image != delivery.Image {
 					continue
 				}
-				platform := resultPlatform(result)
+				platform := result.Platform()
 				if result.Status != "current" && result.Status != "available" && (result.OS == "" || result.Architecture == "" || platform == delivery.Platform || result.Variant == "" && strings.HasPrefix(delivery.Platform, platform+"/")) {
 					known = false
 					break
@@ -351,7 +352,8 @@ func (m *Monitor) hostAllowed(id, node string) bool {
 	return m.HostAllowed == nil || m.HostAllowed(id, node)
 }
 
-func resultPlatform(r Result) string {
+// Platform identifies the OS, architecture and optional variant checked for this image.
+func (r Result) Platform() string {
 	platform := r.OS + "/" + r.Architecture
 	if r.Variant != "" {
 		platform += "/" + r.Variant
@@ -360,7 +362,7 @@ func resultPlatform(r Result) string {
 }
 
 func eventID(node string, r Result) string {
-	key := node + "\x00" + r.Image + "\x00" + resultPlatform(r) + "\x00" + r.DeployedDigest() + "\x00" + r.Available
+	key := node + "\x00" + r.Image + "\x00" + r.Platform() + "\x00" + r.DeployedDigest() + "\x00" + r.Available
 	hash := sha256.Sum256([]byte(key))
 	return hex.EncodeToString(hash[:])
 }
@@ -376,7 +378,7 @@ func (m *Monitor) events(state State, now time.Time, eligibleOnly bool) []Event 
 			if r.Status != "available" {
 				continue
 			}
-			platform := resultPlatform(r)
+			platform := r.Platform()
 			id := eventID(host.NodeID, r)
 			e, ok := groups[id]
 			if !ok {

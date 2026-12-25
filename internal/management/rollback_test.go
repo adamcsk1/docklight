@@ -124,6 +124,81 @@ func TestRollbackHiddenForInconsistentComposeTargets(t *testing.T) {
 	}
 }
 
+func TestRollbackMixedReplicas(t *testing.T) {
+	for _, scenario := range []string{"shared", "original present", "earlier fallback", "conflict", "ambiguous", "unrelated"} {
+		t.Run(scenario, func(t *testing.T) {
+			f := newFixture(t)
+			c := f.containers[0]
+			target, err := f.e.composeTarget(c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			good := c.Image
+			a, b := "sha256:"+strings.Repeat("c", 64), "sha256:"+strings.Repeat("d", 64)
+			pairs := map[string]string{a: good, b: good}
+			switch scenario {
+			case "original present", "earlier fallback":
+				b = good
+				pairs = map[string]string{a: good}
+				if scenario == "earlier fallback" {
+					pairs[good] = "sha256:" + strings.Repeat("e", 64)
+				}
+			case "conflict":
+				pairs[b] = "sha256:" + strings.Repeat("e", 64)
+			case "ambiguous":
+				pairs = map[string]string{a: b, b: a}
+			case "unrelated":
+				delete(pairs, b)
+			}
+			f.containers[0].Image, f.containers[0].State.Status = a, "exited"
+			c.ID, c.Image = strings.Repeat("f", 64), b
+			f.containers = append(f.containers, c)
+			if err := f.e.saveState(retentionFile, retention{target.serviceKey("web"): {Name: "web/web", Images: pairs}}); err != nil {
+				t.Fatal(err)
+			}
+			f.e.Run = func(ctx context.Context, dir string, out io.Writer, args ...string) error {
+				if args[0] == "image" && args[1] == "inspect" {
+					if args[2] == "--format" {
+						_, err := fmt.Fprintln(out, good)
+						return err
+					}
+					return json.NewEncoder(out).Encode([]map[string]string{{"ID": good}, {"ID": a}, {"ID": b}})
+				}
+				return f.run(ctx, dir, out, args...)
+			}
+			inv, err := f.e.Inventory(t.Context())
+			if err != nil || len(inv.Containers) != 2 {
+				t.Fatalf("inventory: %v", err)
+			}
+			rollback := inv.Containers[0].Rollback
+			if scenario == "conflict" || scenario == "ambiguous" || scenario == "unrelated" {
+				if rollback != nil || inv.Containers[1].Rollback != nil {
+					t.Fatal("offered rollback without a unique shared target")
+				}
+				return
+			}
+			if rollback == nil || rollback.ImageID != good || inv.Containers[1].Rollback != rollback {
+				t.Fatal("mixed service cannot recover directly")
+			}
+			action := Action{Kind: "container", Operation: "rollback", Scope: "service", ID: testID, Confirmed: true, RollbackSelection: rollback.Selection}
+			f.containers[0].Image, f.containers[1].Image = b, a
+			if err := f.e.Execute(t.Context(), action, io.Discard); err == nil || f.override != nil {
+				t.Fatal("accepted changed replica images with the same IDs")
+			}
+			f.containers[0].Image, f.containers[1].Image = a, b
+			slices.Reverse(f.containers)
+			afterUp(f, func() {
+				for i := range f.containers {
+					f.containers[i].Image, f.containers[i].State.Status = good, "running"
+				}
+			})
+			if err := f.e.Execute(t.Context(), action, io.Discard); err != nil || f.override["services"]["web"]["image"] != good {
+				t.Fatalf("restore failed: %v", err)
+			}
+		})
+	}
+}
+
 func TestRollbackAfterRepeatedPartialDeployments(t *testing.T) {
 	f := newFixture(t)
 	c := f.containers[0]
