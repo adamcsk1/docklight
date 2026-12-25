@@ -380,7 +380,7 @@ Build uses normal Docker caching; it does not force a base-image pull, disable c
 
 Build jobs allow two hours instead of the usual ten minutes. Mutations remain serialized per host while a build runs. Build does not apply to protected management containers: their dedicated Update action remains registry-based.
 
-Before running `up`, the agent checks that the original replicas are still present and that no new replica has joined the selection. After a pull or build it also checks that the selected services' image references, build definitions and replica settings have not changed during preparation.
+Before running `up`, the agent checks that the original replicas are still present and that no new replica has joined the selection. After a pull or build it also checks that the selected services' image references, platforms, build definitions and replica settings have not changed during preparation. It resolves profile services by name and checks Compose's generated image names for builds without an explicit `image:`, including compatibility mode. For an explicit `platform:`, the agent resolves the local image with `docker image inspect --platform` before replacement and verifies the selected manifest on each replica. This requires Docker Engine API 1.49 or newer.
 
 After **Upgrade**, **Build** or **Recreate**, the agent checks every selected service replica against the prepared local image ID and the expected replica count. It follows explicit Compose scaling or preserves the existing count, excluding one-off tasks. It rejects zero replicas. Recreate also requires new container IDs. Docker health checks must become healthy within two minutes or the remaining job deadline, whichever comes first. Without a health check, the agent verifies running state and image identity across two observations, not application readiness. A verification failure marks the job failed; inspect the deployed containers before retrying. Docklight does not automatically roll back.
 
@@ -405,6 +405,12 @@ If an external build has already removed the deployed image from the local store
 Before Upgrade or Build replaces a service image, the agent records its previous local image ID in `/data/retained-images.json`. Replicas must be running, healthy when checked, and on the same image. An unhealthy deployment cannot replace a known working recovery target. No-op upgrades and recreations do not rotate it. The agent retains one previous image per Compose service after verification. During an interrupted deployment, it can also protect the earlier target until the outcome is verified. Once superseded and unused, an image and its local alias are eligible for explicit cleanup.
 
 Single-image and bulk cleanup both honor these records across agent restarts. Keep the agent data volume persistent. This protects against Docklight cleanup only: external Docker image removal or pruning can still delete a retained image. Retention uses disk space on the agent host; it does not copy image layers or back up volumes.
+
+If repeated deployments leave different replica images with the same known working fallback, the agent keeps that fallback for each current image and the pending image until verification. A successful deployment reduces these mappings to one.
+
+Removing a service does not automatically discard its recovery record. After permanent removal, open **Cleanup > Images**, review the project/service and image IDs, confirm and choose **Release protection**. The agent rechecks the record and service absence, including stopped replicas. Release removes only that record. Other services' protection remains in force, and deleting unused images is a separate action.
+
+The agent reads older records without service names and displays their original keys. If a project has inaccessible Compose files, its records and any unnamed records cannot be released. New records include the project/service name and image mappings. Back up `retained-images.json` before downgrading: older agents cannot read these records and block image operations.
 
 If the retention file is unreadable or damaged, the agent blocks image removal and image replacement. Other resources stay visible. Stop the agent and restore `retained-images.json` from a known good backup before retrying.
 

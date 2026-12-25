@@ -23,7 +23,7 @@ func TestRollbackSelection(t *testing.T) {
 				t.Fatal(err)
 			}
 			key := target.serviceKey("web")
-			if err := f.e.saveState(retentionFile, retention{key: {current: previous}}); err != nil {
+			if err := f.e.saveState(retentionFile, map[string]map[string]string{key: {current: previous}}); err != nil {
 				t.Fatal(err)
 			}
 			f.e.Run = func(ctx context.Context, dir string, out io.Writer, args ...string) error {
@@ -90,7 +90,7 @@ func TestRollbackSelection(t *testing.T) {
 				t.Fatalf("unexpected deployment: %v", up)
 			}
 			records, err := f.e.retainedImages()
-			if err != nil || (records[key] == nil) != (scenario == "confirmed") {
+			if err != nil || (records[key].Images == nil) != (scenario == "confirmed") {
 				t.Fatalf("unexpected retention: %v %v", records, err)
 			}
 		})
