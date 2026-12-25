@@ -162,6 +162,105 @@ func TestVersionListingStaysInRequestedRepository(t *testing.T) {
 	}
 }
 
+func TestVersionListingRedirects(t *testing.T) {
+	for _, path := range []string{"/v2/other/tags/list", "/v2/web/tags/list"} {
+		t.Run(path, func(t *testing.T) {
+			var pages atomic.Int32
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, "/tags/list") {
+					pages.Add(1)
+					if r.URL.Query().Get("last") == "" {
+						http.Redirect(w, r, path+"?last=one", http.StatusFound)
+						return
+					}
+				}
+				fmt.Fprint(w, `{"tags":["1.1.0"]}`)
+			})
+			r := Registry{Transport: registryFixtureTransport(t, map[string]http.Handler{"registry.example": handler}), Keychain: testKeychain{authn.Anonymous}}
+			ref, _ := name.NewTag("registry.example/web:1.0.0")
+			tags, err := r.tags(t.Context(), ref.Context(), func() bool { return true })
+			if path == "/v2/web/tags/list" {
+				if err != nil || pages.Load() != 2 || !slices.Equal(tags, []string{"1.1.0"}) {
+					t.Fatalf("same repository redirect: %v %v", tags, err)
+				}
+			} else if err == nil || pages.Load() != 1 {
+				t.Fatalf("redirect followed outside repository: %d %v", pages.Load(), err)
+			}
+		})
+	}
+}
+
+func TestScheduledVersionDiscoveryRotatesBudget(t *testing.T) {
+	m, snapshot, _ := monitorFixture(t)
+	m.Config.Versions = true
+	c := snapshot.Containers[0]
+	snapshot.Containers = nil
+	for i := range 33 {
+		c.ID = fmt.Sprintf("worker-%d", i)
+		c.Image = "registry.example/" + c.ID + ":1.0.0"
+		snapshot.Containers = append(snapshot.Containers, c)
+	}
+	var pages, last atomic.Int32
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/tags/list") {
+			pages.Add(1)
+			if r.URL.Path == "/v2/worker-32/tags/list" {
+				last.Add(1)
+			}
+		}
+		fmt.Fprint(w, `{"tags":[]}`)
+	})
+	m.VersionRegistry = Registry{Transport: registryFixtureTransport(t, map[string]http.Handler{"registry.example": handler}), Keychain: testKeychain{authn.Anonymous}}
+	for i := range 2 {
+		if err := m.Check(t.Context(), time.Now().UTC()); err != nil || pages.Load() != int32(32*(i+1)) {
+			t.Fatalf("scan %d: pages=%d err=%v", i, pages.Load(), err)
+		}
+	}
+	if last.Load() != 1 {
+		t.Fatalf("last eligible image checked %d times", last.Load())
+	}
+}
+
+func TestScheduledVersionDiscoveryResumesAfterInterruption(t *testing.T) {
+	m, snapshot, _ := monitorFixture(t)
+	m.Config.Versions = true
+	first := snapshot.Containers[0]
+	first.Image = "registry.example/first:1.0.0"
+	second := first
+	second.ID, second.Image = "second", "registry.example/second:1.0.0"
+	snapshot.Containers = []management.ImageContainer{first, second}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	requests := make(chan string, 5)
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/tags/list") {
+			requests <- r.URL.Path
+			cancel()
+		}
+		fmt.Fprint(w, `{"tags":[]}`)
+	})
+	m.VersionRegistry = Registry{Transport: registryFixtureTransport(t, map[string]http.Handler{"registry.example": handler}), Keychain: testKeychain{authn.Anonymous}}
+	if err := m.Check(ctx, time.Now()); err == nil {
+		t.Fatal("expected interrupted scheduled check")
+	}
+	if err := m.CheckSelected(t.Context(), time.Now(), []string{"nas"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Check(t.Context(), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"first", "first", "second", "second", "first"} {
+		select {
+		case path := <-requests:
+			if path != "/v2/"+name+"/tags/list" {
+				t.Fatalf("wanted %s, got %s", name, path)
+			}
+		default:
+			t.Fatalf("missing request for %s", name)
+		}
+	}
+}
+
 func TestVersionDiscoveryARMVariants(t *testing.T) {
 	transport := registryFixtureTransport(t, map[string]http.Handler{"registry.example": registry.New()})
 	r := Registry{Transport: transport, Keychain: testKeychain{authn.Anonymous}}

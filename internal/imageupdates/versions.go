@@ -40,6 +40,10 @@ func newerTags(current string, tags []string) []string {
 	return slices.Compact(newer)
 }
 
+func sameListing(u *url.URL, host, path string) bool {
+	return u.Scheme == "https" && u.Host == host && u.User == nil && u.EscapedPath() == path
+}
+
 func (r Registry) tags(ctx context.Context, repo name.Repository, allowed func() bool) ([]string, error) {
 	puller, err := remote.NewPuller(append(r.options(ctx), remote.WithPageSize(500), remote.WithRetryStatusCodes())...)
 	if err != nil {
@@ -60,7 +64,7 @@ func (r Registry) tags(ctx context.Context, repo name.Repository, allowed func()
 		}
 		if result.Next != "" {
 			next, err := url.Parse(result.Next)
-			if err != nil || next.Scheme != "https" || next.Host != repo.RegistryStr() || next.User != nil || next.Path != "/v2/"+repo.RepositoryStr()+"/tags/list" {
+			if err != nil || !sameListing(next, repo.RegistryStr(), "/v2/"+repo.RepositoryStr()+"/tags/list") {
 				return nil, errors.New("unexpected version listing location")
 			}
 		}
@@ -97,16 +101,20 @@ func (r Registry) newerTag(ctx context.Context, ref name.Tag, result Result, all
 func (m *Monitor) discoverVersions(ctx context.Context, state State, selected []string, throttled map[string]error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
-	type suggestion struct{ tag, note string }
-	cache := map[string]suggestion{}
-	lookups := 0
+	type target struct {
+		host, node string
+		result     *Result
+	}
+	type lookup struct {
+		ref     name.Tag
+		targets []target
+	}
+	byImage := map[string]*lookup{}
+	var queue []*lookup
 	for _, source := range m.Sources {
 		host := state.Hosts[source.ID]
 		if host.Error != "" || selected != nil && !slices.Contains(selected, source.ID) {
 			continue
-		}
-		allowed := func() bool {
-			return m.workAllowed(ctx) == nil && m.hostAllowed(source.ID, host.NodeID)
 		}
 		for i := range host.Results {
 			result := &host.Results[i]
@@ -121,34 +129,57 @@ func (m *Monitor) discoverVersions(ctx context.Context, state State, selected []
 			if err != nil || ref.Context().Registry.Scheme() != "https" || stableVersion(ref.TagStr()) == "" {
 				continue
 			}
-			if !allowed() {
-				break
-			}
 			key := ref.Name() + "\x00" + resultPlatform(*result)
-			found, ok := cache[key]
-			if !ok {
-				domain := ref.Context().RegistryStr()
-				found.note = "Version discovery incomplete"
-				if lookups < 32 && throttled[domain] == nil {
-					lookups++
-					checkCtx, stop := context.WithTimeout(ctx, 15*time.Second)
-					tag, err := m.VersionRegistry.newerTag(checkCtx, ref, *result, allowed)
-					stop()
-					var status RegistryHTTPError
-					if errors.As(err, &status) && status.Status == 429 {
-						throttled[domain] = err
+			item := byImage[key]
+			if item == nil {
+				item = &lookup{ref: ref}
+				byImage[key] = item
+				queue = append(queue, item)
+			}
+			item.targets = append(item.targets, target{source.ID, host.NodeID, result})
+			result.VersionNote = "Version discovery incomplete"
+		}
+	}
+	// Rotate distinct image/platform pairs. Manual checks do not move the fleet cursor.
+	start, lookups := 0, 0
+	if selected == nil {
+		start = m.versionStart
+	}
+	for offset := range queue {
+		i := (start + offset) % len(queue)
+		item := queue[i]
+		domain := item.ref.Context().RegistryStr()
+		for _, t := range item.targets {
+			if lookups >= 32 || m.workAllowed(ctx) != nil {
+				return
+			}
+			if throttled[domain] != nil || !m.hostAllowed(t.host, t.node) {
+				continue
+			}
+			allowed := func() bool { return m.workAllowed(ctx) == nil && m.hostAllowed(t.host, t.node) }
+			lookups++
+			if selected == nil {
+				m.versionStart = i + 1
+			}
+			checkCtx, stop := context.WithTimeout(ctx, 15*time.Second)
+			tag, err := m.VersionRegistry.newerTag(checkCtx, item.ref, *t.result, allowed)
+			stop()
+			var status RegistryHTTPError
+			if errors.As(err, &status) && status.Status == 429 {
+				throttled[domain] = err
+			}
+			// Interrupted lookups consume budget but another owner may still succeed.
+			if !allowed() {
+				continue
+			}
+			if err == nil {
+				for _, replica := range item.targets {
+					if m.hostAllowed(replica.host, replica.node) {
+						replica.result.NewerTag, replica.result.VersionNote = tag, ""
 					}
-					// Count interrupted lookups but never share a host's lost permission.
-					if !allowed() {
-						break
-					}
-					if err == nil {
-						found = suggestion{tag: tag}
-					}
-					cache[key] = found
 				}
 			}
-			result.NewerTag, result.VersionNote = found.tag, found.note
+			break
 		}
 	}
 }

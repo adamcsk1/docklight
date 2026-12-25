@@ -86,6 +86,7 @@ type Monitor struct {
 	work            sync.Mutex
 	state           State
 	deliveryAfter   string
+	versionStart    int
 }
 
 func (m *Monitor) Restore(state State) error {
