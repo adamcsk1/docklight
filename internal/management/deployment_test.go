@@ -179,11 +179,23 @@ func TestImplicitBuildImageUsesComposeName(t *testing.T) {
 }
 
 func TestDeploymentChecksPlatform(t *testing.T) {
-	for _, scenario := range []string{"changed during pull", "wrong manifest", "wrong variant", "matching"} {
+	for _, scenario := range []string{"changed during pull", "wrong manifest", "wrong variant", "wrong digest", "missing descriptor", "matching", "classic"} {
 		t.Run(scenario, func(t *testing.T) {
 			f := newFixture(t)
 			pulled, deployed := false, false
+			manifest := "sha256:" + strings.Repeat("a", 64)
 			f.e.Run = func(ctx context.Context, dir string, out io.Writer, args ...string) error {
+				if i := slices.Index(args, "--platform"); i >= 0 {
+					if deployed || args[i+1] != "linux/arm/v7" || args[len(args)-1] != f.containers[0].Image {
+						t.Fatalf("expected immutable image and requested platform before up: %v", args)
+					}
+					if scenario == "classic" {
+						_, err := fmt.Fprintln(out, f.containers[0].Image)
+						return err
+					}
+					_, err := fmt.Fprintln(out, manifest)
+					return err
+				}
 				if i := slices.Index(args, "--output"); i >= 0 {
 					platform := "linux/arm/v7"
 					if pulled && scenario == "changed during pull" {
@@ -198,18 +210,22 @@ func TestDeploymentChecksPlatform(t *testing.T) {
 					if err := json.Unmarshal([]byte(`{"platform":{"os":"linux","architecture":"arm","variant":"v7"}}`), &d); err != nil {
 						t.Fatal(err)
 					}
-					d.Digest = "sha256:" + strings.Repeat("a", 64)
+					d.Digest = manifest
 					if scenario == "wrong manifest" {
 						d.Platform.Architecture, d.Platform.Variant = "arm64", "v8"
 					} else if scenario == "wrong variant" {
 						d.Platform.Variant = "v6"
+					} else if scenario == "wrong digest" {
+						d.Digest = "sha256:" + strings.Repeat("c", 64)
 					}
-					f.containers[0].ImageManifestDescriptor = &d
+					if scenario != "missing descriptor" && scenario != "classic" {
+						f.containers[0].ImageManifestDescriptor = &d
+					}
 				}
 				return f.run(ctx, dir, out, args...)
 			}
 			err := f.e.Execute(t.Context(), Action{Kind: "container", Operation: "upgrade", ID: testID, Scope: "service"}, io.Discard)
-			if !pulled || deployed != (scenario != "changed during pull") || (err == nil) != (scenario == "matching") {
+			if !pulled || deployed != (scenario != "changed during pull") || (err == nil) != (scenario == "matching" || scenario == "classic") {
 				t.Fatalf("pull=%v up=%v err=%v", pulled, deployed, err)
 			}
 		})

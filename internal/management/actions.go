@@ -247,6 +247,19 @@ func (e *Engine) Execute(ctx context.Context, a Action, out io.Writer) error {
 		if a.Operation == "recreate" {
 			up = append(up, "--force-recreate")
 		}
+		for _, service := range services {
+			definition := config[service]
+			if definition.Platform == "" {
+				continue
+			}
+			// Inspect the immutable ID, not a tag that can move before up.
+			id, err := e.capture(ctx, "image", "inspect", "--platform", definition.Platform, "--format", "{{.Id}}", "--", images[service])
+			if err != nil || !imageIDPattern.MatchString(strings.TrimSpace(id)) {
+				return fmt.Errorf("%s: cannot identify local image for platform %s", service, definition.Platform)
+			}
+			definition.platformID = strings.TrimSpace(id)
+			config[service] = definition
+		}
 		if err := e.refreshDeployment(ctx, t, selected, images); err != nil {
 			return err
 		}

@@ -17,11 +17,12 @@ type composeTarget struct {
 }
 
 type composeService struct {
-	Build    json.RawMessage         `json:"build"`
-	Image    string                  `json:"image"`
-	Platform string                  `json:"platform"`
-	Scale    *int                    `json:"scale"`
-	Deploy   struct{ Replicas *int } `json:"deploy"`
+	Build      json.RawMessage         `json:"build"`
+	Image      string                  `json:"image"`
+	Platform   string                  `json:"platform"`
+	Scale      *int                    `json:"scale"`
+	Deploy     struct{ Replicas *int } `json:"deploy"`
+	platformID string
 }
 
 func (e *Engine) composeServices(ctx context.Context, t composeTarget, services ...string) (map[string]composeService, error) {

@@ -54,14 +54,22 @@ func (e *Engine) refreshDeployment(ctx context.Context, target composeTarget, se
 }
 
 // A containerd image ID can be shared by all platforms in an index.
-func (c inspectContainer) matchesPlatform(want string) bool {
-	d := c.ImageManifestDescriptor
-	if want == "" || d == nil {
+func (c inspectContainer) matchesPlatform(service composeService) bool {
+	want := service.Platform
+	if want == "" {
 		return true
 	}
-	p := d.Platform
-	if p == nil || p.OS == "" || p.Architecture == "" {
+	d := c.ImageManifestDescriptor
+	if d == nil {
+		// Classic images have a single platform and no manifest descriptor.
+		return c.Image == service.platformID
+	}
+	if d.Digest != service.platformID {
 		return false
+	}
+	p := d.Platform
+	if p == nil {
+		return true // Docker already selected this exact manifest for --platform.
 	}
 	base := p.OS + "/" + p.Architecture
 	if want == base {
@@ -104,7 +112,7 @@ func (e *Engine) verifyDeployment(ctx context.Context, target composeTarget, con
 			if c.Image != images[service] {
 				return fmt.Errorf("%s: unexpected image on %s", service, c.ID)
 			}
-			if !c.matchesPlatform(config[service].Platform) {
+			if !c.matchesPlatform(config[service]) {
 				return fmt.Errorf("%s: unexpected or unavailable image platform on %s", service, c.ID)
 			}
 			if c.State.Status != "running" {

@@ -53,7 +53,7 @@ func TestDockerIntegration(t *testing.T) {
 	docker("compose", "-p", project, "-f", file, "--env-file", envFile, "up", "-d")
 	t.Cleanup(func() {
 		var out bytes.Buffer
-		_ = run(ctx, root, &out, "compose", "-p", project, "-f", file, "down", "-v")
+		_ = run(ctx, root, &out, "compose", "-p", project, "-f", file, "--profile", "*", "down", "-v")
 	})
 	id := docker("compose", "-p", project, "-f", file, "ps", "-q", "web")
 	e := &Engine{Root: root, DataDir: t.TempDir(), Run: run}
@@ -204,7 +204,9 @@ func TestDockerIntegration(t *testing.T) {
 		t.Fatalf("unused volume: %v", err)
 	}
 	// Compile first; failed builds must preserve the running container.
-	content = "services:\n  web:\n    image: docklight-local-test:latest\n    build: .\n    command: [sh, -c, 'sleep 3600']\n"
+	t.Setenv("COMPOSE_COMPATIBILITY", "1")
+	platform := docker("image", "inspect", "--format", "{{.Os}}/{{.Architecture}}", "alpine:3.23")
+	content = "services:\n  web:\n    profiles: [jobs]\n    platform: " + platform + "\n    build: .\n    command: [sh, -c, 'sleep 3600']\n"
 	if err = os.WriteFile(file, []byte(content), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -216,7 +218,7 @@ func TestDockerIntegration(t *testing.T) {
 		}
 	}
 	writeBuild("one")
-	docker("compose", "-p", project, "-f", file, "up", "-d", "--build")
+	docker("compose", "-p", project, "-f", file, "up", "-d", "--build", "web")
 	id = docker("compose", "-p", project, "-f", file, "ps", "-q", "web")
 	original = docker("inspect", "--format", "{{.Image}}", id)
 	inv, err = e.Inventory(ctx)
