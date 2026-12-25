@@ -162,7 +162,7 @@
             </div>
             </details>
             {{if not .ComposeAvailable}}<p class="muted">Recreate/upgrade require accessible Compose files.</p>{{end}}
-            {{if .BuildError}}<p class="muted">Build unavailable: {{.BuildError}}</p>{{end}}
+            {{if .BuildError}}<p class="muted">Build and rollback unavailable: {{.BuildError}}</p>{{end}}
           {{end}}
         </form>
         {{if and .Rollback (not .Protected) .ComposeAvailable (not .OneOff)}}

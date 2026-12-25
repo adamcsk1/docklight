@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestRollbackSelection(t *testing.T) {
@@ -121,4 +122,124 @@ func TestRollbackHiddenForInconsistentComposeTargets(t *testing.T) {
 			t.Fatalf("rollback offered across different Compose directories: %+v", c.Rollback)
 		}
 	}
+}
+
+func TestRollbackAfterRepeatedPartialDeployments(t *testing.T) {
+	f := newFixture(t)
+	c := f.containers[0]
+	target, err := f.e.composeTarget(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	good, next := c.Image, "sha256:"+strings.Repeat("e", 64)
+	c.ID = strings.Repeat("f", 64)
+	f.containers = append(f.containers, c)
+	pairs := map[string]string{}
+	for i, ch := range []string{"c", "d"} {
+		broken := "sha256:" + strings.Repeat(ch, 64)
+		f.containers[i].Image, f.containers[i].State.Status = broken, "exited"
+		pairs[broken] = good
+	}
+	if err := f.e.saveState(retentionFile, map[string]map[string]string{target.serviceKey("web"): pairs}); err != nil {
+		t.Fatal(err)
+	}
+	f.e.Run = func(ctx context.Context, dir string, out io.Writer, args ...string) error {
+		if args[0] == "image" && args[1] == "inspect" {
+			if args[2] == "--format" {
+				_, err := fmt.Fprintln(out, next)
+				return err
+			}
+			return json.NewEncoder(out).Encode([]map[string]string{{"ID": good}, {"ID": next}})
+		}
+		return f.run(ctx, dir, out, args...)
+	}
+	afterUp(f, func() {
+		for i := range f.containers {
+			f.containers[i].ID = fmt.Sprintf("%064x", i+10)
+			f.containers[i].Image, f.containers[i].State.Status = next, "running"
+		}
+	})
+	if err := f.e.Execute(t.Context(), Action{Kind: "container", Operation: "upgrade", ID: testID, Scope: "service"}, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	restarted := &Engine{Root: f.e.Root, DataDir: f.e.DataDir, Run: f.e.Run}
+	inv, err := restarted.Inventory(t.Context())
+	if err != nil || len(inv.Containers) != 2 {
+		t.Fatalf("inventory after restart: %v", err)
+	}
+	for _, replica := range inv.Containers {
+		if replica.Rollback == nil || replica.Rollback.ImageID != good || replica.Rollback.Selection != inv.Containers[0].Rollback.Selection {
+			t.Fatalf("missing shared rollback after restart: %+v", replica.Rollback)
+		}
+	}
+}
+
+func TestRollbackDiscoveryPrioritizesRecovery(t *testing.T) {
+	f := newFixture(t)
+	simulateUpgrade(f, "sha256:"+strings.Repeat("c", 64), "running")
+	if err := f.e.Execute(t.Context(), Action{Kind: "container", ID: testID, Operation: "upgrade", Scope: "service"}, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	slow := f.containers[0]
+	slow.ID = strings.Repeat("f", 64)
+	slow.Config.Labels = maps.Clone(slow.Config.Labels)
+	slow.Config.Labels[ProjectLabel] = "slow"
+	f.containers = append([]inspectContainer{slow}, f.containers...)
+	run := f.e.Run
+	f.e.Run = func(ctx context.Context, dir string, out io.Writer, args ...string) error {
+		if slices.Contains(args, "config") && slices.Contains(args, "slow") {
+			<-ctx.Done()
+			return ctx.Err()
+		}
+		return run(ctx, dir, out, args...)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 250*time.Millisecond)
+	defer cancel()
+	inv, err := f.e.Inventory(ctx)
+	if err != nil || len(inv.Containers) != 2 || inv.Containers[1].Project != "web" || inv.Containers[1].Rollback == nil {
+		t.Fatalf("unrelated discovery hid recovery: %+v %v", inv.Containers, err)
+	}
+}
+
+func TestRollbackDiscoveryRotatesAfterTimeout(t *testing.T) {
+	f := newFixture(t)
+	c := f.containers[0]
+	previous := "sha256:" + strings.Repeat("c", 64)
+	slow := c
+	slow.ID, slow.Config.Labels = strings.Repeat("e", 64), maps.Clone(c.Config.Labels)
+	slow.Config.Labels[ProjectLabel] = "slow"
+	f.containers = []inspectContainer{slow, c}
+	records := map[string]map[string]string{}
+	for _, replica := range f.containers {
+		target, err := f.e.composeTarget(replica)
+		if err != nil {
+			t.Fatal(err)
+		}
+		records[target.serviceKey("web")] = map[string]string{c.Image: previous}
+	}
+	if err := f.e.saveState(retentionFile, records); err != nil {
+		t.Fatal(err)
+	}
+	f.e.Run = func(ctx context.Context, dir string, out io.Writer, args ...string) error {
+		if args[0] == "image" && args[1] == "inspect" {
+			return json.NewEncoder(out).Encode([]map[string]string{{"ID": previous}})
+		}
+		if slices.Contains(args, "config") && slices.Contains(args, "slow") {
+			<-ctx.Done()
+			return ctx.Err()
+		}
+		return f.run(ctx, dir, out, args...)
+	}
+	for range 2 {
+		ctx, cancel := context.WithTimeout(t.Context(), 250*time.Millisecond)
+		inv, err := f.e.Inventory(ctx)
+		cancel()
+		if err != nil || len(inv.Containers) != 2 || inv.Containers[0].Rollback != nil {
+			t.Fatalf("invalid discovery: %+v %v", inv.Containers, err)
+		}
+		if inv.Containers[1].Rollback != nil {
+			return
+		}
+	}
+	t.Fatal("reconnecting never reached the second recovery project")
 }
