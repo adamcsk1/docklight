@@ -162,7 +162,7 @@ func (e *Engine) Execute(ctx context.Context, a Action, out io.Writer) error {
 		}
 		sort.Strings(services)
 		args := t.args()
-		config, err := e.composeServices(ctx, t)
+		config, err := e.deploymentConfig(ctx, t, services, a.Operation == "build")
 		if err != nil {
 			return err
 		}
@@ -209,19 +209,15 @@ func (e *Engine) Execute(ctx context.Context, a Action, out io.Writer) error {
 				return err
 			}
 			// Compose reads the files again for up, potentially hours after build started.
-			latest, err := e.composeServices(ctx, t)
+			latest, err := e.deploymentConfig(ctx, t, services, a.Operation == "build")
 			if err != nil {
 				return err
 			}
 			for _, service := range services {
 				if definition, ok := latest[service]; !ok || !reflect.DeepEqual(definition, config[service]) {
-					return fmt.Errorf("%s: Compose image, build or scale changed; refresh and retry", service)
+					return fmt.Errorf("%s: Compose image, platform, build or scale changed; refresh and retry", service)
 				}
-				ref := config[service].Image
-				if ref == "" && a.Operation == "build" {
-					ref = t.Project + "-" + service
-				}
-				id, err := e.localImageID(ctx, ref)
+				id, err := e.localImageID(ctx, config[service].Image)
 				if err != nil {
 					return fmt.Errorf("cannot identify prepared image for %s: %w", service, err)
 				}
@@ -256,6 +252,19 @@ func (e *Engine) Execute(ctx context.Context, a Action, out io.Writer) error {
 		if a.Operation == "recreate" {
 			up = append(up, "--force-recreate")
 		}
+		for _, service := range services {
+			definition := config[service]
+			if definition.Platform == "" {
+				continue
+			}
+			// Inspect the immutable ID, not a tag that can move before up.
+			id, err := e.capture(ctx, "image", "inspect", "--platform", definition.Platform, "--format", "{{.Id}}", "--", images[service])
+			if err != nil || !imageIDPattern.MatchString(strings.TrimSpace(id)) {
+				return fmt.Errorf("%s: cannot identify local image for platform %s", service, definition.Platform)
+			}
+			definition.platformID = strings.TrimSpace(id)
+			config[service] = definition
+		}
 		if err := e.refreshDeployment(ctx, t, selected, images); err != nil {
 			return err
 		}
@@ -271,7 +280,7 @@ func (e *Engine) Execute(ctx context.Context, a Action, out io.Writer) error {
 			return err
 		}
 		fmt.Fprintln(out, "Verifying Compose deployment...")
-		if err := e.verifyDeployment(ctx, t, images, replicas, replaced, out); err != nil {
+		if err := e.verifyDeployment(ctx, t, config, images, replicas, replaced, out); err != nil {
 			return fmt.Errorf("deployment verification failed: %w", err)
 		}
 		return e.finishRetention(t, images, retained)
