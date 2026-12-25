@@ -196,7 +196,7 @@ func TestScheduledVersionDiscoveryRotatesBudget(t *testing.T) {
 	c := snapshot.Containers[0]
 	snapshot.Containers = nil
 	for i := range 33 {
-		c.ID = fmt.Sprintf("worker-%d", i)
+		c.ID = fmt.Sprintf("worker-%02d", i)
 		c.Image = "registry.example/" + c.ID + ":1.0.0"
 		snapshot.Containers = append(snapshot.Containers, c)
 	}
@@ -246,6 +246,8 @@ func TestScheduledVersionDiscoveryResumesAfterInterruption(t *testing.T) {
 	if err := m.CheckSelected(t.Context(), time.Now(), []string{"nas"}); err != nil {
 		t.Fatal(err)
 	}
+	// A recreated replica can put the unchecked image first in the next snapshot.
+	slices.Reverse(snapshot.Containers)
 	if err := m.Check(t.Context(), time.Now()); err != nil {
 		t.Fatal(err)
 	}
@@ -294,7 +296,7 @@ func TestVersionDiscoveryIsolatesLostHostOwnership(t *testing.T) {
 	// The interrupted lookup and the retry both count toward the scan budget.
 	for i := range 31 {
 		c := snapshot.Containers[0]
-		c.ID = fmt.Sprintf("worker-%d", i)
+		c.ID = fmt.Sprintf("worker-%02d", i)
 		c.Image = "registry.example/" + c.ID + ":1.1.0"
 		other.Containers = append(other.Containers, c)
 	}
