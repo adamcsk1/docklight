@@ -48,6 +48,14 @@ func (t boundedTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	if err != nil {
 		return nil, err
 	}
+	// The registry client follows redirects before exposing a page or its Link header.
+	if response.StatusCode >= 300 && response.StatusCode < 400 && strings.HasSuffix(r.URL.Path, "/tags/list") {
+		next, err := r.URL.Parse(response.Header.Get("Location"))
+		if err != nil || !sameListing(next, r.URL.Host, r.URL.Path) {
+			response.Body.Close()
+			return nil, errors.New("unexpected version listing redirect")
+		}
+	}
 	response.Body = &boundedBody{ReadCloser: response.Body, remaining: 4 << 20}
 	return response, nil
 }

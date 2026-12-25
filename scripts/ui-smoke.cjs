@@ -456,7 +456,7 @@ async function checkContainerLogs(page, base, javaScriptEnabled) {
       assert.equal(await row("standalone").getByRole("button", { name: /^Recreate\b/i }).count(), 0);
       assert.equal(await row("web-stopped").getByRole("button", { name: "Build web-stopped", exact: true }).count(), 1);
       for (const name of ["web-running", "docklight-agent", "standalone"]) assert.equal(await row(name).getByRole("button", { name: /^Build\b/i }).count(), 0);
-      assert((await webGroup.getByRole("row").filter({ has: page.getByText("web-running", { exact: true }) }).textContent()).includes("Build unavailable: Compose config unavailable"));
+      assert((await webGroup.getByRole("row").filter({ has: page.getByText("web-running", { exact: true }) }).textContent()).includes("Build and rollback unavailable: Compose config unavailable"));
       if (screenshots) {
         await page.screenshot({ path: path.join(screenshots, `${label}-${width}.png`) });
       }

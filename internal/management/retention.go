@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"sort"
 	"strings"
 )
 
@@ -60,13 +61,82 @@ func (e *Engine) pinImages(ctx context.Context, selected []inspectContainer, ima
 	return pinned, nil
 }
 
-// Service identity -> deployed image -> previous working image. Keep the old
-// mapping too until verification, since Compose can fail before replacing it.
-type retention map[string]map[string]string
+type retention map[string]retainedService
+
+type retainedService struct {
+	Name   string            `json:",omitempty"` // Display only; the hashed Compose target remains the identity.
+	Images map[string]string // Deployed image -> previous working image.
+}
+
+func (records retention) inactive(containers []inspectContainer, targets []composeTarget) []InactiveRetention {
+	if len(records) == 0 {
+		return nil
+	}
+	active := map[string]bool{}
+	unresolved := map[string]bool{}
+	for i, c := range containers {
+		if c.oneOff() || c.Config.Labels[ProjectLabel] == "" {
+			continue
+		}
+		if targets[i].Project == "" {
+			// A missing mount is not evidence that the service was removed.
+			unresolved[c.Config.Labels[ProjectLabel]] = true
+			continue
+		}
+		active[targets[i].serviceKey(c.Config.Labels[ServiceLabel])] = true
+	}
+	var result []InactiveRetention
+	for key, record := range records {
+		project, _, _ := strings.Cut(record.Name, "/")
+		if active[key] || unresolved[project] || project == "" && len(unresolved) != 0 {
+			continue
+		}
+		// Bind confirmation to the entire transition, including any pending deployment.
+		data, _ := json.Marshal(retention{key: record})
+		r := InactiveRetention{ID: fmt.Sprintf("%x", sha256.Sum256(data)), Name: record.Name, key: key}
+		if r.Name == "" {
+			r.Name = key
+		}
+		for _, image := range record.Images {
+			r.Images = append(r.Images, image)
+		}
+		slices.Sort(r.Images)
+		r.Images = slices.Compact(r.Images)
+		result = append(result, r)
+	}
+	sort.Slice(result, func(i, j int) bool { return result[i].ID < result[j].ID })
+	return result
+}
+
+func (e *Engine) releaseRetention(ctx context.Context, id string, out io.Writer) error {
+	records, err := e.retainedImages()
+	if err != nil {
+		return err
+	}
+	containers, err := e.containers(ctx)
+	if err != nil {
+		return err
+	}
+	for _, record := range records.inactive(containers, e.composeTargets(containers)) {
+		if record.ID != id {
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		delete(records, record.key)
+		if err := e.saveState(retentionFile, records); err != nil {
+			return err
+		}
+		fmt.Fprintln(out, "Released the inactive recovery record. No images were deleted.")
+		return nil
+	}
+	return errors.New("recovery record changed or service absence cannot be verified; refresh and retry")
+}
 
 func (records retention) target(t composeTarget, service, current string, ids []string) *RollbackTarget {
 	key := t.serviceKey(service)
-	previous := records[key][current]
+	previous := records[key].Images[current]
 	if previous == "" {
 		return nil
 	}
@@ -116,19 +186,32 @@ func (e *Engine) retainedImages() (retention, error) {
 	if errors.Is(err, os.ErrNotExist) {
 		return retention{}, nil
 	}
-	var records retention
-	if err != nil || json.Unmarshal(data, &records) != nil || records == nil {
+	var saved map[string]json.RawMessage
+	if err != nil || json.Unmarshal(data, &saved) != nil || saved == nil {
 		return nil, errors.New("cannot read image retention state")
 	}
-	for key, pairs := range records {
-		if !imageIDPattern.MatchString("sha256:"+key) || len(pairs) == 0 || len(pairs) > 2 {
+	records := retention{}
+	for key, raw := range saved {
+		var record retainedService
+		// Earlier records stored the image pairs directly, without a display name.
+		if json.Unmarshal(raw, &record) != nil || record.Images == nil && json.Unmarshal(raw, &record.Images) != nil {
 			return nil, errors.New("invalid image retention record")
 		}
-		for current, previous := range pairs {
+		project, service, _ := strings.Cut(record.Name, "/")
+		if !imageIDPattern.MatchString("sha256:"+key) || len(record.Images) == 0 || record.Name != "" && (project == "" || service == "" || strings.Contains(service, "/")) {
+			return nil, errors.New("invalid image retention record")
+		}
+		var fallback string
+		for current, previous := range record.Images {
 			if !imageIDPattern.MatchString(current) || !imageIDPattern.MatchString(previous) || current == previous {
 				return nil, errors.New("invalid retained image ID")
 			}
+			if len(record.Images) > 2 && fallback != "" && fallback != previous {
+				return nil, errors.New("inconsistent image retention record")
+			}
+			fallback = previous
 		}
+		records[key] = record
 	}
 	return records, nil
 }
@@ -158,10 +241,38 @@ func (e *Engine) retainBeforeDeploy(t composeTarget, selected []inspectContainer
 	for service, next := range images {
 		key := t.serviceKey(service)
 		deployed := current[service]
+		record := records[key]
+		record.Name = t.Project + "/" + service
+		if len(deployed) > 1 {
+			// Repeated failures can leave multiple broken versions with one known-good fallback.
+			var common string
+			for id := range deployed {
+				prev := record.Images[id]
+				if prev == "" {
+					prev = id // The original working replica may still be present.
+				}
+				if common != "" && common != prev {
+					common = ""
+					break
+				}
+				common = prev
+			}
+			if common != "" && common != next {
+				record.Images = map[string]string{next: common}
+				for id := range deployed {
+					if id != common {
+						record.Images[id] = common
+					}
+				}
+				records[key] = record
+				changed = true
+				continue
+			}
+		}
 		var old string
 		for id := range deployed {
 			// A partial rollout can leave both sides of a recorded transition.
-			if len(deployed) == 1 || deployed[records[key][id]] {
+			if len(deployed) == 1 || deployed[record.Images[id]] {
 				if old != "" {
 					old = "" // Ambiguous transition; keep existing recovery records.
 					break
@@ -172,7 +283,7 @@ func (e *Engine) retainBeforeDeploy(t composeTarget, selected []inspectContainer
 		if old == "" || old == next {
 			continue
 		}
-		previous := records[key][old]
+		previous := record.Images[old]
 		candidate := old
 		if unsafe[service] || len(deployed) > 1 {
 			candidate = previous
@@ -183,10 +294,11 @@ func (e *Engine) retainBeforeDeploy(t composeTarget, selected []inspectContainer
 		if !imageIDPattern.MatchString(candidate) {
 			return nil, errors.New("cannot retain invalid image ID")
 		}
-		records[key] = map[string]string{next: candidate}
+		record.Images = map[string]string{next: candidate}
 		if previous != "" {
-			records[key][old] = previous
+			record.Images[old] = previous
 		}
+		records[key] = record
 		changed = true
 	}
 	if changed {
@@ -201,11 +313,11 @@ func (e *Engine) finishRetention(t composeTarget, images map[string]string, reco
 	changed := false
 	for service, next := range images {
 		key := t.serviceKey(service)
-		if pairs := records[key]; len(pairs) > 1 {
-			if previous := pairs[next]; previous != "" {
-				records[key] = map[string]string{next: previous}
-				changed = true
-			}
+		record := records[key]
+		if previous := record.Images[next]; previous != "" && len(record.Images) > 1 {
+			record.Images = map[string]string{next: previous}
+			records[key] = record
+			changed = true
 		}
 	}
 	if changed {
