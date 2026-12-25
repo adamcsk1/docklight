@@ -145,7 +145,7 @@ func (e *Engine) Execute(ctx context.Context, a Action, out io.Writer) error {
 		}
 		images := map[string]string{}
 		replicas := map[string]int{}
-		replaced := map[string]bool{}
+		replaced := map[string]string{}
 		for _, c := range selected {
 			if c.oneOff() {
 				if c.ID == a.ID {
@@ -161,13 +161,13 @@ func (e *Engine) Execute(ctx context.Context, a Action, out io.Writer) error {
 				return errors.New("inconsistent Compose configuration within project")
 			}
 			service := c.Config.Labels[ServiceLabel]
-			if previous := images[service]; (a.Operation == "recreate" || a.Operation == "rollback") && previous != "" && previous != c.Image {
+			if previous := images[service]; a.Operation == "recreate" && previous != "" && previous != c.Image {
 				return errors.New("replicas use different images; cannot preserve exact image")
 			}
 			images[service] = c.Image
 			replicas[service]++
 			if a.Operation == "recreate" || a.Operation == "rollback" {
-				replaced[c.ID] = true
+				replaced[c.ID] = c.Image
 			}
 		}
 		var services []string
@@ -247,11 +247,7 @@ func (e *Engine) Execute(ctx context.Context, a Action, out io.Writer) error {
 				return err
 			}
 			service := services[0]
-			ids := make([]string, 0, len(replaced))
-			for id := range replaced {
-				ids = append(ids, id)
-			}
-			rollback := retained.target(t, service, images[service], ids)
+			rollback := retained.target(t, service, replaced)
 			if rollback == nil || rollback.Selection != a.RollbackSelection {
 				return errors.New("rollback selection changed; refresh and confirm again")
 			}

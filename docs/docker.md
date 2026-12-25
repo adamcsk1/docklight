@@ -418,7 +418,7 @@ If the retention file is unreadable or damaged, the agent blocks image removal a
 
 ### Manual image rollback
 
-Open **Roll back service** on a container, review the retained image ID, check the confirmation and choose **Roll back**. This option appears when the agent has a matching recovery record and the image is still local. The confirmation covers all current replicas of that service. Changes to the selection require a refresh and new confirmation. Management containers, one-off tasks and stacks are not rollback targets.
+Open **Roll back service** on a container, review the retained image ID, check the confirmation and choose **Roll back**. This option appears when the agent has a matching recovery record and the image is still local. If an interrupted deployment left replicas on different images, rollback requires one unambiguous recovery image shared by all replicas. Some replicas may already be on it. The confirmation covers each replica and its current image ID. Changes require a refresh and new confirmation. Management containers, one-off tasks and stacks are not rollback targets.
 
 Inventory checks projects with recovery records first. If Compose discovery times out, use **Reconnect**. Each refresh gives a different recovery project first access to the five-second discovery budget. The agent checks projects one at a time and never offers rollback from a cached Compose configuration.
 

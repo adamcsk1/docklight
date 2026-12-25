@@ -136,14 +136,18 @@ func (e *Engine) releaseRetention(ctx context.Context, id string, out io.Writer)
 	return errors.New("recovery record changed or service absence cannot be verified; refresh and retry")
 }
 
-func (records retention) target(t composeTarget, service, current string, ids []string) *RollbackTarget {
+func (records retention) target(t composeTarget, service string, replicas map[string]string) *RollbackTarget {
 	key := t.serviceKey(service)
-	previous := records[key].Images[current]
+	deployed := map[string]bool{}
+	for _, image := range replicas {
+		deployed[image] = true
+	}
+	previous := records[key].sharedFallback(deployed)
 	if previous == "" {
 		return nil
 	}
-	slices.Sort(ids)
-	selection, _ := json.Marshal(append([]string{key, current, previous}, ids...))
+	// JSON sorts the replica IDs and binds each one to its own deployed image.
+	selection, _ := json.Marshal([]any{key, previous, replicas})
 	return &RollbackTarget{ImageID: previous, Selection: fmt.Sprintf("%x", sha256.Sum256(selection))}
 }
 
@@ -164,18 +168,18 @@ func (records retention) addRollbackTargets(targets []composeTarget, inv *Invent
 	for _, group := range groups {
 		first := inv.Containers[group[0]]
 		t := targets[group[0]]
-		var ids []string
+		replicas := make(map[string]string, len(group))
 		for _, i := range group {
 			c := inv.Containers[i]
-			if c.Protected || !c.ComposeAvailable || c.BuildError != "" || c.ImageID != first.ImageID || !reflect.DeepEqual(t, targets[i]) {
+			if c.Protected || !c.ComposeAvailable || c.BuildError != "" || !reflect.DeepEqual(t, targets[i]) {
 				break
 			}
-			ids = append(ids, c.ID)
+			replicas[c.ID] = c.ImageID
 		}
-		if len(ids) != len(group) {
+		if len(replicas) != len(group) {
 			continue
 		}
-		if target := records.target(t, first.Service, first.ImageID, ids); target != nil && local[target.ImageID] {
+		if target := records.target(t, first.Service, replicas); target != nil && local[target.ImageID] {
 			for _, i := range group {
 				inv.Containers[i].Rollback = target
 			}
