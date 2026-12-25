@@ -218,32 +218,28 @@ func (e *Engine) Execute(ctx context.Context, a Action, out io.Writer) error {
 				}
 				images[service] = id
 			}
-		} else {
-			// Override mutable tags with the exact image IDs currently in use.
-			override := struct {
-				Services map[string]map[string]string `json:"services"`
-			}{Services: map[string]map[string]string{}}
-			for s, id := range images {
-				override.Services[s] = map[string]string{"image": id, "pull_policy": "never"}
-			}
-			b, err := json.Marshal(override)
-			if err != nil {
-				return err
-			}
-			f, err := os.CreateTemp(e.DataDir, "recreate-*.json")
-			if err != nil {
-				return err
-			}
-			defer os.Remove(f.Name())
-			if _, err = f.Write(b); err != nil {
-				f.Close()
-				return err
-			}
-			if err = f.Close(); err != nil {
-				return err
-			}
-			args = append(args, "-f", f.Name())
 		}
+		// A tag can move between inspection and up. Keep it only for update checks.
+		override := map[string]map[string]any{}
+		for s, id := range images {
+			override[s] = map[string]any{
+				"image": id, "pull_policy": "never",
+				"labels": map[string]string{composeImageLabel: config[s].Image},
+			}
+		}
+		f, err := os.CreateTemp(e.DataDir, "recreate-*.json")
+		if err != nil {
+			return err
+		}
+		defer os.Remove(f.Name())
+		if err := json.NewEncoder(f).Encode(map[string]any{"services": override}); err != nil {
+			f.Close()
+			return err
+		}
+		if err := f.Close(); err != nil {
+			return err
+		}
+		args = append(args, "-f", f.Name())
 		if a.Operation == "recreate" {
 			up = append(up, "--force-recreate")
 		}
@@ -252,12 +248,14 @@ func (e *Engine) Execute(ctx context.Context, a Action, out io.Writer) error {
 			if definition.Platform == "" {
 				continue
 			}
-			// Inspect the immutable ID, not a tag that can move before up.
-			id, err := e.capture(ctx, "image", "inspect", "--platform", definition.Platform, "--format", "{{.Id}}", "--", images[service])
-			if err != nil || !imageIDPattern.MatchString(strings.TrimSpace(id)) {
+			// Docker resolves aliases such as linux/x86_64 to the manifest's canonical platform.
+			const format = `{{.Id}} {{.Os}}/{{.Architecture}}{{with index . "Variant"}}/{{.}}{{end}}`
+			raw, err := e.capture(ctx, "image", "inspect", "--platform", definition.Platform, "--format", format, "--", images[service])
+			fields := strings.Fields(raw)
+			if err != nil || len(fields) != 2 || !imageIDPattern.MatchString(fields[0]) {
 				return fmt.Errorf("%s: cannot identify local image for platform %s", service, definition.Platform)
 			}
-			definition.platformID = strings.TrimSpace(id)
+			definition.platformID, definition.Platform = fields[0], fields[1]
 			config[service] = definition
 		}
 		if err := e.refreshDeployment(ctx, t, selected, images); err != nil {

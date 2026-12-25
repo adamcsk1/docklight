@@ -131,6 +131,15 @@ func (c *inspectContainer) oneOff() bool {
 	return strings.EqualFold(c.Config.Labels[OneOffLabel], "true")
 }
 
+const composeImageLabel = "io.docklight.compose.image"
+
+func (c *inspectContainer) imageReference() string {
+	if ref := c.Config.Labels[composeImageLabel]; ref != "" && c.Config.Image == c.Image && c.Config.Labels[ServiceLabel] != "" {
+		return ref
+	}
+	return c.Config.Image
+}
+
 func (c *inspectContainer) ports() map[string][]string {
 	if c.HostConfig.NetworkMode == "host" {
 		return nil
@@ -288,7 +297,7 @@ func (e *Engine) inventory(ctx context.Context, containers []inspectContainer) (
 	for _, c := range containers {
 		name := strings.TrimPrefix(c.Name, "/")
 		inv.Containers = append(inv.Containers, Container{
-			ID: c.ID, Name: name, Image: c.Config.Image, ImageID: c.Image, State: c.State.Status,
+			ID: c.ID, Name: name, Image: c.imageReference(), ImageID: c.Image, State: c.State.Status,
 			Project: c.Config.Labels[ProjectLabel], Service: c.Config.Labels[ServiceLabel],
 			Protected: protected(c),
 		})
