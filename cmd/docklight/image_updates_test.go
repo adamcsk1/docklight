@@ -101,6 +101,43 @@ func TestVersionSuggestionRequiresFreshMatchingInventory(t *testing.T) {
 	}
 }
 
+func TestCleanupKeepsPlatformSuggestionsSeparate(t *testing.T) {
+	id := "sha256:" + strings.Repeat("a", 64)
+	c := management.Container{Image: "registry.example/worker:1.0.0", ImageID: id}
+	var replicas []management.Container
+	for _, name := range []string{"arm-1", "arm-2", "amd"} {
+		c.ID, c.Name = name, name
+		replicas = append(replicas, c)
+	}
+	a, _ := imageUpdateApp(t, replicas...)
+	a.imageMonitor.Config.Versions = true
+	h := &a.cfg.Hosts[0]
+	host := a.imageMonitor.Host(h.ID, h.URL)
+	for i := range host.Results[2:] {
+		result := &host.Results[i+2]
+		result.Architecture, result.Variant, result.NewerTag = "arm", "v7", "1.1.0"
+		if i == 2 {
+			result.Architecture, result.Variant, result.NewerTag = "amd64", "", "2.0.0"
+		}
+	}
+	if err := a.imageMonitor.Restore(imageupdates.State{Hosts: map[string]imageupdates.HostState{h.ID: host}}); err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest("GET", "/docklight/", nil)
+	d := PageData{HostID: h.ID, View: "cleanup"}
+	if err := a.loadInventory(r, h, &d); err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	a.render(w, r, "inventory", d)
+	_, cleanup, _ := strings.Cut(w.Body.String(), `id="images"`)
+	for _, text := range []string{"Newer tag: 1.1.0", "Newer tag: 2.0.0", "linux/arm/v7", "linux/amd64"} {
+		if strings.Count(cleanup, text) != 1 {
+			t.Errorf("expected one cleanup entry for %s", text)
+		}
+	}
+}
+
 func TestImageUpdateUIUsesCacheAndCountsServices(t *testing.T) {
 	a, calls := imageUpdateApp(t)
 	r := httptest.NewRequest("GET", "/docklight/", nil)

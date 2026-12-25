@@ -427,7 +427,9 @@ The agent recreates the service with that exact image and the existing replica c
 
 Set `IMAGE_VERSIONS_ENABLED=true` alongside `IMAGE_UPDATES_ENABLED=true` on the coordinating UI to check for newer stable tags after scheduled and manual image checks. The UI considers full semantic versions such as `1.2.3` and `v1.2.3` separately. It skips moving aliases, digest pins and local images. Suggestions require matching platform metadata. The UI skips discovery for 32-bit ARM images with no known variant and treats an omitted ARM64 variant as `v8`. Suggestions indicate platform compatibility, not application or data compatibility.
 
-The UI lists at most four pages and 2,000 tags per lookup. Pagination and redirects must stay on the same HTTPS repository tag list. The UI probes up to five candidates in descending version order, with a 15-second deadline per lookup, 32 lookup attempts and one minute total per scan. Scheduled scans resume after the last attempted image and platform, so larger fleets take turns. Manual checks do not move this cursor. Incomplete discovery does not invalidate configured-tag checks. A **Newer tag** suggestion is advisory: review release notes and change the Compose tag yourself. Upgrade, update counts and notifications still refer to the configured tag.
+The UI lists at most four pages and 2,000 tags per lookup. Pagination and redirects must stay on the same HTTPS repository tag list. The UI probes up to five candidates in descending version order, with a 15-second deadline per lookup, 32 lookup attempts and one minute total per scan. Scheduled scans rotate between registries and resume after the last attempted image and platform within each registry. Manual checks do not change this order. Incomplete discovery does not invalidate configured-tag checks.
+
+**Cleanup > Images** shows separate suggestions for each deployed platform, even when replicas share the same image index. A **Newer tag** suggestion is advisory: review release notes and change the Compose tag yourself. Upgrade, update counts and notifications still refer to the configured tag.
 
 ## Image update detection and notifications
 
