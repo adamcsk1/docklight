@@ -17,13 +17,15 @@ type composeTarget struct {
 }
 
 type composeService struct {
-	Build  json.RawMessage         `json:"build"`
-	Image  string                  `json:"image"`
-	Scale  *int                    `json:"scale"`
-	Deploy struct{ Replicas *int } `json:"deploy"`
+	Build      json.RawMessage         `json:"build"`
+	Image      string                  `json:"image"`
+	Platform   string                  `json:"platform"`
+	Scale      *int                    `json:"scale"`
+	Deploy     struct{ Replicas *int } `json:"deploy"`
+	platformID string
 }
 
-func (e *Engine) composeServices(ctx context.Context, t composeTarget) (map[string]composeService, error) {
+func (e *Engine) composeServices(ctx context.Context, t composeTarget, services ...string) (map[string]composeService, error) {
 	// Resolved configuration may contain secrets; never send it or parser warnings to job logs.
 	f, err := os.CreateTemp(e.DataDir, ".compose-*.json")
 	if err != nil {
@@ -33,7 +35,13 @@ func (e *Engine) composeServices(ctx context.Context, t composeTarget) (map[stri
 	if err = f.Close(); err != nil {
 		return nil, err
 	}
-	args := append(t.args(), "config", "--format", "json", "--no-env-resolution", "--output", f.Name())
+	args := t.args()
+	if len(services) == 0 {
+		// Read-only project discovery must include already running profile services.
+		args = append(args, "--profile", "*")
+	}
+	args = append(args, "config", "--format", "json", "--no-env-resolution", "--output", f.Name())
+	args = append(args, services...)
 	if err = e.Run(ctx, t.Dir, io.Discard, args...); err != nil {
 		return nil, errors.New("Compose config unavailable; check mounted files, .env and required variables on the agent")
 	}
@@ -55,6 +63,43 @@ func (e *Engine) composeServices(ctx context.Context, t composeTarget) (map[stri
 		}
 	}
 	return config.Services, nil
+}
+
+func (e *Engine) deploymentConfig(ctx context.Context, t composeTarget, services []string, build bool) (map[string]composeService, error) {
+	config, err := e.composeServices(ctx, t, services...)
+	if err != nil || !build {
+		return config, err
+	}
+	var names []string
+	for _, name := range services {
+		service := config[name]
+		if service.Build == nil || service.Image != "" {
+			continue
+		}
+		// JSON omits implicit build names. --images includes dependencies in arbitrary order.
+		if names == nil {
+			out := &limitedBuffer{limit: 1 << 20}
+			args := append(t.args(), "config", "--images", "--no-env-resolution")
+			if err := e.Run(ctx, t.Dir, out, append(args, services...)...); err != nil {
+				return nil, errors.New("cannot resolve Compose build image names")
+			}
+			names = strings.Split(string(out.data), "\n")
+		}
+		for _, line := range names {
+			ref := strings.TrimSpace(line)
+			if ref == t.Project+"-"+name || ref == t.Project+"_"+name {
+				if service.Image != "" && service.Image != ref {
+					return nil, errors.New("ambiguous Compose build image name")
+				}
+				service.Image = ref
+			}
+		}
+		if service.Image == "" {
+			return nil, errors.New("missing Compose build image name")
+		}
+		config[name] = service
+	}
+	return config, nil
 }
 
 func (e *Engine) safePath(path string) (string, error) {

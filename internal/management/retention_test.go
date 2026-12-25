@@ -75,7 +75,7 @@ func TestRetentionHandlesPreexistingImageLoss(t *testing.T) {
 			key, fallback := target.serviceKey("web"), ""
 			if scenario == "missing with fallback" {
 				fallback = "sha256:" + strings.Repeat("e", 64)
-				if err := f.e.saveState(retentionFile, retention{key: {old: fallback}}); err != nil {
+				if err := f.e.saveState(retentionFile, map[string]map[string]string{key: {old: fallback}}); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -114,7 +114,7 @@ func TestRetentionHandlesPreexistingImageLoss(t *testing.T) {
 				t.Fatalf("missing image blocked upgrade or went unreported: %v %s", err, &output)
 			}
 			records, err := f.e.retainedImages()
-			if err != nil || records[key][next] != fallback {
+			if err != nil || records[key].Images[next] != fallback {
 				t.Fatalf("incorrect recovery image: %v %v", records, err)
 			}
 		})
@@ -153,7 +153,8 @@ func TestRetentionRotationAndFailedDeployment(t *testing.T) {
 			c.Image = step.next
 		}
 		got, err := f.e.retainedImages()
-		if err != nil || got[key][step.next] != step.want || (step.complete && len(got[key]) != 1) || (!step.complete && got[key][second] != first) {
+		pairs := got[key].Images
+		if err != nil || pairs[step.next] != step.want || (step.complete && len(pairs) != 1) || (!step.complete && pairs[second] != first) {
 			t.Fatalf("after %+v: %v %v", step, got, err)
 		}
 	}
@@ -229,7 +230,7 @@ func TestRetentionRecoversAfterPartialReplicaChange(t *testing.T) {
 		}
 		key := target.serviceKey("web")
 		previous, broken, next := c.Image, "sha256:"+strings.Repeat("c", 64), "sha256:"+strings.Repeat("d", 64)
-		if err := f.e.saveState(retentionFile, retention{key: {broken: previous}}); err != nil {
+		if err := f.e.saveState(retentionFile, map[string]map[string]string{key: {broken: previous}}); err != nil {
 			t.Fatal(err)
 		}
 		c.Image, c.State.Status = broken, "exited"
@@ -238,8 +239,137 @@ func TestRetentionRecoversAfterPartialReplicaChange(t *testing.T) {
 			slices.Reverse(f.containers)
 		}
 		records, err := f.e.retainBeforeDeploy(target, f.containers, map[string]string{"web": next}, map[string]bool{previous: true, broken: true})
-		if err != nil || records[key][next] != previous {
+		if err != nil || records[key].Images[next] != previous {
 			t.Errorf("lost previous working image in mixed replicas, reverse=%v: %v %v", reverse, records, err)
+		}
+	}
+}
+
+func TestRetentionRepeatedPartialRollout(t *testing.T) {
+	f := newFixture(t)
+	c := f.containers[0]
+	target, err := f.e.composeTarget(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := target.serviceKey("web")
+	good := c.Image
+	failed, partial, next := "sha256:"+strings.Repeat("c", 64), "sha256:"+strings.Repeat("d", 64), "sha256:"+strings.Repeat("e", 64)
+	prepare := func(image string) {
+		t.Helper()
+		if _, err := f.e.retainBeforeDeploy(target, f.containers, map[string]string{"web": image}, map[string]bool{good: true, failed: true, partial: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	prepare(failed)
+	f.containers[0].Image, f.containers[0].State.Status = failed, "exited"
+	prepare(partial)
+	c.Image, c.ID = partial, strings.Repeat("f", 64)
+	f.containers = append(f.containers, c)
+	prepare(next)
+	restarted := &Engine{DataDir: f.e.DataDir}
+	records, err := restarted.retainedImages()
+	pairs := records[key].Images
+	if err != nil || pairs[next] != good || pairs[failed] != good || pairs[partial] != good {
+		t.Fatalf("lost shared fallback before up: %v %v", records, err)
+	}
+	// Another failure can leave an original replica alongside two failed builds.
+	c.Image, c.ID = good, strings.Repeat("9", 64)
+	f.containers = append(f.containers, c)
+	next = "sha256:" + strings.Repeat("8", 64)
+	prepare(next)
+	records, err = restarted.retainedImages()
+	if err != nil || records[key].Images[next] != good {
+		t.Fatalf("lost fallback with an original replica: %v %v", records, err)
+	}
+	if err := restarted.finishRetention(target, map[string]string{"web": next}, records); err != nil {
+		t.Fatal(err)
+	}
+	records, err = restarted.retainedImages()
+	if err != nil || len(records[key].Images) != 1 || records[key].Images[next] != good {
+		t.Fatalf("incorrect fallback after verification: %v %v", records, err)
+	}
+}
+
+func TestIdentifyRetiredService(t *testing.T) {
+	f := newFixture(t)
+	c := &f.containers[0]
+	target, err := f.e.composeTarget(*c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.e.retainBeforeDeploy(target, f.containers, map[string]string{"web": "sha256:" + strings.Repeat("c", 64)}, map[string]bool{c.Image: true}); err != nil {
+		t.Fatal(err)
+	}
+	c.Config.Labels[FilesLabel] = filepath.Join(f.e.Root, "unmounted.yml")
+	c.Config.Labels[ProjectLabel] = "unrelated"
+	inv, err := f.e.Inventory(t.Context())
+	if err != nil || len(inv.InactiveRetention) != 1 || inv.InactiveRetention[0].Name != "web/web" {
+		t.Fatalf("cannot identify the retired service: %+v %v", inv.InactiveRetention, err)
+	}
+	c.Config.Labels[ProjectLabel] = "web"
+	if f.e.Execute(t.Context(), Action{Kind: "retention", Operation: "release", ID: inv.InactiveRetention[0].ID, Confirmed: true}, io.Discard) == nil {
+		t.Fatal("released protection for a temporarily unmounted project")
+	}
+}
+
+func TestReleaseInactiveRetention(t *testing.T) {
+	f := newFixture(t)
+	c := f.containers[0]
+	target, err := f.e.composeTarget(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	active, retired := target.serviceKey("web"), target.serviceKey("removed")
+	previous := "sha256:" + strings.Repeat("d", 64)
+	records := map[string]map[string]string{active: {c.Image: previous}, retired: {c.Image: previous}}
+	if err := f.e.saveState(retentionFile, records); err != nil {
+		t.Fatal(err)
+	}
+	inv, err := f.e.Inventory(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(inv.InactiveRetention) != 1 || !slices.Equal(inv.InactiveRetention[0].Images, []string{previous}) {
+		t.Fatalf("missing release selection: %+v", inv.InactiveRetention)
+	}
+	a := Action{Kind: "retention", Operation: "release", ID: inv.InactiveRetention[0].ID}
+	if f.e.Execute(t.Context(), a, io.Discard) == nil {
+		t.Fatal("released without confirmation")
+	}
+	a.Confirmed = true
+	c.Config.Labels[ServiceLabel] = "removed"
+	if f.e.Execute(t.Context(), a, io.Discard) == nil {
+		t.Fatal("released after service returned")
+	}
+	c.Config.Labels[ServiceLabel] = "web"
+	file := c.Config.Labels[FilesLabel]
+	c.Config.Labels[FilesLabel] = filepath.Join(f.e.Root, "unmounted.yml")
+	if f.e.Execute(t.Context(), a, io.Discard) == nil {
+		t.Fatal("released despite unresolved Compose identity")
+	}
+	c.Config.Labels[FilesLabel] = file
+	records[retired][c.Image] = "sha256:" + strings.Repeat("e", 64)
+	if err := f.e.saveState(retentionFile, records); err != nil {
+		t.Fatal(err)
+	}
+	if f.e.Execute(t.Context(), a, io.Discard) == nil {
+		t.Fatal("released a changed record")
+	}
+	records[retired][c.Image] = previous
+	if err := f.e.saveState(retentionFile, records); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.e.Execute(t.Context(), a, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	got, err := f.e.retainedImages()
+	if err != nil || len(got) != 1 || got[active].Images[c.Image] != previous {
+		t.Fatalf("wrong protection removed: %v %v", got, err)
+	}
+	for _, args := range f.calls {
+		if slices.Contains(args, "rm") {
+			t.Fatalf("release deleted a Docker resource: %v", args)
 		}
 	}
 }
