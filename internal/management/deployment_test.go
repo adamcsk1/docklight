@@ -132,6 +132,37 @@ func TestDeploymentRejectsScaleChangeDuringPull(t *testing.T) {
 	}
 }
 
+func TestDeploymentPinsPreparedImageWhenTagMoves(t *testing.T) {
+	for _, op := range []string{"upgrade", "build"} {
+		t.Run(op, func(t *testing.T) {
+			f := newFixture(t)
+			f.buildable = map[string]bool{"web": op == "build"}
+			prepared, moved := "sha256:"+strings.Repeat("c", 64), "sha256:"+strings.Repeat("d", 64)
+			f.e.Run = func(ctx context.Context, dir string, out io.Writer, args ...string) error {
+				if args[0] == "image" && args[1] == "inspect" && args[2] == "--format" {
+					_, err := fmt.Fprintln(out, prepared)
+					return err
+				}
+				return f.run(ctx, dir, out, args...)
+			}
+			afterUp(f, func() {
+				// A second build moved the mutable tag after inspection, before Compose up.
+				c := &f.containers[0]
+				c.Image = moved
+				if id := f.override["services"]["web"]["image"]; id == prepared {
+					c.Image = prepared
+				}
+			})
+			if err := f.e.Execute(t.Context(), Action{Kind: "container", Operation: op, ID: testID, Scope: "service"}, io.Discard); err != nil {
+				t.Fatal(err)
+			}
+			if f.containers[0].Image != prepared {
+				t.Fatal("deployed the moved tag")
+			}
+		})
+	}
+}
+
 func TestDeploymentUsesSelectedProfile(t *testing.T) {
 	f := newFixture(t)
 	f.containers[0].Config.Labels[ProjectLabel] = "app"
@@ -179,25 +210,31 @@ func TestImplicitBuildImageUsesComposeName(t *testing.T) {
 }
 
 func TestDeploymentChecksPlatform(t *testing.T) {
-	for _, scenario := range []string{"changed during pull", "wrong manifest", "wrong variant", "wrong digest", "missing descriptor", "matching", "classic"} {
+	for _, scenario := range []string{"changed during pull", "wrong manifest", "wrong variant", "wrong digest", "missing descriptor", "matching", "classic", "alias"} {
 		t.Run(scenario, func(t *testing.T) {
 			f := newFixture(t)
 			pulled, deployed := false, false
 			manifest := "sha256:" + strings.Repeat("a", 64)
+			requested := "linux/arm/v7"
+			if scenario == "alias" {
+				requested = "linux/x86_64"
+			}
 			f.e.Run = func(ctx context.Context, dir string, out io.Writer, args ...string) error {
 				if i := slices.Index(args, "--platform"); i >= 0 {
-					if deployed || args[i+1] != "linux/arm/v7" || args[len(args)-1] != f.containers[0].Image {
+					if deployed || args[i+1] != requested || args[len(args)-1] != f.containers[0].Image {
 						t.Fatalf("expected immutable image and requested platform before up: %v", args)
 					}
+					id, platform := manifest, "linux/arm/v7"
 					if scenario == "classic" {
-						_, err := fmt.Fprintln(out, f.containers[0].Image)
-						return err
+						id = f.containers[0].Image
+					} else if scenario == "alias" {
+						platform = "linux/amd64"
 					}
-					_, err := fmt.Fprintln(out, manifest)
+					_, err := fmt.Fprintln(out, id, platform)
 					return err
 				}
 				if i := slices.Index(args, "--output"); i >= 0 {
-					platform := "linux/arm/v7"
+					platform := requested
 					if pulled && scenario == "changed during pull" {
 						platform = "linux/arm64"
 					}
@@ -211,7 +248,9 @@ func TestDeploymentChecksPlatform(t *testing.T) {
 						t.Fatal(err)
 					}
 					d.Digest = manifest
-					if scenario == "wrong manifest" {
+					if scenario == "alias" {
+						d.Platform.Architecture, d.Platform.Variant = "amd64", ""
+					} else if scenario == "wrong manifest" {
 						d.Platform.Architecture, d.Platform.Variant = "arm64", "v8"
 					} else if scenario == "wrong variant" {
 						d.Platform.Variant = "v6"
@@ -225,7 +264,7 @@ func TestDeploymentChecksPlatform(t *testing.T) {
 				return f.run(ctx, dir, out, args...)
 			}
 			err := f.e.Execute(t.Context(), Action{Kind: "container", Operation: "upgrade", ID: testID, Scope: "service"}, io.Discard)
-			if !pulled || deployed != (scenario != "changed during pull") || (err == nil) != (scenario == "matching" || scenario == "classic") {
+			if !pulled || deployed != (scenario != "changed during pull") || (err == nil) != (scenario == "matching" || scenario == "classic" || scenario == "alias") {
 				t.Fatalf("pull=%v up=%v err=%v", pulled, deployed, err)
 			}
 		})

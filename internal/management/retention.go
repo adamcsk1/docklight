@@ -64,7 +64,7 @@ func (e *Engine) pinImages(ctx context.Context, selected []inspectContainer, ima
 type retention map[string]retainedService
 
 type retainedService struct {
-	Name   string            `json:",omitempty"` // Display only; the hashed Compose target remains the identity.
+	Name   string            `json:",omitempty"` // Also guards release if the Compose paths change.
 	Images map[string]string // Deployed image -> previous working image.
 }
 
@@ -83,12 +83,14 @@ func (records retention) inactive(containers []inspectContainer, targets []compo
 			unresolved[c.Config.Labels[ProjectLabel]] = true
 			continue
 		}
-		active[targets[i].serviceKey(c.Config.Labels[ServiceLabel])] = true
+		service := c.Config.Labels[ServiceLabel]
+		active[targets[i].serviceKey(service)] = true
+		active[targets[i].Project+"/"+service] = true
 	}
 	var result []InactiveRetention
 	for key, record := range records {
 		project, _, _ := strings.Cut(record.Name, "/")
-		if active[key] || unresolved[project] || project == "" && len(unresolved) != 0 {
+		if active[key] || active[record.Name] || unresolved[project] || project == "" && len(unresolved) != 0 {
 			continue
 		}
 		// Bind confirmation to the entire transition, including any pending deployment.
@@ -216,6 +218,29 @@ func (e *Engine) retainedImages() (retention, error) {
 	return records, nil
 }
 
+// A fallback must cover every deployed image, including a replica already on it.
+func (r retainedService) sharedFallback(deployed map[string]bool) string {
+	coverage := map[string]int{}
+	for image := range deployed {
+		if previous := r.Images[image]; previous != "" {
+			coverage[previous]++
+		}
+	}
+	var common string
+	for image, count := range coverage {
+		if deployed[image] {
+			count++
+		}
+		if count == len(deployed) {
+			if common != "" {
+				return "" // Both directions of a transition are possible.
+			}
+			common = image
+		}
+	}
+	return common
+}
+
 func (e *Engine) retainBeforeDeploy(t composeTarget, selected []inspectContainer, images map[string]string, pinned map[string]bool) (retention, error) {
 	records, err := e.retainedImages()
 	if err != nil {
@@ -244,19 +269,7 @@ func (e *Engine) retainBeforeDeploy(t composeTarget, selected []inspectContainer
 		record := records[key]
 		record.Name = t.Project + "/" + service
 		if len(deployed) > 1 {
-			// Repeated failures can leave multiple broken versions with one known-good fallback.
-			var common string
-			for id := range deployed {
-				prev := record.Images[id]
-				if prev == "" {
-					prev = id // The original working replica may still be present.
-				}
-				if common != "" && common != prev {
-					common = ""
-					break
-				}
-				common = prev
-			}
+			common := record.sharedFallback(deployed)
 			if common != "" && common != next {
 				record.Images = map[string]string{next: common}
 				for id := range deployed {
@@ -266,26 +279,19 @@ func (e *Engine) retainBeforeDeploy(t composeTarget, selected []inspectContainer
 				}
 				records[key] = record
 				changed = true
-				continue
 			}
+			continue
 		}
 		var old string
-		for id := range deployed {
-			// A partial rollout can leave both sides of a recorded transition.
-			if len(deployed) == 1 || deployed[record.Images[id]] {
-				if old != "" {
-					old = "" // Ambiguous transition; keep existing recovery records.
-					break
-				}
-				old = id
-			}
+		for old = range deployed {
+			break
 		}
 		if old == "" || old == next {
 			continue
 		}
 		previous := record.Images[old]
 		candidate := old
-		if unsafe[service] || len(deployed) > 1 {
+		if unsafe[service] {
 			candidate = previous
 		}
 		if candidate == "" || candidate == next {

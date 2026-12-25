@@ -31,7 +31,7 @@ type fixture struct {
 	failBuild  bool
 	failConfig bool
 	buildable  map[string]bool
-	override   map[string]map[string]map[string]string
+	override   map[string]map[string]map[string]any
 }
 
 func newFixture(t *testing.T) *fixture {

@@ -62,15 +62,15 @@ func (e *Engine) ImageSnapshot(ctx context.Context) (ImageSnapshot, error) {
 	}
 	images := map[string]image{}
 	for _, c := range containers {
-		v := ImageContainer{ID: c.ID, Name: strings.TrimPrefix(c.Name, "/"), Image: c.Config.Image, ImageID: c.Image, Project: c.Config.Labels[ProjectLabel], Service: c.Config.Labels[ServiceLabel]}
+		v := ImageContainer{ID: c.ID, Name: strings.TrimPrefix(c.Name, "/"), Image: c.imageReference(), ImageID: c.Image, Project: c.Config.Labels[ProjectLabel], Service: c.Config.Labels[ServiceLabel]}
 		switch {
 		case c.Config.Labels[RoleLabel] == "updater":
 			v.Skip = "Temporary update helper"
 		case c.Config.Labels["io.docklight.updates"] == "false":
 			v.Skip = "Disabled by container label"
-		case strings.Contains(c.Config.Image, "@"):
+		case strings.Contains(v.Image, "@"):
 			v.Skip = "Digest-pinned image"
-		case strings.HasPrefix(c.Config.Image, "sha256:"):
+		case strings.HasPrefix(v.Image, "sha256:"):
 			v.Skip = "Image ID without registry tag"
 		default:
 			i, ok := images[c.Image]
