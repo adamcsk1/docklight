@@ -227,7 +227,7 @@ func (e *Engine) Inventory(ctx context.Context) (Inventory, error) {
 	if err != nil {
 		return Inventory{}, err
 	}
-	inv, err := e.inventory(ctx, containers)
+	inv, retained, err := e.inventory(ctx, containers)
 	if err != nil {
 		return inv, err
 	}
@@ -235,7 +235,9 @@ func (e *Engine) Inventory(ctx context.Context) (Inventory, error) {
 	// Capability discovery must not consume the Docker snapshot's deadline.
 	discoveryCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	e.enrichContainers(discoveryCtx, containers, &inv)
+	targets := e.composeTargets(containers)
+	e.enrichContainers(discoveryCtx, containers, targets, &inv)
+	inv.InactiveRetention = retained.inactive(containers, targets)
 	sort.Slice(inv.Containers, func(i, j int) bool {
 		a, b := inv.Containers[i], inv.Containers[j]
 		return a.Project+"/"+a.Name < b.Project+"/"+b.Name
@@ -243,7 +245,17 @@ func (e *Engine) Inventory(ctx context.Context) (Inventory, error) {
 	return inv, nil
 }
 
-func (e *Engine) enrichContainers(ctx context.Context, containers []inspectContainer, inv *Inventory) {
+func (e *Engine) composeTargets(containers []inspectContainer) []composeTarget {
+	targets := make([]composeTarget, len(containers))
+	for i, c := range containers {
+		if t, err := e.composeTarget(c); err == nil {
+			targets[i] = t
+		}
+	}
+	return targets
+}
+
+func (e *Engine) enrichContainers(ctx context.Context, containers []inspectContainer, targets []composeTarget, inv *Inventory) {
 	type discovery struct {
 		services map[string]composeService
 		err      error
@@ -257,9 +269,9 @@ func (e *Engine) enrichContainers(ctx context.Context, containers []inspectConta
 		view.OneOff = c.oneOff()
 		view.AutoRemove = c.HostConfig.AutoRemove
 		view.InfiniteStopTimeout = c.Config.StopTimeout < 0
-		t, err := e.composeTarget(c)
-		view.ComposeAvailable = err == nil
-		if err != nil {
+		t := targets[i]
+		view.ComposeAvailable = t.Project != ""
+		if !view.ComposeAvailable {
 			continue
 		}
 		key, _ := json.Marshal(t)
@@ -282,15 +294,15 @@ func (e *Engine) enrichContainers(ctx context.Context, containers []inspectConta
 	}
 }
 
-func (e *Engine) inventory(ctx context.Context, containers []inspectContainer) (Inventory, error) {
+func (e *Engine) inventory(ctx context.Context, containers []inspectContainer) (Inventory, retention, error) {
 	var inv Inventory
 	retained, err := e.retainedImages()
 	if err != nil {
 		inv.RetentionError = err.Error()
 	}
 	protectedImages := map[string]bool{}
-	for _, pairs := range retained {
-		for _, id := range pairs {
+	for _, record := range retained {
+		for _, id := range record.Images {
 			protectedImages[id] = true
 		}
 	}
@@ -319,7 +331,7 @@ func (e *Engine) inventory(ctx context.Context, containers []inspectContainer) (
 		}
 		text, err := e.capture(ctx, args...)
 		if err != nil {
-			return inv, err
+			return inv, nil, err
 		}
 		ids := strings.Fields(text)
 		seen := map[string]bool{}
@@ -335,14 +347,14 @@ func (e *Engine) inventory(ctx context.Context, containers []inspectContainer) (
 		}
 		text, err = e.capture(ctx, append([]string{kind, "inspect"}, unique...)...)
 		if err != nil {
-			return inv, err
+			return inv, nil, err
 		}
 		var items []struct {
 			ID, Name string
 			RepoTags []string
 		}
 		if err = json.Unmarshal([]byte(text), &items); err != nil {
-			return inv, err
+			return inv, nil, err
 		}
 		for _, item := range items {
 			r := Resource{ID: item.ID, Name: item.Name, Kind: kind}
@@ -368,5 +380,5 @@ func (e *Engine) inventory(ctx context.Context, containers []inspectContainer) (
 		a, b := inv.Resources[i], inv.Resources[j]
 		return a.Kind+"/"+a.Name < b.Kind+"/"+b.Name
 	})
-	return inv, nil
+	return inv, retained, nil
 }

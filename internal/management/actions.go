@@ -32,6 +32,10 @@ func ValidateAction(a Action) error {
 		default:
 			return errors.New("unknown operation")
 		}
+	case "retention":
+		if a.Operation != "release" || a.Scope != "" || !a.Confirmed || !imageIDPattern.MatchString("sha256:"+a.ID) {
+			return errors.New("release requires a confirmed recovery record")
+		}
 	case "image", "volume", "network":
 		if (a.Operation != "delete" && a.Operation != "delete-unused") || a.Scope != "" || (a.Operation == "delete-unused" && a.ID != "unused") {
 			return errors.New("invalid resource operation")
@@ -48,6 +52,9 @@ func ValidateAction(a Action) error {
 func (e *Engine) Execute(ctx context.Context, a Action, out io.Writer) error {
 	if err := ValidateAction(a); err != nil {
 		return err
+	}
+	if a.Kind == "retention" {
+		return e.releaseRetention(ctx, a.ID, out)
 	}
 	if a.Kind != "container" {
 		if a.Operation == "delete-unused" {
@@ -368,7 +375,7 @@ func (e *Engine) resourceForDeletion(ctx context.Context, a Action) (*Resource, 
 	if err != nil {
 		return nil, err
 	}
-	inv, err := e.inventory(ctx, containers)
+	inv, _, err := e.inventory(ctx, containers)
 	if err != nil {
 		return nil, err
 	}
@@ -388,7 +395,7 @@ func (e *Engine) deleteUnused(ctx context.Context, a Action, out io.Writer) erro
 	if err != nil {
 		return err
 	}
-	inv, err := e.inventory(ctx, containers)
+	inv, _, err := e.inventory(ctx, containers)
 	if err != nil {
 		return err
 	}

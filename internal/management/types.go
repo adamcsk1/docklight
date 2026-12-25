@@ -40,12 +40,21 @@ type Resource struct {
 	Protected bool
 }
 
+// InactiveRetention identifies one unchanged recovery record without a service replica.
+type InactiveRetention struct {
+	ID     string
+	Name   string
+	Images []string
+	key    string
+}
+
 type Inventory struct {
-	Commit         string
-	RetentionError string       `json:",omitempty"`
-	Capabilities   Capabilities `json:",omitzero"`
-	Containers     []Container
-	Resources      []Resource
+	Commit            string
+	RetentionError    string              `json:",omitempty"`
+	InactiveRetention []InactiveRetention `json:",omitempty"`
+	Capabilities      Capabilities        `json:",omitzero"`
+	Containers        []Container
+	Resources         []Resource
 }
 
 // Capabilities advertises optional agent operations. Older agents omit it.
