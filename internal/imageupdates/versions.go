@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"sort"
 	"strings"
 	"time"
 
@@ -128,7 +129,7 @@ func (m *Monitor) discoverVersions(ctx context.Context, state State, selected []
 		targets []target
 	}
 	byImage := map[string]*lookup{}
-	var queue []*lookup
+	var queue []string
 	for _, source := range m.Sources {
 		host := state.Hosts[source.ID]
 		if host.Error != "" || selected != nil && !slices.Contains(selected, source.ID) {
@@ -152,20 +153,21 @@ func (m *Monitor) discoverVersions(ctx context.Context, state State, selected []
 			if item == nil {
 				item = &lookup{ref: ref}
 				byImage[key] = item
-				queue = append(queue, item)
+				queue = append(queue, key)
 			}
 			item.targets = append(item.targets, target{source.ID, host.NodeID, result})
 			result.VersionNote = "Version discovery incomplete"
 		}
 	}
-	// Rotate distinct image/platform pairs. Manual checks do not move the fleet cursor.
+	// Container order changes on recreation. Resume by image/platform even if a host disappeared.
 	start, lookups := 0, 0
 	if selected == nil {
-		start = m.versionStart
+		slices.Sort(queue)
+		start = sort.Search(len(queue), func(i int) bool { return queue[i] > m.versionAfter })
 	}
 	for offset := range queue {
-		i := (start + offset) % len(queue)
-		item := queue[i]
+		key := queue[(start+offset)%len(queue)]
+		item := byImage[key]
 		domain := item.ref.Context().RegistryStr()
 		for _, t := range item.targets {
 			if lookups >= 32 || m.workAllowed(ctx) != nil {
@@ -177,7 +179,7 @@ func (m *Monitor) discoverVersions(ctx context.Context, state State, selected []
 			allowed := func() bool { return m.workAllowed(ctx) == nil && m.hostAllowed(t.host, t.node) }
 			lookups++
 			if selected == nil {
-				m.versionStart = i + 1
+				m.versionAfter = key
 			}
 			checkCtx, stop := context.WithTimeout(ctx, 15*time.Second)
 			tag, err := m.newerTag(checkCtx, item.ref, *t.result, allowed)

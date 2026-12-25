@@ -202,6 +202,11 @@ func TestRollbackDiscoveryPrioritizesRecovery(t *testing.T) {
 }
 
 func TestRollbackDiscoveryRotatesAfterTimeout(t *testing.T) {
+	t.Run("stable", func(t *testing.T) { checkRollbackRotation(t, false) })
+	t.Run("reordered", func(t *testing.T) { checkRollbackRotation(t, true) })
+}
+
+func checkRollbackRotation(t *testing.T, reorder bool) {
 	f := newFixture(t)
 	c := f.containers[0]
 	previous := "sha256:" + strings.Repeat("c", 64)
@@ -239,6 +244,9 @@ func TestRollbackDiscoveryRotatesAfterTimeout(t *testing.T) {
 		}
 		if inv.Containers[1].Rollback != nil {
 			return
+		}
+		if reorder {
+			slices.Reverse(f.containers)
 		}
 	}
 	t.Fatal("reconnecting never reached the second recovery project")
