@@ -267,7 +267,7 @@ func (e *Engine) enrichContainers(ctx context.Context, containers []inspectConta
 		recovery bool
 	}
 	projects := map[string]*discovery{}
-	var order []*discovery
+	var order []string
 	for i, c := range containers {
 		view := &inv.Containers[i]
 		view.Diagnostics = c.diagnostics()
@@ -281,12 +281,13 @@ func (e *Engine) enrichContainers(ctx context.Context, containers []inspectConta
 		if !view.ComposeAvailable {
 			continue
 		}
-		key, _ := json.Marshal(t)
-		d := projects[string(key)]
+		data, _ := json.Marshal(t)
+		key := string(data)
+		d := projects[key]
 		if d == nil {
 			d = &discovery{target: t}
-			projects[string(key)] = d
-			order = append(order, d)
+			projects[key] = d
+			order = append(order, key)
 		}
 		d.members = append(d.members, i)
 		if len(retained) != 0 && !d.recovery && !view.OneOff && !view.Protected {
@@ -295,19 +296,22 @@ func (e *Engine) enrichContainers(ctx context.Context, containers []inspectConta
 	}
 	// Give each recovery project a turn at the full budget on reconnect.
 	// Keep Compose sequential on small hosts and never reuse stale configuration.
-	var recovery, other []*discovery
-	for _, d := range order {
-		if d.recovery {
-			recovery = append(recovery, d)
+	var recovery, other []string
+	for _, key := range order {
+		if projects[key].recovery {
+			recovery = append(recovery, key)
 		} else {
-			other = append(other, d)
+			other = append(other, key)
 		}
 	}
 	if len(recovery) > 1 {
+		// Docker lists recently recreated containers first.
+		slices.Sort(recovery)
 		start := (e.recoveryTurn.Add(1) - 1) % uint64(len(recovery))
 		recovery = append(recovery[start:], recovery[:start]...)
 	}
-	for _, d := range append(recovery, other...) {
+	for _, key := range append(recovery, other...) {
+		d := projects[key]
 		var services map[string]composeService
 		var err error
 		if ctx.Err() == nil {
