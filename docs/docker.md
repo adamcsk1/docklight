@@ -408,7 +408,7 @@ Single-image and bulk cleanup both honor these records across agent restarts. Ke
 
 If repeated deployments leave different replica images with the same known working fallback, the agent keeps that fallback for each current image and the pending image until verification. A successful deployment reduces these mappings to one.
 
-Removing a service does not automatically discard its recovery record. After permanent removal, open **Cleanup > Images**, review the project/service and image IDs, confirm and choose **Release protection**. The agent rechecks the record and service absence, including stopped replicas. Release removes only that record. Other services' protection remains in force, and deleting unused images is a separate action.
+Removing a service does not automatically discard its recovery record. After permanent removal, open **Cleanup > Images**, review the project/service and image IDs, confirm and choose **Release protection**. The agent rechecks the record and service absence, including stopped replicas. A matching project and service name blocks release even when Compose files have moved. Release removes only that record. Other services' protection remains in force, and deleting unused images is a separate action.
 
 The agent reads older records without service names and displays their original keys. If a project has inaccessible Compose files, its records and any unnamed records cannot be released. New records include the project/service name and image mappings. Back up `retained-images.json` before downgrading: older agents cannot read these records and block image operations.
 

@@ -63,7 +63,7 @@ func (e *Engine) pinImages(ctx context.Context, selected []inspectContainer, ima
 type retention map[string]retainedService
 
 type retainedService struct {
-	Name   string            `json:",omitempty"` // Display only; the hashed Compose target remains the identity.
+	Name   string            `json:",omitempty"` // Also guards release if the Compose paths change.
 	Images map[string]string // Deployed image -> previous working image.
 }
 
@@ -82,12 +82,14 @@ func (records retention) inactive(containers []inspectContainer, targets []compo
 			unresolved[c.Config.Labels[ProjectLabel]] = true
 			continue
 		}
-		active[targets[i].serviceKey(c.Config.Labels[ServiceLabel])] = true
+		service := c.Config.Labels[ServiceLabel]
+		active[targets[i].serviceKey(service)] = true
+		active[targets[i].Project+"/"+service] = true
 	}
 	var result []InactiveRetention
 	for key, record := range records {
 		project, _, _ := strings.Cut(record.Name, "/")
-		if active[key] || unresolved[project] || project == "" && len(unresolved) != 0 {
+		if active[key] || active[record.Name] || unresolved[project] || project == "" && len(unresolved) != 0 {
 			continue
 		}
 		// Bind confirmation to the entire transition, including any pending deployment.

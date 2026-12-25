@@ -311,6 +311,20 @@ func TestIdentifyRetiredService(t *testing.T) {
 	if f.e.Execute(t.Context(), Action{Kind: "retention", Operation: "release", ID: inv.InactiveRetention[0].ID, Confirmed: true}, io.Discard) == nil {
 		t.Fatal("released protection for a temporarily unmounted project")
 	}
+	// The same service returned with a different, accessible Compose file.
+	file := filepath.Join(f.e.Root, "new.yml")
+	if err := os.WriteFile(file, []byte("services: {web: {image: web:latest}}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	c.Config.Labels[FilesLabel] = file
+	c.State.Status = "exited"
+	current, err := f.e.Inventory(t.Context())
+	if err != nil || len(current.InactiveRetention) != 0 {
+		t.Errorf("stopped service mistaken for a retired service: %+v %v", current.InactiveRetention, err)
+	}
+	if f.e.Execute(t.Context(), Action{Kind: "retention", Operation: "release", ID: inv.InactiveRetention[0].ID, Confirmed: true}, io.Discard) == nil {
+		t.Fatal("stale confirmation released protection after the service returned")
+	}
 }
 
 func TestReleaseInactiveRetention(t *testing.T) {
