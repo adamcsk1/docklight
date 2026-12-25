@@ -140,6 +140,10 @@ func TestDockerIntegration(t *testing.T) {
 	if got := docker("inspect", "--format", "{{.Image}}", newID); got == original {
 		t.Fatal("upgrade kept old image")
 	}
+	snapshot, err = e.ImageSnapshot(ctx)
+	if err != nil || len(snapshot.Containers) != 1 || snapshot.Containers[0].Image != "busybox:1.37" || snapshot.Containers[0].Skip != "" || snapshot.Containers[0].Error != "" {
+		t.Fatalf("lost configured tag after upgrade: %+v, %v", snapshot.Containers, err)
+	}
 	if err = e.Execute(ctx, Action{Kind: "image", ID: original, Operation: "delete", Confirmed: true}, &output); err == nil {
 		t.Fatal("deleted previous working image")
 	}

@@ -245,6 +245,31 @@ func TestRetentionRecoversAfterPartialReplicaChange(t *testing.T) {
 	}
 }
 
+func TestRetentionPreservesConflictingReplicaFallbacks(t *testing.T) {
+	f := newFixture(t)
+	c := f.containers[0]
+	target, err := f.e.composeTarget(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := target.serviceKey("web")
+	a, b := c.Image, "sha256:"+strings.Repeat("c", 64)
+	other, previous := "sha256:"+strings.Repeat("d", 64), "sha256:"+strings.Repeat("e", 64)
+	if err := f.e.saveState(retentionFile, retention{key: {Images: map[string]string{a: b, other: previous}}}); err != nil {
+		t.Fatal(err)
+	}
+	for i, image := range []string{b, other} {
+		c.ID, c.Image = fmt.Sprintf("%064x", i+1), image
+		f.containers = append(f.containers, c)
+	}
+	next := "sha256:" + strings.Repeat("f", 64)
+	records, err := f.e.retainBeforeDeploy(target, f.containers, map[string]string{"web": next}, map[string]bool{a: true, b: true, other: true})
+	pairs := records[key].Images
+	if err != nil || pairs[a] != b || pairs[other] != previous || pairs[next] != "" {
+		t.Fatalf("replaced conflicting recovery records with a guess: %v %v", pairs, err)
+	}
+}
+
 func TestRetentionRepeatedPartialRollout(t *testing.T) {
 	f := newFixture(t)
 	c := f.containers[0]
@@ -310,6 +335,20 @@ func TestIdentifyRetiredService(t *testing.T) {
 	c.Config.Labels[ProjectLabel] = "web"
 	if f.e.Execute(t.Context(), Action{Kind: "retention", Operation: "release", ID: inv.InactiveRetention[0].ID, Confirmed: true}, io.Discard) == nil {
 		t.Fatal("released protection for a temporarily unmounted project")
+	}
+	// The same service returned with a different, accessible Compose file.
+	file := filepath.Join(f.e.Root, "new.yml")
+	if err := os.WriteFile(file, []byte("services: {web: {image: web:latest}}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	c.Config.Labels[FilesLabel] = file
+	c.State.Status = "exited"
+	current, err := f.e.Inventory(t.Context())
+	if err != nil || len(current.InactiveRetention) != 0 {
+		t.Errorf("stopped service mistaken for a retired service: %+v %v", current.InactiveRetention, err)
+	}
+	if f.e.Execute(t.Context(), Action{Kind: "retention", Operation: "release", ID: inv.InactiveRetention[0].ID, Confirmed: true}, io.Discard) == nil {
+		t.Fatal("stale confirmation released protection after the service returned")
 	}
 }
 

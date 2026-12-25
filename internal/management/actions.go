@@ -145,7 +145,7 @@ func (e *Engine) Execute(ctx context.Context, a Action, out io.Writer) error {
 		}
 		images := map[string]string{}
 		replicas := map[string]int{}
-		replaced := map[string]bool{}
+		replaced := map[string]string{}
 		for _, c := range selected {
 			if c.oneOff() {
 				if c.ID == a.ID {
@@ -161,13 +161,13 @@ func (e *Engine) Execute(ctx context.Context, a Action, out io.Writer) error {
 				return errors.New("inconsistent Compose configuration within project")
 			}
 			service := c.Config.Labels[ServiceLabel]
-			if previous := images[service]; (a.Operation == "recreate" || a.Operation == "rollback") && previous != "" && previous != c.Image {
+			if previous := images[service]; a.Operation == "recreate" && previous != "" && previous != c.Image {
 				return errors.New("replicas use different images; cannot preserve exact image")
 			}
 			images[service] = c.Image
 			replicas[service]++
 			if a.Operation == "recreate" || a.Operation == "rollback" {
-				replaced[c.ID] = true
+				replaced[c.ID] = c.Image
 			}
 		}
 		var services []string
@@ -241,52 +241,43 @@ func (e *Engine) Execute(ctx context.Context, a Action, out io.Writer) error {
 				}
 				images[service] = id
 			}
-		} else {
-			if a.Operation == "rollback" {
-				retained, err = e.retainedImages()
-				if err != nil {
-					return err
-				}
-				service := services[0]
-				ids := make([]string, 0, len(replaced))
-				for id := range replaced {
-					ids = append(ids, id)
-				}
-				rollback := retained.target(t, service, images[service], ids)
-				if rollback == nil || rollback.Selection != a.RollbackSelection {
-					return errors.New("rollback selection changed; refresh and confirm again")
-				}
-				if id, err := e.localImageID(ctx, rollback.ImageID); err != nil || id != rollback.ImageID {
-					return errors.New("retained image no longer available")
-				}
-				fmt.Fprintf(out, "Restoring %s to %s\n", service, rollback.ImageID)
-				images[service] = rollback.ImageID
-			}
-			// Override mutable tags with the exact image IDs currently in use.
-			override := struct {
-				Services map[string]map[string]string `json:"services"`
-			}{Services: map[string]map[string]string{}}
-			for s, id := range images {
-				override.Services[s] = map[string]string{"image": id, "pull_policy": "never"}
-			}
-			b, err := json.Marshal(override)
+		} else if a.Operation == "rollback" {
+			retained, err = e.retainedImages()
 			if err != nil {
 				return err
 			}
-			f, err := os.CreateTemp(e.DataDir, "recreate-*.json")
-			if err != nil {
-				return err
+			service := services[0]
+			rollback := retained.target(t, service, replaced)
+			if rollback == nil || rollback.Selection != a.RollbackSelection {
+				return errors.New("rollback selection changed; refresh and confirm again")
 			}
-			defer os.Remove(f.Name())
-			if _, err = f.Write(b); err != nil {
-				f.Close()
-				return err
+			if id, err := e.localImageID(ctx, rollback.ImageID); err != nil || id != rollback.ImageID {
+				return errors.New("retained image no longer available")
 			}
-			if err = f.Close(); err != nil {
-				return err
-			}
-			args = append(args, "-f", f.Name())
+			fmt.Fprintf(out, "Restoring %s to %s\n", service, rollback.ImageID)
+			images[service] = rollback.ImageID
 		}
+		// A tag can move between inspection and up. Keep it only for update checks.
+		override := map[string]map[string]any{}
+		for s, id := range images {
+			override[s] = map[string]any{
+				"image": id, "pull_policy": "never",
+				"labels": map[string]string{composeImageLabel: config[s].Image},
+			}
+		}
+		f, err := os.CreateTemp(e.DataDir, "recreate-*.json")
+		if err != nil {
+			return err
+		}
+		defer os.Remove(f.Name())
+		if err := json.NewEncoder(f).Encode(map[string]any{"services": override}); err != nil {
+			f.Close()
+			return err
+		}
+		if err := f.Close(); err != nil {
+			return err
+		}
+		args = append(args, "-f", f.Name())
 		if a.Operation == "recreate" || a.Operation == "rollback" {
 			up = append(up, "--force-recreate")
 		}
@@ -295,12 +286,14 @@ func (e *Engine) Execute(ctx context.Context, a Action, out io.Writer) error {
 			if definition.Platform == "" {
 				continue
 			}
-			// Inspect the immutable ID, not a tag that can move before up.
-			id, err := e.capture(ctx, "image", "inspect", "--platform", definition.Platform, "--format", "{{.Id}}", "--", images[service])
-			if err != nil || !imageIDPattern.MatchString(strings.TrimSpace(id)) {
+			// Docker resolves aliases such as linux/x86_64 to the manifest's canonical platform.
+			const format = `{{.Id}} {{.Os}}/{{.Architecture}}{{with index . "Variant"}}/{{.}}{{end}}`
+			raw, err := e.capture(ctx, "image", "inspect", "--platform", definition.Platform, "--format", format, "--", images[service])
+			fields := strings.Fields(raw)
+			if err != nil || len(fields) != 2 || !imageIDPattern.MatchString(fields[0]) {
 				return fmt.Errorf("%s: cannot identify local image for platform %s", service, definition.Platform)
 			}
-			definition.platformID = strings.TrimSpace(id)
+			definition.platformID, definition.Platform = fields[0], fields[1]
 			config[service] = definition
 		}
 		if err := e.refreshDeployment(ctx, t, selected, images); err != nil {
