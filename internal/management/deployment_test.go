@@ -3,6 +3,8 @@ package management
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"slices"
@@ -127,5 +129,89 @@ func TestDeploymentRejectsScaleChangeDuringPull(t *testing.T) {
 	err := f.e.Execute(t.Context(), Action{Kind: "container", ID: testID, Scope: "service", Operation: "upgrade"}, io.Discard)
 	if !pulled || deployed || err == nil {
 		t.Fatalf("changed Compose scale reached up: pulled=%v deployed=%v err=%v", pulled, deployed, err)
+	}
+}
+
+func TestDeploymentUsesSelectedProfile(t *testing.T) {
+	f := newFixture(t)
+	f.containers[0].Config.Labels[ProjectLabel] = "app"
+	f.e.Run = func(ctx context.Context, dir string, out io.Writer, args ...string) error {
+		if i := slices.Index(args, "--output"); i >= 0 && !slices.Contains(args, "web") && !slices.Contains(args, "*") {
+			return os.WriteFile(args[i+1], []byte(`{"services":{"api":{"image":"api:1"}}}`), 0600)
+		}
+		return f.run(ctx, dir, out, args...)
+	}
+	f.buildable = map[string]bool{"web": true}
+	inv, err := f.e.Inventory(t.Context())
+	if err != nil || !inv.Containers[0].Buildable {
+		t.Errorf("profile service missing from inventory: %v", err)
+	}
+	if err := f.e.Execute(t.Context(), Action{Kind: "container", Operation: "recreate", Scope: "service", ID: testID}, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestImplicitBuildImageUsesComposeName(t *testing.T) {
+	for _, name := range []string{"web_web", "web-web", "missing"} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			up := false
+			f.e.Run = func(ctx context.Context, dir string, out io.Writer, args ...string) error {
+				if slices.Contains(args, "--images") {
+					_, err := fmt.Fprintln(out, "dependency:latest\n"+name)
+					return err
+				}
+				if i := slices.Index(args, "--output"); i >= 0 {
+					return os.WriteFile(args[i+1], []byte(`{"services":{"web":{"build":{"context":"."}}}}`), 0600)
+				}
+				if args[0] == "image" && args[1] == "inspect" && args[len(args)-1] != name {
+					t.Fatalf("inspected guessed image: %v", args)
+				}
+				up = up || slices.Contains(args, "up")
+				return f.run(ctx, dir, out, args...)
+			}
+			err := f.e.Execute(t.Context(), Action{Kind: "container", Operation: "build", Scope: "service", ID: testID}, io.Discard)
+			if (err != nil) != (name == "missing") || up != (name != "missing") {
+				t.Fatalf("up=%v err=%v", up, err)
+			}
+		})
+	}
+}
+
+func TestDeploymentChecksPlatform(t *testing.T) {
+	for _, scenario := range []string{"changed during pull", "wrong manifest", "wrong variant", "matching"} {
+		t.Run(scenario, func(t *testing.T) {
+			f := newFixture(t)
+			pulled, deployed := false, false
+			f.e.Run = func(ctx context.Context, dir string, out io.Writer, args ...string) error {
+				if i := slices.Index(args, "--output"); i >= 0 {
+					platform := "linux/arm/v7"
+					if pulled && scenario == "changed during pull" {
+						platform = "linux/arm64"
+					}
+					return os.WriteFile(args[i+1], fmt.Appendf(nil, `{"services":{"web":{"image":"example:latest","platform":%q}}}`, platform), 0600)
+				}
+				pulled = pulled || slices.Contains(args, "pull")
+				if slices.Contains(args, "up") {
+					deployed = true
+					var d imageDescriptor
+					if err := json.Unmarshal([]byte(`{"platform":{"os":"linux","architecture":"arm","variant":"v7"}}`), &d); err != nil {
+						t.Fatal(err)
+					}
+					d.Digest = "sha256:" + strings.Repeat("a", 64)
+					if scenario == "wrong manifest" {
+						d.Platform.Architecture, d.Platform.Variant = "arm64", "v8"
+					} else if scenario == "wrong variant" {
+						d.Platform.Variant = "v6"
+					}
+					f.containers[0].ImageManifestDescriptor = &d
+				}
+				return f.run(ctx, dir, out, args...)
+			}
+			err := f.e.Execute(t.Context(), Action{Kind: "container", Operation: "upgrade", ID: testID, Scope: "service"}, io.Discard)
+			if !pulled || deployed != (scenario != "changed during pull") || (err == nil) != (scenario == "matching") {
+				t.Fatalf("pull=%v up=%v err=%v", pulled, deployed, err)
+			}
+		})
 	}
 }

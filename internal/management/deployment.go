@@ -53,7 +53,33 @@ func (e *Engine) refreshDeployment(ctx context.Context, target composeTarget, se
 	return ctx.Err()
 }
 
-func (e *Engine) verifyDeployment(ctx context.Context, target composeTarget, images map[string]string, replicas map[string]int, replaced map[string]bool, out io.Writer) error {
+// A containerd image ID can be shared by all platforms in an index.
+func (c inspectContainer) matchesPlatform(want string) bool {
+	d := c.ImageManifestDescriptor
+	if want == "" || d == nil {
+		return true
+	}
+	p := d.Platform
+	if p == nil || p.OS == "" || p.Architecture == "" {
+		return false
+	}
+	base := p.OS + "/" + p.Architecture
+	if want == base {
+		return true
+	}
+	variant := p.Variant
+	if variant == "" {
+		switch p.Architecture {
+		case "amd64":
+			variant = "v1"
+		case "arm64":
+			variant = "v8"
+		}
+	}
+	return variant != "" && want == base+"/"+variant
+}
+
+func (e *Engine) verifyDeployment(ctx context.Context, target composeTarget, config map[string]composeService, images map[string]string, replicas map[string]int, replaced map[string]bool, out io.Writer) error {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	var previous map[string]string
@@ -77,6 +103,9 @@ func (e *Engine) verifyDeployment(ctx context.Context, target composeTarget, ima
 			}
 			if c.Image != images[service] {
 				return fmt.Errorf("%s: unexpected image on %s", service, c.ID)
+			}
+			if !c.matchesPlatform(config[service].Platform) {
+				return fmt.Errorf("%s: unexpected or unavailable image platform on %s", service, c.ID)
 			}
 			if c.State.Status != "running" {
 				return fmt.Errorf("%s: %s is %s", service, c.ID, c.State.Status)
