@@ -121,12 +121,10 @@ func (r Registry) resolve(ctx context.Context, image, os, architecture, variant 
 	if os == "" || architecture == "" || strings.Contains(image, "@") || strings.HasPrefix(image, "sha256:") {
 		return "", errors.New("Image tag or deployed platform unavailable")
 	}
-	if discovery {
-		if architecture == "arm" && variant == "" {
-			return "", errPlatform
-		}
-		variant = versionVariant(architecture, variant)
+	if discovery && architecture == "arm" && variant == "" {
+		return "", errPlatform
 	}
+	variant = versionVariant(architecture, variant)
 	ref, err := name.NewTag(image, name.WeakValidation)
 	if err != nil || ref.Context().Registry.Scheme() != "https" {
 		return "", errors.New("Invalid image reference or insecure registry")
@@ -162,19 +160,16 @@ func (r Registry) resolve(ctx context.Context, image, os, architecture, variant 
 				}
 				continue
 			}
-			childVariant := p.Variant
-			if discovery {
-				childVariant = versionVariant(p.Architecture, childVariant)
-			}
+			childVariant := versionVariant(p.Architecture, p.Variant)
 			if p.OS == os && p.Architecture == architecture && (childVariant == variant || !discovery && variant == "") {
 				matches = append(matches, child)
 			}
 		}
-		if len(matches) == 0 || discovery && len(matches) > 1 {
-			return "", errPlatform
+		if len(matches) > 1 && !discovery {
+			return "", errors.New("Registry image platform is ambiguous")
 		}
-		if len(matches) > 1 && variant == "" {
-			return "", errors.New("Deployed image variant unavailable; registry platform is ambiguous")
+		if len(matches) != 1 {
+			return "", errPlatform
 		}
 		if p := matches[0].Platform; p != nil {
 			indexVariant = p.Variant
@@ -205,7 +200,7 @@ func (r Registry) resolve(ctx context.Context, image, os, architecture, variant 
 	if file.OS != os || file.Architecture != architecture || variant != "" && file.Variant != "" && file.Variant != variant {
 		return "", errPlatform
 	}
-	if discovery {
+	if discovery || architecture == "arm64" || architecture == "amd64" {
 		got := file.Variant
 		if got == "" {
 			got = indexVariant
