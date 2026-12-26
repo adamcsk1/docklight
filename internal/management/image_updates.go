@@ -59,6 +59,7 @@ func (e *Engine) ImageSnapshot(ctx context.Context) (ImageSnapshot, error) {
 		ID, OS, Architecture, Variant string
 		RepoDigests                   []string
 		Descriptor                    *imageDescriptor
+		Config                        struct{ Labels map[string]string }
 	}
 	images := map[string]image{}
 	for _, c := range containers {
@@ -85,7 +86,10 @@ func (e *Engine) ImageSnapshot(ctx context.Context) (ImageSnapshot, error) {
 				}
 			}
 			v.OS, v.Architecture, v.Variant = i.OS, i.Architecture, i.Variant
-			if v.Error == "" && len(i.RepoDigests) == 0 {
+			// Compose builds can have repo digests even before Docklight first deploys them.
+			localBuild := generatedImageName(v.Image, v.Project, v.Service) &&
+				i.Config.Labels[ProjectLabel] == v.Project && i.Config.Labels[ServiceLabel] == v.Service
+			if v.Error == "" && (len(i.RepoDigests) == 0 || localBuild) {
 				v.Skip = "Local image without registry provenance"
 			}
 			if v.Error == "" && v.Skip == "" && (containerd || i.Descriptor != nil || c.ImageManifestDescriptor != nil) {

@@ -256,6 +256,10 @@ func TestDockerIntegration(t *testing.T) {
 	if !found {
 		t.Fatal("local service not discovered as buildable")
 	}
+	snapshot, err = e.ImageSnapshot(ctx)
+	if err != nil || len(snapshot.Containers) != 1 || snapshot.Containers[0].Skip == "" {
+		t.Errorf("fresh Compose build exposed to registry checks: %+v %v", snapshot.Containers, err)
+	}
 	writeBuild("two")
 	if err = e.Execute(ctx, Action{Kind: "container", ID: id, Operation: "build", Scope: "service"}, &output); err != nil {
 		t.Fatalf("build: %v\n%s", err, output.String())
@@ -299,6 +303,10 @@ func TestDockerIntegration(t *testing.T) {
 	newID = docker("compose", "-p", project, "-f", file, "ps", "-q", "web")
 	if docker("inspect", "--format", "{{.Image}}", newID) != original {
 		t.Fatal("rollback did not restore original build")
+	}
+	snapshot, err = e.ImageSnapshot(ctx)
+	if err != nil || len(snapshot.Containers) != 1 || snapshot.Containers[0].Image != project+"_web" || snapshot.Containers[0].Skip == "" {
+		t.Fatalf("rollback lost the local build's name or registry exclusion: %+v %v", snapshot.Containers, err)
 	}
 	t.Run("bulk-cleanup", func(t *testing.T) {
 		writeBuild("cleanup")
