@@ -188,13 +188,12 @@ func (e *Engine) Execute(ctx context.Context, a Action, out io.Writer) error {
 				replicas[service] = *definition.Scale
 			} else if definition.Deploy.Replicas != nil {
 				replicas[service] = *definition.Deploy.Replicas
-			} else if replicas[service] > 1 {
-				// Preserve services previously scaled from the command line.
-				up = append(up, "--scale", fmt.Sprintf("%s=%d", service, replicas[service]))
 			}
 			if replicas[service] < 1 {
 				return fmt.Errorf("cannot deploy %s with zero replicas", service)
 			}
+			// Compose reads the files again at up, after the last validation.
+			up = append(up, "--scale", fmt.Sprintf("%s=%d", service, replicas[service]))
 			filtered = append(filtered, service)
 		}
 		services = filtered
@@ -207,12 +206,13 @@ func (e *Engine) Execute(ctx context.Context, a Action, out io.Writer) error {
 			if err != nil {
 				return err
 			}
-			step := []string{"pull", "--ignore-buildable", "--policy", "always"}
-			if a.Operation == "build" {
-				step = []string{"build"}
-			}
 			fmt.Fprintf(out, "%s selected Compose services: %s\n", a.Operation, strings.Join(services, ", "))
-			if err = e.Run(ctx, t.Dir, out, append(append([]string{}, args...), append(step, services...)...)...); err != nil {
+			if a.Operation == "build" {
+				err = e.buildImages(ctx, t, services, config, images, out)
+			} else {
+				err = e.pullImages(ctx, services, config, images, out)
+			}
+			if err != nil {
 				return err
 			}
 			// Compose reads the files again for up, potentially hours after build started.
@@ -224,19 +224,18 @@ func (e *Engine) Execute(ctx context.Context, a Action, out io.Writer) error {
 				if definition, ok := latest[service]; !ok || !reflect.DeepEqual(definition, config[service]) {
 					return fmt.Errorf("%s: Compose image, platform, build or scale changed; refresh and retry", service)
 				}
-				id, err := e.localImageID(ctx, config[service].Image)
-				if err != nil {
-					return fmt.Errorf("cannot identify prepared image for %s: %w", service, err)
-				}
-				images[service] = id
 			}
 		}
 		// A tag can move between inspection and up. Keep it only for update checks.
 		override := map[string]map[string]any{}
 		for s, id := range images {
+			labels := map[string]string{composeImageLabel: config[s].Image}
+			if config[s].implicit {
+				// Containerd reports repo digests even for purely local Compose builds.
+				labels["io.docklight.updates"] = "false"
+			}
 			override[s] = map[string]any{
-				"image": id, "pull_policy": "never",
-				"labels": map[string]string{composeImageLabel: config[s].Image},
+				"image": id, "pull_policy": "never", "labels": labels,
 			}
 		}
 		f, err := os.CreateTemp(e.DataDir, "recreate-*.json")
