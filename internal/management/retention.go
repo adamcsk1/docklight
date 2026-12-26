@@ -23,8 +23,9 @@ func retentionTag(id string) string {
 
 // Containerd can drop the old image as soon as BuildKit moves its only tag.
 // One local reference per image keeps it addressable without copying layers.
-func (e *Engine) pinImages(ctx context.Context, selected []inspectContainer, images map[string]string, out io.Writer) (map[string]bool, error) {
-	if _, err := e.retainedImages(); err != nil {
+func (e *Engine) pinImages(ctx context.Context, t composeTarget, selected []inspectContainer, images map[string]string, out io.Writer) (map[string]bool, error) {
+	records, err := e.retainedImages()
+	if err != nil {
 		return nil, err
 	}
 	pinned := map[string]bool{}
@@ -57,6 +58,16 @@ func (e *Engine) pinImages(ctx context.Context, selected []inspectContainer, ima
 			return nil, fmt.Errorf("another image already uses %s", tag)
 		}
 		pinned[c.Image] = true
+	}
+	// Once the last replica moves on, recheck its image before dropping its own fallback.
+	for service := range images {
+		pairs := records[t.serviceKey(service)].Images
+		for _, id := range pairs {
+			if _, checked := pinned[id]; !checked && pairs[id] != "" {
+				local, err := e.localImageID(ctx, id)
+				pinned[id] = err == nil && local == id
+			}
+		}
 	}
 	return pinned, nil
 }
@@ -301,6 +312,9 @@ func (e *Engine) retainBeforeDeploy(t composeTarget, selected []inspectContainer
 		candidate := old
 		if unsafe[service] {
 			candidate = previous
+			if local, checked := pinned[candidate]; checked && !local {
+				continue
+			}
 		}
 		if candidate == "" || candidate == next {
 			continue

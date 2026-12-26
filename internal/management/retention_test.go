@@ -320,6 +320,53 @@ func TestRetentionPreservesRecoveryWhenSharedFallbackMissing(t *testing.T) {
 	}
 }
 
+func TestRetentionAfterLastFallbackReplicaIsReplaced(t *testing.T) {
+	for _, scenario := range []string{"no-op", "unhealthy retry", "fallback restored"} {
+		t.Run(scenario, func(t *testing.T) {
+			f := newFixture(t)
+			current := f.containers[0].Image
+			target, err := f.e.composeTarget(f.containers[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			key := target.serviceKey("web")
+			fallback, earlier := "sha256:"+strings.Repeat("c", 64), "sha256:"+strings.Repeat("d", 64)
+			// A partial deployment finished on current, but Docker lost its fallback.
+			if err := f.e.saveState(retentionFile, retention{key: {Images: map[string]string{current: fallback, fallback: earlier}}}); err != nil {
+				t.Fatal(err)
+			}
+			if scenario == "unhealthy retry" {
+				f.containers[0].State.Status = "exited"
+				f.prepared = "sha256:" + strings.Repeat("e", 64)
+			}
+			simulateUpgrade(f, f.prepared, "running")
+			run := f.e.Run
+			f.e.Run = func(ctx context.Context, dir string, out io.Writer, args ...string) error {
+				if args[0] == "image" && args[1] == "inspect" && args[len(args)-1] == fallback {
+					if scenario != "fallback restored" {
+						return fmt.Errorf("image no longer local")
+					}
+					_, err := fmt.Fprintln(out, fallback)
+					return err
+				}
+				return run(ctx, dir, out, args...)
+			}
+			if err := f.e.Execute(t.Context(), Action{Kind: "container", Operation: "upgrade", ID: testID, Scope: "service"}, io.Discard); err != nil {
+				t.Fatal(err)
+			}
+			records, err := f.e.retainedImages()
+			pairs := records[key].Images
+			want := earlier
+			if scenario == "fallback restored" {
+				want = ""
+			}
+			if err != nil || pairs[current] != fallback || pairs[fallback] != want {
+				t.Fatalf("incorrect recovery protection after retry: %v %v", pairs, err)
+			}
+		})
+	}
+}
+
 func TestRetentionRepeatedPartialRollout(t *testing.T) {
 	f := newFixture(t)
 	c := f.containers[0]
