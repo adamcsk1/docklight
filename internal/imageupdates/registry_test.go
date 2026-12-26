@@ -351,7 +351,7 @@ func TestRegistryMissingVariantFailsClosed(t *testing.T) {
 }
 
 func TestConfiguredBaselineVariantEnablesDiscovery(t *testing.T) {
-	for _, tc := range []struct{ arch, baseline string }{{"arm64", "v8"}, {"amd64", "v1"}} {
+	for _, tc := range []struct{ arch, baseline, higher string }{{"arm64", "v8", "v9"}, {"amd64", "v1", "v2"}} {
 		t.Run(tc.arch, func(t *testing.T) {
 			transport := registryFixtureTransport(t, map[string]http.Handler{"registry.example": registry.New()})
 			r := Registry{Transport: transport, Keychain: testKeychain{authn.Anonymous}}
@@ -387,6 +387,15 @@ func TestConfiguredBaselineVariantEnablesDiscovery(t *testing.T) {
 			}
 			if _, err := r.Resolve(t.Context(), ref.Name(), "linux", tc.arch, tc.baseline); err == nil {
 				t.Fatal("selected the first of two equivalent baseline entries")
+			}
+			// A missing deployed variant still cannot disambiguate a configured tag.
+			higher := entry(tc.higher)
+			higher.Add = configImage(t, tc.arch, tc.higher, "higher")
+			if err := remote.WriteIndex(ref, mutate.AppendManifests(index, higher), remote.WithTransport(transport)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := r.ResolveManifest(t.Context(), ref.Name(), "linux", tc.arch, ""); err == nil {
+				t.Fatal("guessed a configured manifest from incomplete deployment metadata")
 			}
 		})
 	}
