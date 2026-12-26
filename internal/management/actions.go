@@ -288,7 +288,7 @@ func (e *Engine) Execute(ctx context.Context, a Action, out io.Writer) error {
 		if err := e.verifyDeployment(ctx, t, config, images, replicas, replaced, out); err != nil {
 			return fmt.Errorf("deployment verification failed: %w", err)
 		}
-		return e.finishRetention(t, images, retained)
+		return e.finishRetention(t, images, retained, pinned)
 	}
 	return errors.New("unsupported action")
 }

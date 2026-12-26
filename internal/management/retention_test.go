@@ -50,7 +50,7 @@ func TestRetentionPinsBeforeReplacingMutableTag(t *testing.T) {
 				}
 				pinned = true
 			}
-			if args[0] == "compose" && slices.Contains(args, "pull") {
+			if slices.Contains(args, "pull") {
 				prepared = true
 			}
 			return f.run(ctx, dir, out, args...)
@@ -142,12 +142,13 @@ func TestRetentionRotationAndFailedDeployment(t *testing.T) {
 	} {
 		c.State.Status = step.state
 		images := map[string]string{"web": step.next}
-		records, err := f.e.retainBeforeDeploy(target, f.containers, images, map[string]bool{c.Image: true})
+		pinned := map[string]bool{c.Image: true}
+		records, err := f.e.retainBeforeDeploy(target, f.containers, images, pinned)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if step.complete {
-			if err = f.e.finishRetention(target, images, records); err != nil {
+			if err = f.e.finishRetention(target, images, records, pinned); err != nil {
 				t.Fatal(err)
 			}
 			c.Image = step.next
@@ -270,6 +271,55 @@ func TestRetentionPreservesConflictingReplicaFallbacks(t *testing.T) {
 	}
 }
 
+func TestRetentionPreservesRecoveryWhenSharedFallbackMissing(t *testing.T) {
+	f := newFixture(t)
+	c := f.containers[0]
+	target, err := f.e.composeTarget(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := target.serviceKey("web")
+	missing, partial := c.Image, "sha256:"+strings.Repeat("c", 64)
+	previous, next := "sha256:"+strings.Repeat("d", 64), "sha256:"+strings.Repeat("e", 64)
+	if err := f.e.saveState(retentionFile, retention{key: {Images: map[string]string{partial: missing, missing: previous}}}); err != nil {
+		t.Fatal(err)
+	}
+	c.ID, c.Image = strings.Repeat("f", 64), partial
+	f.containers = append(f.containers, c)
+	pinned := map[string]bool{missing: false, partial: true}
+	if _, err := f.e.retainBeforeDeploy(target, f.containers, map[string]string{"web": next}, pinned); err != nil {
+		t.Fatal(err)
+	}
+	// A failed up leaves the original replicas and the earlier usable image.
+	records, err := f.e.retainedImages()
+	pairs := records[key].Images
+	if err != nil || pairs[partial] != missing || pairs[missing] != previous || pairs[next] != "" {
+		t.Errorf("lost previous protection in favor of a missing image: %v %v", pairs, err)
+	}
+	f.e.Run = func(ctx context.Context, dir string, out io.Writer, args ...string) error {
+		if args[0] == "image" && args[1] == "inspect" {
+			return json.NewEncoder(out).Encode([]map[string]string{{"ID": previous}})
+		}
+		return f.run(ctx, dir, out, args...)
+	}
+	if err := f.e.Execute(t.Context(), Action{Kind: "image", Operation: "delete", ID: previous, Confirmed: true}, io.Discard); err == nil {
+		t.Error("cleanup removed the earlier recovery image")
+	}
+	// A successful retry of the partial image must not compact away protection either.
+	retry := map[string]string{"web": partial}
+	records, err = f.e.retainBeforeDeploy(target, f.containers, retry, pinned)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.e.finishRetention(target, retry, records, pinned); err != nil {
+		t.Fatal(err)
+	}
+	records, err = f.e.retainedImages()
+	if err != nil || records[key].Images[missing] != previous {
+		t.Fatal("a retry discarded the earlier recovery image")
+	}
+}
+
 func TestRetentionRepeatedPartialRollout(t *testing.T) {
 	f := newFixture(t)
 	c := f.containers[0]
@@ -307,7 +357,7 @@ func TestRetentionRepeatedPartialRollout(t *testing.T) {
 	if err != nil || records[key].Images[next] != good {
 		t.Fatalf("lost fallback with an original replica: %v %v", records, err)
 	}
-	if err := restarted.finishRetention(target, map[string]string{"web": next}, records); err != nil {
+	if err := restarted.finishRetention(target, map[string]string{"web": next}, records, map[string]bool{good: true}); err != nil {
 		t.Fatal(err)
 	}
 	records, err = restarted.retainedImages()

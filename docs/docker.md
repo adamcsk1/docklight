@@ -408,7 +408,7 @@ Before Upgrade or Build replaces a service image, the agent records its previous
 
 Single-image and bulk cleanup both honor these records across agent restarts. Keep the agent data volume persistent. This protects against Docklight cleanup only: external Docker image removal or pruning can still delete a retained image. Retention uses disk space on the agent host; it does not copy image layers or back up volumes.
 
-If repeated deployments leave different replica images with the same known working fallback, the agent keeps that fallback for each current image and the pending image until verification. A successful deployment reduces these mappings to one.
+If repeated deployments leave different replica images with the same known working fallback, the agent keeps that fallback for each current image and the pending image until verification. A successful deployment reduces these mappings to one. If Docker reports that the shared fallback is missing, the agent preserves the earlier recovery records instead, including on a successful retry.
 
 Removing a service does not automatically discard its recovery record. After permanent removal, open **Cleanup > Images**, review the project/service and image IDs, confirm and choose **Release protection**. The agent rechecks the record and service absence, including stopped replicas. A matching project and service name blocks release even when Compose files have moved. Release removes only that record. Other services' protection remains in force, and deleting unused images is a separate action.
 
