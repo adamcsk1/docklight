@@ -121,9 +121,9 @@ func TestDeploymentRejectsScaleChangeDuringPull(t *testing.T) {
 			if i := slices.Index(args, "--output"); pulled && i >= 0 {
 				return os.WriteFile(args[i+1], []byte(`{"services":{"web":{"image":"example:latest","deploy":{"replicas":0}}}}`), 0600)
 			}
-			pulled = pulled || slices.Contains(args, "pull")
 			deployed = deployed || slices.Contains(args, "up")
 		}
+		pulled = pulled || slices.Contains(args, "pull")
 		return f.run(ctx, dir, out, args...)
 	}
 	err := f.e.Execute(t.Context(), Action{Kind: "container", ID: testID, Scope: "service", Operation: "upgrade"}, io.Discard)
@@ -138,6 +138,7 @@ func TestDeploymentPinsPreparedImageWhenTagMoves(t *testing.T) {
 			f := newFixture(t)
 			f.buildable = map[string]bool{"web": op == "build"}
 			prepared, moved := "sha256:"+strings.Repeat("c", 64), "sha256:"+strings.Repeat("d", 64)
+			f.prepared = prepared
 			f.e.Run = func(ctx context.Context, dir string, out io.Writer, args ...string) error {
 				if args[0] == "image" && args[1] == "inspect" && args[2] == "--format" {
 					_, err := fmt.Fprintln(out, prepared)
@@ -160,6 +161,138 @@ func TestDeploymentPinsPreparedImageWhenTagMoves(t *testing.T) {
 				t.Fatal("deployed the moved tag")
 			}
 		})
+	}
+}
+
+func TestDeploymentTagMovesBeforeInspection(t *testing.T) {
+	for _, operation := range []string{"upgrade", "build"} {
+		t.Run(operation, func(t *testing.T) {
+			f := newFixture(t)
+			f.buildable = map[string]bool{"web": operation == "build"}
+			ref := f.containers[0].Config.Image
+			prepared, moved := "sha256:"+strings.Repeat("c", 64), "sha256:"+strings.Repeat("d", 64)
+			f.prepared = prepared
+			f.e.Run = func(ctx context.Context, dir string, out io.Writer, args ...string) error {
+				if args[0] == "image" && args[1] == "inspect" {
+					// The configured tag already points at an unrelated image.
+					id := moved
+					if name := args[len(args)-1]; name == prepared || name == ref+"@"+prepared {
+						id = prepared
+					}
+					_, err := fmt.Fprintln(out, id)
+					return err
+				}
+				return f.run(ctx, dir, out, args...)
+			}
+			afterUp(f, func() {
+				f.containers[0].Image = f.override["services"]["web"]["image"].(string)
+			})
+			if err := f.e.Execute(t.Context(), Action{Kind: "container", Operation: operation, ID: testID, Scope: "service"}, io.Discard); err != nil {
+				t.Fatal(err)
+			}
+			if f.containers[0].Image != prepared {
+				t.Fatal("deployed the replacement tag instead of the preparation result")
+			}
+		})
+	}
+}
+
+func TestDeploymentPinsScaleAgainstLateComposeEdits(t *testing.T) {
+	for _, tc := range []struct {
+		name, settings string
+		want           int
+	}{
+		{"implicit", "", 1},
+		{"scale", `,"scale":2`, 2},
+		{"deploy", `,"deploy":{"replicas":3}`, 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.e.Run = func(ctx context.Context, dir string, out io.Writer, args ...string) error {
+				if i := slices.Index(args, "--output"); i >= 0 {
+					return os.WriteFile(args[i+1], []byte(`{"services":{"web":{"image":"example:latest"`+tc.settings+`}}}`), 0600)
+				}
+				if slices.Contains(args, "up") {
+					// The file now says zero; only an explicit CLI override preserves the selection.
+					i := slices.Index(args, "--scale")
+					if i < 0 || args[i+1] != fmt.Sprintf("web=%d", tc.want) {
+						f.containers = nil
+					} else {
+						f.containers = slices.Repeat(f.containers, tc.want)
+					}
+				}
+				return f.run(ctx, dir, out, args...)
+			}
+			if err := f.e.Execute(t.Context(), Action{Kind: "container", Operation: "recreate", ID: testID, Scope: "service"}, io.Discard); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestDeploymentRejectsUnboundResults(t *testing.T) {
+	for _, issue := range []string{"missing digest", "two digests", "wrong pin", "missing build result", "wrong local ID"} {
+		t.Run(issue, func(t *testing.T) {
+			f := newFixture(t)
+			operation := "upgrade"
+			switch issue {
+			case "missing build result", "wrong local ID":
+				f.buildable = map[string]bool{"web": true}
+				operation = "build"
+				f.prepared = "sha256:" + strings.Repeat("c", 64)
+			case "wrong pin":
+				f.containers[0].Config.Image += "@sha256:" + strings.Repeat("d", 64)
+			}
+			f.e.Run = func(ctx context.Context, dir string, out io.Writer, args ...string) error {
+				if args[0] == "image" && args[1] == "pull" {
+					if issue == "missing digest" {
+						return nil
+					}
+					if issue == "two digests" {
+						fmt.Fprintln(out, "Digest:", f.prepared)
+					}
+				}
+				if i := slices.Index(args, "--metadata-file"); i >= 0 && issue == "missing build result" {
+					return os.WriteFile(args[i+1], []byte(`{"other":{}}`), 0600)
+				}
+				if slices.Contains(args, "up") {
+					t.Fatal("unverified image reached Compose up")
+				}
+				return f.run(ctx, dir, out, args...)
+			}
+			if err := f.e.Execute(t.Context(), Action{Kind: "container", Operation: operation, ID: testID, Scope: "service"}, io.Discard); err == nil {
+				t.Fatal("accepted unverified image")
+			}
+		})
+	}
+}
+
+func TestBuildMatchesServiceLabelsAndClassicStoreIDs(t *testing.T) {
+	f := newFixture(t)
+	c := &f.containers[0]
+	c.Config.Labels[ServiceLabel] = "api.web"
+	f.buildable = map[string]bool{"api.web": true}
+	manifest := "sha256:" + strings.Repeat("c", 64)
+	f.e.Run = func(ctx context.Context, dir string, out io.Writer, args ...string) error {
+		if slices.Contains(args, "--print") {
+			_, err := io.WriteString(out, `{"target":{"api_web":{"labels":{"com.docker.compose.service":"api.web"},"tags":["example:latest"],"args":{"PRIVATE":"private-value"}}}}`)
+			return err
+		}
+		if i := slices.Index(args, "--metadata-file"); i >= 0 {
+			data := fmt.Appendf(nil, `{"api_web":{"containerimage.digest":%q,"containerimage.config.digest":%q}}`, manifest, c.Image)
+			return os.WriteFile(args[i+1], data, 0600)
+		}
+		if args[0] == "image" && args[1] == "inspect" && args[len(args)-1] == manifest {
+			return fmt.Errorf("manifest is not a local ID")
+		}
+		return f.run(ctx, dir, out, args...)
+	}
+	var log bytes.Buffer
+	if err := f.e.Execute(t.Context(), Action{Kind: "container", Operation: "build", ID: testID, Scope: "service"}, &log); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(log.String(), "private-value") || f.override["services"]["api.web"]["image"] != c.Image {
+		t.Fatal("leaked the build plan or selected the wrong image")
 	}
 }
 
@@ -186,6 +319,7 @@ func TestImplicitBuildImageUsesComposeName(t *testing.T) {
 	for _, name := range []string{"web_web", "web-web", "missing"} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
+			f.containers[0].Config.Image = name
 			up := false
 			f.e.Run = func(ctx context.Context, dir string, out io.Writer, args ...string) error {
 				if slices.Contains(args, "--images") {
@@ -195,15 +329,18 @@ func TestImplicitBuildImageUsesComposeName(t *testing.T) {
 				if i := slices.Index(args, "--output"); i >= 0 {
 					return os.WriteFile(args[i+1], []byte(`{"services":{"web":{"build":{"context":"."}}}}`), 0600)
 				}
-				if args[0] == "image" && args[1] == "inspect" && args[len(args)-1] != name {
-					t.Fatalf("inspected guessed image: %v", args)
-				}
 				up = up || slices.Contains(args, "up")
 				return f.run(ctx, dir, out, args...)
 			}
 			err := f.e.Execute(t.Context(), Action{Kind: "container", Operation: "build", Scope: "service", ID: testID}, io.Discard)
 			if (err != nil) != (name == "missing") || up != (name != "missing") {
 				t.Fatalf("up=%v err=%v", up, err)
+			}
+			if up {
+				labels := f.override["services"]["web"]["labels"].(map[string]any)
+				if labels[composeImageLabel] != name || labels["io.docklight.updates"] != "false" {
+					t.Fatal("the generated image name must be visible locally but excluded from registry checks")
+				}
 			}
 		})
 	}

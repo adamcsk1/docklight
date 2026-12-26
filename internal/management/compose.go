@@ -23,6 +23,7 @@ type composeService struct {
 	Scale      *int                    `json:"scale"`
 	Deploy     struct{ Replicas *int } `json:"deploy"`
 	platformID string
+	implicit   bool
 }
 
 func (e *Engine) composeServices(ctx context.Context, t composeTarget, services ...string) (map[string]composeService, error) {
@@ -97,6 +98,7 @@ func (e *Engine) deploymentConfig(ctx context.Context, t composeTarget, services
 		if service.Image == "" {
 			return nil, errors.New("missing Compose build image name")
 		}
+		service.implicit = true
 		config[name] = service
 	}
 	return config, nil

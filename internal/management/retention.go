@@ -274,6 +274,10 @@ func (e *Engine) retainBeforeDeploy(t composeTarget, selected []inspectContainer
 		record.Name = t.Project + "/" + service
 		if len(deployed) > 1 {
 			common := record.sharedFallback(deployed)
+			// A running replica can still reference an image Docker has discarded.
+			if local, checked := pinned[common]; checked && !local {
+				continue
+			}
 			if common != "" && common != next {
 				record.Images = map[string]string{next: common}
 				for id := range deployed {
@@ -319,12 +323,16 @@ func (e *Engine) retainBeforeDeploy(t composeTarget, selected []inspectContainer
 	return records, nil
 }
 
-func (e *Engine) finishRetention(t composeTarget, images map[string]string, records retention) error {
+func (e *Engine) finishRetention(t composeTarget, images map[string]string, records retention, pinned map[string]bool) error {
 	changed := false
 	for service, next := range images {
 		key := t.serviceKey(service)
 		record := records[key]
-		if previous := record.Images[next]; previous != "" && len(record.Images) > 1 {
+		previous := record.Images[next]
+		if local, checked := pinned[previous]; checked && !local {
+			continue // Retrying a partial deployment must preserve earlier usable mappings.
+		}
+		if previous != "" && len(record.Images) > 1 {
 			record.Images = map[string]string{next: previous}
 			records[key] = record
 			changed = true
