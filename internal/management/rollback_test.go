@@ -157,6 +157,12 @@ func TestRollbackMixedReplicas(t *testing.T) {
 				t.Fatal(err)
 			}
 			f.e.Run = func(ctx context.Context, dir string, out io.Writer, args ...string) error {
+				if i := slices.Index(args, "--output"); i >= 0 {
+					return os.WriteFile(args[i+1], []byte(`{"services":{"web":{"image":"example:latest","scale":0}}}`), 0600)
+				}
+				if slices.Contains(args, "up") && strings.Count(strings.Join(args, " "), "--scale web=2") != 1 {
+					t.Fatalf("rollback must pin the current replica count exactly once: %v", args)
+				}
 				if args[0] == "image" && args[1] == "inspect" {
 					if args[2] == "--format" {
 						_, err := fmt.Fprintln(out, good)

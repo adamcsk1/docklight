@@ -10,7 +10,7 @@ Small, single-admin Docker manager for a home lab. One password-protected web UI
 - Expand **Ports** to see published IPv4 and IPv6 bindings and exposed ports without a host binding.
 - View a container's recent [logs](docs/docker.md#container-logs), follow or pause updates, filter lines locally and copy or download the visible text.
 - Recreate Compose services using the **exact image IDs currently in use**, without pulling or building.
-- Upgrade Compose services with `docker compose pull` followed by `docker compose up -d`. A failed pull prevents the up step.
+- Upgrade Compose services with `docker image pull` followed by `docker compose up -d` using the pulled image's identity. A failed pull prevents the up step.
 - Verify deployed replicas, image IDs and Docker health. Protect the previous working image from cleanup and [roll back a service manually](docs/docker.md#manual-image-rollback).
 - Delete selected unused images, volumes and networks. Referenced resources remain read-only, including references from stopped containers.
 - Update Docklight and its agents through detached helpers.

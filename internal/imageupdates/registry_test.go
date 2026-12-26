@@ -350,6 +350,57 @@ func TestRegistryMissingVariantFailsClosed(t *testing.T) {
 	}
 }
 
+func TestConfiguredBaselineVariantEnablesDiscovery(t *testing.T) {
+	for _, tc := range []struct{ arch, baseline, higher string }{{"arm64", "v8", "v9"}, {"amd64", "v1", "v2"}} {
+		t.Run(tc.arch, func(t *testing.T) {
+			transport := registryFixtureTransport(t, map[string]http.Handler{"registry.example": registry.New()})
+			r := Registry{Transport: transport, Keychain: testKeychain{authn.Anonymous}}
+			image := configImage(t, tc.arch, "", "current")
+			entry := func(variant string) mutate.IndexAddendum {
+				return mutate.IndexAddendum{Add: image, Descriptor: v1.Descriptor{Platform: &v1.Platform{OS: "linux", Architecture: tc.arch, Variant: variant}}}
+			}
+			ref, _ := name.NewTag("registry.example/test:1.0.0")
+			index := mutate.AppendManifests(empty.Index, entry(""))
+			if err := remote.WriteIndex(ref, index, remote.WithTransport(transport)); err != nil {
+				t.Fatal(err)
+			}
+			if err := remote.Write(ref.Context().Tag("1.1.0"), configImage(t, tc.arch, tc.baseline, "next"), remote.WithTransport(transport)); err != nil {
+				t.Fatal(err)
+			}
+			m, snapshot, stored := monitorFixture(t)
+			m.Config.Versions = true
+			m.Resolve, m.ResolveManifest, m.VersionRegistry = r.Resolve, r.ResolveManifest, r
+			c := &snapshot.Containers[0]
+			c.Image, c.Architecture, c.Variant = ref.Name(), tc.arch, tc.baseline
+			root, _ := index.Digest()
+			manifest, _ := image.Digest()
+			c.ImageID, c.ManifestDigest = root.String(), manifest.String()
+			if err := m.Check(t.Context(), time.Now().UTC()); err != nil {
+				t.Fatal(err)
+			}
+			if got := stored.Hosts["nas"].Results[0]; got.Status != "current" || got.NewerTag != "1.1.0" {
+				t.Errorf("configured tag blocked discovery: status=%q suggestion=%q", got.Status, got.NewerTag)
+			}
+			ambiguous := mutate.AppendManifests(index, entry(tc.baseline))
+			if err := remote.WriteIndex(ref, ambiguous, remote.WithTransport(transport)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := r.Resolve(t.Context(), ref.Name(), "linux", tc.arch, tc.baseline); err == nil {
+				t.Fatal("selected the first of two equivalent baseline entries")
+			}
+			// A missing deployed variant still cannot disambiguate a configured tag.
+			higher := entry(tc.higher)
+			higher.Add = configImage(t, tc.arch, tc.higher, "higher")
+			if err := remote.WriteIndex(ref, mutate.AppendManifests(index, higher), remote.WithTransport(transport)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := r.ResolveManifest(t.Context(), ref.Name(), "linux", tc.arch, ""); err == nil {
+				t.Fatal("guessed a configured manifest from incomplete deployment metadata")
+			}
+		})
+	}
+}
+
 func TestRegistryBearerRedirectTrustBoundaries(t *testing.T) {
 	for _, mode := range []string{"success", "cross-host-challenge", "manifest-downgrade", "token-downgrade", "auth-error", "cdn-error"} {
 		t.Run(mode, func(t *testing.T) {
