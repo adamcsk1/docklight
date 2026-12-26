@@ -11,9 +11,11 @@ Small, single-admin Docker manager for a home lab. One password-protected web UI
 - View a container's recent [logs](docs/docker.md#container-logs), follow or pause updates, filter lines locally and copy or download the visible text.
 - Recreate Compose services using the **exact image IDs currently in use**, without pulling or building.
 - Upgrade Compose services with `docker image pull` followed by `docker compose up -d` using the pulled image's identity. A failed pull prevents the up step.
+- Verify deployed replicas, image IDs and Docker health. Protect the previous working image from cleanup and [roll back a service manually](docs/docker.md#manual-image-rollback).
 - Delete selected unused images, volumes and networks. Referenced resources remain read-only, including references from stopped containers.
 - Update Docklight and its agents through detached helpers.
 - Optionally check deployed image tags from the master coordinator, show update badges, and notify by email and MQTT without pulling or deploying images.
+- Discover [newer compatible tags](docs/docker.md#compatible-version-suggestions) with optional patch, minor, major and prerelease preferences.
 - Enable [Fleet monitoring](docs/docker.md#fleet-monitoring) for a cross-host dashboard, incident history and optional email and MQTT health alerts.
 - Connect to remote agents over verified SSH using a dedicated key or password file, without a VPN, sidecar or local forwarded port.
 - Show progress and errors for the current operation, restoring it from the agent after a reload or UI restart, without an Activity menu or history list.

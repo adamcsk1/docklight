@@ -52,6 +52,8 @@ services:
       IMAGE_UPDATES_ENABLED: "${IMAGE_UPDATES_ENABLED:-false}"
       IMAGE_UPDATES_INTERVAL: "${IMAGE_UPDATES_INTERVAL:-6h}"
       IMAGE_VERSIONS_ENABLED: "${IMAGE_VERSIONS_ENABLED:-false}"
+      IMAGE_VERSION_SCOPE: "${IMAGE_VERSION_SCOPE:-major}"
+      IMAGE_VERSION_PRERELEASES: "${IMAGE_VERSION_PRERELEASES:-false}"
       FLEET_ENABLED: "${FLEET_ENABLED:-false}"
       FLEET_INTERVAL: "${FLEET_INTERVAL:-60s}"
       HEALTH_NOTIFICATIONS_ENABLED: "${HEALTH_NOTIFICATIONS_ENABLED:-false}"
@@ -432,6 +434,19 @@ Set `IMAGE_VERSIONS_ENABLED=true` alongside `IMAGE_UPDATES_ENABLED=true` on the 
 The UI lists at most four pages and 2,000 tags per lookup. Pagination and redirects must stay on the same HTTPS repository tag list. The UI probes up to five candidates in descending version order, with a 15-second deadline per lookup, 32 lookup attempts and one minute total per scan. Scheduled scans rotate between registries and resume after the last attempted image and platform within each registry. Manual checks do not change this order. Incomplete discovery does not invalidate configured-tag checks.
 
 **Cleanup > Images** shows separate suggestions for each deployed platform, even when replicas share the same image index. A **Newer tag** suggestion is advisory: review release notes and change the Compose tag yourself. Upgrade, update counts and notifications still refer to the configured tag.
+
+Set these preferences on the UI. For example, to see only stable fixes for the current minor release:
+
+```dotenv
+IMAGE_UPDATES_ENABLED=true
+IMAGE_VERSIONS_ENABLED=true
+IMAGE_VERSION_SCOPE=patch
+IMAGE_VERSION_PRERELEASES=false
+```
+
+`IMAGE_VERSION_SCOPE` sets the largest allowed change. From `1.2.3`, `patch` allows `1.2.4`, `minor` also allows `1.3.0`, and `major` (default) also allows `2.0.0`. `IMAGE_VERSION_PRERELEASES=true` includes `alpha`, `beta`, `rc`, `pre`, `preview` and `dev` suffixes with an optional number, such as `1.3.0-rc.1`. Other suffixes such as `-alpine` and `-slim` are excluded to avoid switching image families. A prerelease can advance to its stable release even when prerelease suggestions are disabled.
+
+Forward the variables in Compose as shown above, then recreate the UI with `docker compose up -d --no-deps --force-recreate docklight`. Narrower preferences hide incompatible cached suggestions immediately. Run a manual image check or wait for the next scan to find new matches.
 
 ## Image update detection and notifications
 

@@ -19,11 +19,13 @@ import (
 )
 
 type Config struct {
-	Enabled  bool
-	Versions bool
-	Interval time.Duration
-	SMTP     SMTPConfig
-	MQTT     MQTTConfig
+	Enabled            bool
+	Versions           bool
+	VersionScope       string
+	VersionPrereleases bool
+	Interval           time.Duration
+	SMTP               SMTPConfig
+	MQTT               MQTTConfig
 }
 
 type SMTPConfig struct {
