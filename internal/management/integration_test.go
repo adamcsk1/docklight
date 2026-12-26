@@ -133,9 +133,24 @@ func TestDockerIntegration(t *testing.T) {
 	if err = os.WriteFile(file, []byte(strings.ReplaceAll(content, "docklight-test-image:mutable", "busybox:1.37")), 0600); err != nil {
 		t.Fatal(err)
 	}
+	// Move the tag before the agent can inspect it, keeping the pulled digest local.
+	docker("tag", "busybox:1.37", "busybox:hold")
+	e.Run = func(ctx context.Context, dir string, out io.Writer, args ...string) error {
+		err := run(ctx, dir, out, args...)
+		if err == nil && args[0] == "image" && args[1] == "pull" {
+			docker("tag", "alpine:3.23", "busybox:1.37")
+		}
+		return err
+	}
 	if err = e.Execute(ctx, Action{Kind: "container", ID: newID, Operation: "upgrade", Scope: "service"}, &output); err != nil {
 		t.Fatalf("upgrade: %v\n%s", err, output.String())
 	}
+	e.Run = run
+	if docker("image", "inspect", "--format", "{{.Id}}", "busybox:1.37") != original {
+		t.Fatal("configured tag did not move during deployment")
+	}
+	docker("tag", "busybox:hold", "busybox:1.37")
+	docker("image", "rm", "busybox:hold")
 	newID = docker("compose", "-p", project, "-f", file, "ps", "-q", "web")
 	if got := docker("inspect", "--format", "{{.Image}}", newID); got == original {
 		t.Fatal("upgrade kept old image")
@@ -245,6 +260,10 @@ func TestDockerIntegration(t *testing.T) {
 	newID = docker("compose", "-p", project, "-f", file, "ps", "-q", "web")
 	if newID == id || docker("inspect", "--format", "{{.Image}}", newID) == original {
 		t.Fatal("build did not deploy new image")
+	}
+	snapshot, err = e.ImageSnapshot(ctx)
+	if err != nil || len(snapshot.Containers) != 1 || snapshot.Containers[0].Image != project+"_web" || snapshot.Containers[0].Skip == "" {
+		t.Fatalf("implicit local build name exposed to registry checks: %+v %v", snapshot.Containers, err)
 	}
 	if err = os.WriteFile(dockerfile, []byte("FROM alpine:3.23\nRUN exit 1\n"), 0600); err != nil {
 		t.Fatal(err)

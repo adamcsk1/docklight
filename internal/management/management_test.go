@@ -31,6 +31,7 @@ type fixture struct {
 	failBuild  bool
 	failConfig bool
 	buildable  map[string]bool
+	prepared   string
 	override   map[string]map[string]map[string]any
 }
 
@@ -49,6 +50,7 @@ func newFixture(t *testing.T) *fixture {
 	c.Mounts = append(c.Mounts, struct{ Type, Name string }{"volume", "used-volume"})
 	c.NetworkSettings.Networks = map[string]struct{}{"used-network": {}}
 	f.containers = []inspectContainer{c}
+	f.prepared = c.Image
 	f.e.Run = f.run
 	return f
 }
@@ -95,7 +97,35 @@ func (f *fixture) run(ctx context.Context, dir string, out io.Writer, args ...st
 			return write([]map[string]string{{"ID": "used-network-id", "Name": "used-network"}, {"ID": "unused-network-id", "Name": "unused-network"}, {"ID": "bridge-id", "Name": "bridge"}})
 		}
 	}
+	if args[0] == "image" && args[1] == "pull" {
+		if f.failPull {
+			return errors.New("registry unavailable")
+		}
+		_, err := fmt.Fprintln(out, "Digest:", f.prepared)
+		return err
+	}
+	if args[0] == "buildx" && args[1] == "bake" {
+		if f.failBuild {
+			return errors.New("compilation failed")
+		}
+		results := map[string]any{}
+		for _, c := range f.containers {
+			results[c.Config.Labels[ServiceLabel]] = map[string]string{"containerimage.digest": f.prepared}
+		}
+		data, _ := json.Marshal(results)
+		return os.WriteFile(args[slices.Index(args, "--metadata-file")+1], data, 0600)
+	}
 	if args[0] == "compose" {
+		if i := slices.Index(args, "--print"); i >= 0 {
+			targets := map[string]any{}
+			for _, c := range f.containers {
+				service := c.Config.Labels[ServiceLabel]
+				if slices.Contains(args[i+1:], service) {
+					targets[service] = map[string]any{"labels": map[string]string{ServiceLabel: service}, "tags": []string{c.Config.Image}}
+				}
+			}
+			return write(map[string]any{"target": targets})
+		}
 		if slices.Contains(args, "--force-recreate") {
 			for i := range f.containers {
 				f.containers[i].ID = fmt.Sprintf("%064x", i+1)
@@ -117,12 +147,6 @@ func (f *fixture) run(ctx context.Context, dir string, out io.Writer, args ...st
 				b, _ := json.Marshal(map[string]any{"services": services})
 				_, _ = io.WriteString(out, "warning: not JSON\n")
 				return os.WriteFile(args[i+1], b, 0600)
-			}
-			if arg == "build" && f.failBuild {
-				return errors.New("compilation failed")
-			}
-			if arg == "pull" && f.failPull {
-				return errors.New("registry unavailable")
 			}
 			if arg == "-f" && strings.Contains(args[i+1], "recreate-") {
 				b, err := os.ReadFile(args[i+1])
@@ -151,6 +175,7 @@ func TestBuildAndMixedUpgrade(t *testing.T) {
 				}
 				worker.ID = strings.Repeat("c", 64)
 				worker.Config.Labels[ServiceLabel] = "worker"
+				worker.Config.Image = "worker:dev"
 				f.containers = append(f.containers, worker)
 				f.buildable = map[string]bool{"worker": true}
 				f.failBuild, f.failPull = fail, fail
@@ -161,13 +186,16 @@ func TestBuildAndMixedUpgrade(t *testing.T) {
 				var steps []string
 				for _, call := range f.calls {
 					for _, arg := range call {
-						if arg == "build" || arg == "pull" || arg == "up" {
+						if arg == "build" || arg == "bake" || arg == "pull" || arg == "up" {
 							steps = append(steps, arg)
 							want := "web"
 							if operation == "build" {
 								want = "worker"
 							}
-							if call[len(call)-1] != want {
+							if arg == "pull" {
+								want = "example:latest"
+							}
+							if arg != "bake" && call[len(call)-1] != want {
 								t.Fatalf("wrong service: %v", call)
 							}
 							if arg == "up" && (!slices.Contains(call, "--no-build") || !slices.Contains(call, "--no-deps")) {
@@ -179,11 +207,10 @@ func TestBuildAndMixedUpgrade(t *testing.T) {
 						}
 					}
 				}
-				first := "pull"
+				want := []string{"pull"}
 				if operation == "build" {
-					first = "build"
+					want = []string{"build", "bake"}
 				}
-				want := []string{first}
 				if !fail {
 					want = append(want, "up")
 				}
@@ -350,7 +377,7 @@ func TestUpgradePullFailureNeverRunsUp(t *testing.T) {
 			}
 			var steps []string
 			for _, call := range f.calls {
-				if call[0] == "compose" {
+				if call[0] == "compose" || call[0] == "image" {
 					for _, arg := range call {
 						if arg == "pull" || arg == "up" {
 							steps = append(steps, arg)
