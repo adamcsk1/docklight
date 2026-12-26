@@ -203,7 +203,7 @@ func (e *Engine) Execute(ctx context.Context, a Action, out io.Writer) error {
 		}
 		var pinned map[string]bool
 		if a.Operation == "upgrade" || a.Operation == "build" {
-			pinned, err = e.pinImages(ctx, selected, images, out)
+			pinned, err = e.pinImages(ctx, t, selected, images, out)
 			if err != nil {
 				return err
 			}
