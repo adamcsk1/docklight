@@ -130,7 +130,15 @@ func (e *Engine) Execute(ctx context.Context, a Action, out io.Writer) error {
 			return err
 		}
 		images := map[string]string{}
+		replicas := map[string]int{}
+		replaced := map[string]bool{}
 		for _, c := range selected {
+			if c.oneOff() {
+				if c.ID == a.ID {
+					return errors.New("select a service replica instead of a Compose one-off")
+				}
+				continue
+			}
 			other, err := e.composeTarget(c)
 			if err != nil {
 				return err
@@ -143,6 +151,10 @@ func (e *Engine) Execute(ctx context.Context, a Action, out io.Writer) error {
 				return errors.New("replicas use different images; cannot preserve exact image")
 			}
 			images[service] = c.Image
+			replicas[service]++
+			if a.Operation == "recreate" {
+				replaced[c.ID] = true
+			}
 		}
 		var services []string
 		for service := range images {
@@ -150,65 +162,114 @@ func (e *Engine) Execute(ctx context.Context, a Action, out io.Writer) error {
 		}
 		sort.Strings(services)
 		args := t.args()
-		if a.Operation == "upgrade" || a.Operation == "build" {
-			config, err := e.composeServices(ctx, t)
-			if err != nil {
-				return err
-			}
-			var filtered []string
-			for _, service := range services {
-				definition, ok := config[service]
-				if !ok {
-					return fmt.Errorf("service %s missing from Compose configuration", service)
-				}
-				if (definition.Build != nil) == (a.Operation == "build") {
-					filtered = append(filtered, service)
-				}
-			}
-			services = filtered
-			if len(services) == 0 {
-				return errors.New("no matching services: use Build for local images or Upgrade for registry images")
-			}
-			step := []string{"pull", "--ignore-buildable", "--policy", "always"}
-			if a.Operation == "build" {
-				step = []string{"build"}
-			}
-			fmt.Fprintf(out, "%s selected Compose services: %s\n", a.Operation, strings.Join(services, ", "))
-			if err = e.Run(ctx, t.Dir, out, append(append([]string{}, args...), append(step, services...)...)...); err != nil {
-				return err
-			}
-		} else {
-			// Override mutable tags with the exact image IDs currently in use.
-			override := struct {
-				Services map[string]map[string]string `json:"services"`
-			}{Services: map[string]map[string]string{}}
-			for s, id := range images {
-				override.Services[s] = map[string]string{"image": id, "pull_policy": "never"}
-			}
-			b, err := json.Marshal(override)
-			if err != nil {
-				return err
-			}
-			f, err := os.CreateTemp(e.DataDir, "recreate-*.json")
-			if err != nil {
-				return err
-			}
-			defer os.Remove(f.Name())
-			if _, err = f.Write(b); err != nil {
-				f.Close()
-				return err
-			}
-			if err = f.Close(); err != nil {
-				return err
-			}
-			args = append(args, "-f", f.Name())
+		resolveImplicit := a.Operation != "upgrade"
+		config, err := e.deploymentConfig(ctx, t, services, resolveImplicit)
+		if err != nil {
+			return err
 		}
 		up := []string{"up", "-d", "--no-deps", "--no-build", "--pull", "never"}
+		var filtered []string
+		for _, service := range services {
+			definition, ok := config[service]
+			if !ok {
+				return fmt.Errorf("service %s missing from Compose configuration", service)
+			}
+			if a.Operation != "recreate" && (definition.Build != nil) != (a.Operation == "build") {
+				delete(images, service)
+				continue
+			}
+			if definition.Scale != nil {
+				replicas[service] = *definition.Scale
+			} else if definition.Deploy.Replicas != nil {
+				replicas[service] = *definition.Deploy.Replicas
+			}
+			if replicas[service] < 1 {
+				return fmt.Errorf("cannot deploy %s with zero replicas", service)
+			}
+			// Compose reads the files again at up, after the last validation.
+			up = append(up, "--scale", fmt.Sprintf("%s=%d", service, replicas[service]))
+			filtered = append(filtered, service)
+		}
+		services = filtered
+		if len(services) == 0 {
+			return errors.New("no matching services: use Build for local images or Upgrade for registry images")
+		}
+		if a.Operation == "upgrade" || a.Operation == "build" {
+			fmt.Fprintf(out, "%s selected Compose services: %s\n", a.Operation, strings.Join(services, ", "))
+			if a.Operation == "build" {
+				err = e.buildImages(ctx, t, services, config, images, out)
+			} else {
+				err = e.pullImages(ctx, services, config, images, out)
+			}
+			if err != nil {
+				return err
+			}
+			// Compose reads the files again for up, potentially hours after build started.
+			latest, err := e.deploymentConfig(ctx, t, services, resolveImplicit)
+			if err != nil {
+				return err
+			}
+			for _, service := range services {
+				if definition, ok := latest[service]; !ok || !reflect.DeepEqual(definition, config[service]) {
+					return fmt.Errorf("%s: Compose image, platform, build or scale changed; refresh and retry", service)
+				}
+			}
+		}
+		// A tag can move between inspection and up. Keep it only for update checks.
+		override := map[string]map[string]any{}
+		for s, id := range images {
+			labels := map[string]string{composeImageLabel: config[s].Image}
+			if config[s].implicit {
+				// Containerd reports repo digests even for purely local Compose builds.
+				labels["io.docklight.updates"] = "false"
+			}
+			override[s] = map[string]any{
+				"image": id, "pull_policy": "never", "labels": labels,
+			}
+		}
+		f, err := os.CreateTemp(e.DataDir, "recreate-*.json")
+		if err != nil {
+			return err
+		}
+		defer os.Remove(f.Name())
+		if err := json.NewEncoder(f).Encode(map[string]any{"services": override}); err != nil {
+			f.Close()
+			return err
+		}
+		if err := f.Close(); err != nil {
+			return err
+		}
+		args = append(args, "-f", f.Name())
 		if a.Operation == "recreate" {
 			up = append(up, "--force-recreate")
 		}
+		for _, service := range services {
+			definition := config[service]
+			if definition.Platform == "" {
+				continue
+			}
+			// Docker resolves aliases such as linux/x86_64 to the manifest's canonical platform.
+			const format = `{{.Id}} {{.Os}}/{{.Architecture}}{{with index . "Variant"}}/{{.}}{{end}}`
+			raw, err := e.capture(ctx, "image", "inspect", "--platform", definition.Platform, "--format", format, "--", images[service])
+			fields := strings.Fields(raw)
+			if err != nil || len(fields) != 2 || !imageIDPattern.MatchString(fields[0]) {
+				return fmt.Errorf("%s: cannot identify local image for platform %s", service, definition.Platform)
+			}
+			definition.platformID, definition.Platform = fields[0], fields[1]
+			config[service] = definition
+		}
+		if err := e.refreshDeployment(ctx, t, selected, images); err != nil {
+			return err
+		}
 		up = append(up, services...)
-		return e.Run(ctx, t.Dir, out, append(args, up...)...)
+		if err := e.Run(ctx, t.Dir, out, append(args, up...)...); err != nil {
+			return err
+		}
+		fmt.Fprintln(out, "Verifying Compose deployment...")
+		if err := e.verifyDeployment(ctx, t, config, images, replicas, replaced, out); err != nil {
+			return fmt.Errorf("deployment verification failed: %w", err)
+		}
+		return nil
 	}
 	return errors.New("unsupported action")
 }

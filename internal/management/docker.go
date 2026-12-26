@@ -33,6 +33,13 @@ type Engine struct {
 
 type dockerAcceptKey struct{}
 
+type dockerIOKey struct{}
+
+type dockerIO struct {
+	stdin  io.Reader
+	stderr io.Writer
+}
+
 // Docker 29 reads custom headers from the environment instead of config.json
 // when both are set. Keep the effective headers and override only the log format.
 func dockerLogHeaders(accept string) (string, error) {
@@ -72,6 +79,9 @@ func Command(ctx context.Context, dir string, out io.Writer, args ...string) err
 		cmd.Env = append(cmd.Environ(), "DOCKER_CUSTOM_HEADERS="+headers)
 	}
 	cmd.Stdout, cmd.Stderr = out, out
+	if streams, ok := ctx.Value(dockerIOKey{}).(dockerIO); ok {
+		cmd.Stdin, cmd.Stderr = streams.stdin, streams.stderr
+	}
 	return cmd.Run()
 }
 
@@ -129,6 +139,15 @@ type inspectContainer struct {
 
 func (c *inspectContainer) oneOff() bool {
 	return strings.EqualFold(c.Config.Labels[OneOffLabel], "true")
+}
+
+const composeImageLabel = "io.docklight.compose.image"
+
+func (c *inspectContainer) imageReference() string {
+	if ref := c.Config.Labels[composeImageLabel]; ref != "" && c.Config.Image == c.Image && c.Config.Labels[ServiceLabel] != "" {
+		return ref
+	}
+	return c.Config.Image
 }
 
 func (c *inspectContainer) ports() map[string][]string {
@@ -189,8 +208,8 @@ type imageDescriptor struct {
 	Platform          *struct{ OS, Architecture, Variant string }
 }
 
-func (e *Engine) containers(ctx context.Context) ([]inspectContainer, error) {
-	text, err := e.capture(ctx, "container", "ls", "-aq", "--no-trunc")
+func (e *Engine) containers(ctx context.Context, filters ...string) ([]inspectContainer, error) {
+	text, err := e.capture(ctx, append([]string{"container", "ls", "-aq", "--no-trunc"}, filters...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -288,7 +307,7 @@ func (e *Engine) inventory(ctx context.Context, containers []inspectContainer) (
 	for _, c := range containers {
 		name := strings.TrimPrefix(c.Name, "/")
 		inv.Containers = append(inv.Containers, Container{
-			ID: c.ID, Name: name, Image: c.Config.Image, ImageID: c.Image, State: c.State.Status,
+			ID: c.ID, Name: name, Image: c.imageReference(), ImageID: c.Image, State: c.State.Status,
 			Project: c.Config.Labels[ProjectLabel], Service: c.Config.Labels[ServiceLabel],
 			Protected: protected(c),
 		})

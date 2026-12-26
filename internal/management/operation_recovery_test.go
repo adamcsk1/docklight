@@ -452,7 +452,7 @@ func TestComposeUpgradeSurvivesDisconnectAndReplaysOnce(t *testing.T) {
 	run := f.e.Run
 	var pulls atomic.Int32
 	f.e.Run = func(ctx context.Context, dir string, out io.Writer, args ...string) error {
-		if args[0] == "compose" && slices.Contains(args, "pull") {
+		if args[0] == "image" && args[1] == "pull" {
 			pulls.Add(1)
 			close(started)
 			select {
