@@ -22,7 +22,7 @@ func (s *Server) initMaintenance() error {
 	b, err := os.ReadFile(filepath.Join(s.Engine.DataDir, "maintenance.json"))
 	if errors.Is(err, os.ErrNotExist) {
 		s.maintenance.NodeID = uuid.NewString()
-		return s.saveState("maintenance.json", s.maintenance)
+		return s.Engine.saveState("maintenance.json", s.maintenance)
 	}
 	if err != nil {
 		return err
@@ -139,12 +139,20 @@ func (s *Server) maintenanceAction(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unknown maintenance operation", 400)
 		return
 	}
-	if err := s.saveState("maintenance.json", next); err != nil {
+	if err := s.Engine.saveState("maintenance.json", next); err != nil {
 		http.Error(w, "cannot persist maintenance state", 500)
 		return
 	}
 	s.maintenance = next
 	writeJSON(w, next)
+}
+
+func (t composeTarget) serviceKey(service string) string {
+	identity, _ := json.Marshal(struct {
+		Target  composeTarget
+		Service string
+	}{t, service})
+	return fmt.Sprintf("%x", sha256.Sum256(identity))
 }
 
 func (e *Engine) updateTargets(ctx context.Context) (string, []UpdateTarget, error) {
@@ -179,11 +187,7 @@ func (e *Engine) updateTargets(ctx context.Context) (string, []UpdateTarget, err
 		}
 		t, err := e.composeTarget(c)
 		if err == nil {
-			identity, _ := json.Marshal(struct {
-				Target  composeTarget
-				Service string
-			}{t, c.Config.Labels[ServiceLabel]})
-			r.Service = fmt.Sprintf("%x", sha256.Sum256(identity))
+			r.Service = t.serviceKey(c.Config.Labels[ServiceLabel])
 			r.ServiceName = t.Project + "/" + c.Config.Labels[ServiceLabel]
 			key, _ := json.Marshal(t)
 			config, ok := configs[string(key)]

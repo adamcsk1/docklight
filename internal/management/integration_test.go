@@ -159,6 +159,9 @@ func TestDockerIntegration(t *testing.T) {
 	if err != nil || len(snapshot.Containers) != 1 || snapshot.Containers[0].Image != "busybox:1.37" || snapshot.Containers[0].Skip != "" || snapshot.Containers[0].Error != "" {
 		t.Fatalf("lost configured tag after upgrade: %+v, %v", snapshot.Containers, err)
 	}
+	if err = e.Execute(ctx, Action{Kind: "image", ID: original, Operation: "delete", Confirmed: true}, &output); err == nil {
+		t.Fatal("deleted previous working image")
+	}
 	if err = e.Execute(ctx, Action{Kind: "container", ID: newID, Operation: "stop"}, &output); err != nil {
 		t.Fatal(err)
 	}
@@ -264,6 +267,9 @@ func TestDockerIntegration(t *testing.T) {
 	newID = docker("compose", "-p", project, "-f", file, "ps", "-q", "web")
 	if newID == id || docker("inspect", "--format", "{{.Image}}", newID) == original {
 		t.Fatal("build did not deploy new image")
+	}
+	if id, err := e.localImageID(ctx, original); err != nil || id != original {
+		t.Fatal("rebuilding the same tag discarded the previous local image")
 	}
 	snapshot, err = e.ImageSnapshot(ctx)
 	if err != nil || len(snapshot.Containers) != 1 || snapshot.Containers[0].Image != project+"_web" || snapshot.Containers[0].Skip == "" {

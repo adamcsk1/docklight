@@ -166,6 +166,43 @@ func presentationApp(t *testing.T, uniqueJobs ...bool) (*App, chan management.Ac
 	return a, actions
 }
 
+func TestInactiveRetentionConfirmation(t *testing.T) {
+	a := newTestApp(t)
+	id, image := strings.Repeat("a", 64), "sha256:"+strings.Repeat("b", 64)
+	d := PageData{View: "cleanup", ResourceSections: []resourceSection{{Kind: "image", Title: "Images"}}}
+	d.Inventory.InactiveRetention = []management.InactiveRetention{{ID: id, Name: "app/worker", Images: []string{image}}}
+	for _, blocked := range []bool{false, true} {
+		d.Blocked = blocked
+		w := httptest.NewRecorder()
+		a.render(w, httptest.NewRequest("GET", "/", nil), "inventory", d)
+		body := w.Body.String()
+		if blocked {
+			if strings.Contains(body, `value="release"`) {
+				t.Fatal("read-only dashboard offered release")
+			}
+			continue
+		}
+		for _, want := range []string{"app/worker", image, `name="id" value="` + id + `"`, `name="kind" value="retention"`, `value="release"`, `name="confirmed" value="yes" required aria-describedby="recovery-` + id + `"`} {
+			if !strings.Contains(body, want) {
+				t.Errorf("missing release control: %s", want)
+			}
+		}
+	}
+}
+
+func TestCorruptRetentionDisablesImageReplacement(t *testing.T) {
+	a := newTestApp(t)
+	inv := management.Inventory{RetentionError: "invalid record", Containers: []management.Container{
+		{ID: "id", Name: "web", Project: "app", Service: "web", ComposeAvailable: true, Buildable: true},
+	}}
+	w := httptest.NewRecorder()
+	a.render(w, httptest.NewRequest("GET", "/", nil), "inventory", PageData{Inventory: inv, ContainerGroups: groupContainers(inv.Containers)})
+	body := w.Body.String()
+	if !strings.Contains(body, `value="recreate"`) || strings.Contains(body, `value="build"`) || strings.Contains(body, `value="upgrade"`) {
+		t.Fatal("invalid retention must block replacement but allow exact recreation")
+	}
+}
+
 func TestOneOffHasNoDeploymentActions(t *testing.T) {
 	a := newTestApp(t)
 	inv := management.Inventory{Containers: []management.Container{

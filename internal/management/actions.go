@@ -32,6 +32,10 @@ func ValidateAction(a Action) error {
 		default:
 			return errors.New("unknown operation")
 		}
+	case "retention":
+		if a.Operation != "release" || a.Scope != "" || !a.Confirmed || !imageIDPattern.MatchString("sha256:"+a.ID) {
+			return errors.New("release requires a confirmed recovery record")
+		}
 	case "image", "volume", "network":
 		if (a.Operation != "delete" && a.Operation != "delete-unused") || a.Scope != "" || (a.Operation == "delete-unused" && a.ID != "unused") {
 			return errors.New("invalid resource operation")
@@ -48,6 +52,9 @@ func ValidateAction(a Action) error {
 func (e *Engine) Execute(ctx context.Context, a Action, out io.Writer) error {
 	if err := ValidateAction(a); err != nil {
 		return err
+	}
+	if a.Kind == "retention" {
+		return e.releaseRetention(ctx, a.ID, out)
 	}
 	if a.Kind != "container" {
 		if a.Operation == "delete-unused" {
@@ -194,7 +201,12 @@ func (e *Engine) Execute(ctx context.Context, a Action, out io.Writer) error {
 		if len(services) == 0 {
 			return errors.New("no matching services: use Build for local images or Upgrade for registry images")
 		}
+		var pinned map[string]bool
 		if a.Operation == "upgrade" || a.Operation == "build" {
+			pinned, err = e.pinImages(ctx, t, selected, images, out)
+			if err != nil {
+				return err
+			}
 			fmt.Fprintf(out, "%s selected Compose services: %s\n", a.Operation, strings.Join(services, ", "))
 			if a.Operation == "build" {
 				err = e.buildImages(ctx, t, services, config, images, out)
@@ -262,6 +274,13 @@ func (e *Engine) Execute(ctx context.Context, a Action, out io.Writer) error {
 			return err
 		}
 		up = append(up, services...)
+		var retained retention
+		if a.Operation == "upgrade" || a.Operation == "build" {
+			retained, err = e.retainBeforeDeploy(t, selected, images, pinned)
+			if err != nil {
+				return fmt.Errorf("cannot protect previous images: %w", err)
+			}
+		}
 		if err := e.Run(ctx, t.Dir, out, append(args, up...)...); err != nil {
 			return err
 		}
@@ -269,7 +288,7 @@ func (e *Engine) Execute(ctx context.Context, a Action, out io.Writer) error {
 		if err := e.verifyDeployment(ctx, t, config, images, replicas, replaced, out); err != nil {
 			return fmt.Errorf("deployment verification failed: %w", err)
 		}
-		return nil
+		return e.finishRetention(t, images, retained, pinned)
 	}
 	return errors.New("unsupported action")
 }
@@ -326,6 +345,25 @@ func (e *Engine) deleteResource(ctx context.Context, a Action, out io.Writer) er
 	if r == nil {
 		return errors.New("resource is in use, protected or no longer exists")
 	}
+	return e.removeResource(ctx, *r, out)
+}
+
+func (e *Engine) removeResource(ctx context.Context, r Resource, out io.Writer) error {
+	if r.Kind == "image" {
+		// Once released, our extra reference must not turn a single-tag
+		// image into a multi-tag deletion requiring --force.
+		tag := retentionTag(r.ID)
+		if names := strings.Split(r.Name, ", "); len(names) == 2 && (names[0] == tag || names[1] == tag) {
+			if id, err := e.localImageID(ctx, tag); err != nil || id != r.ID {
+				return errors.New("retention tag changed; refresh and retry")
+			}
+			if err := e.Run(ctx, "", out, "image", "rm", "--no-prune", tag); err != nil {
+				return err
+			}
+		}
+		// Docker otherwise also removes untagged parents, including retained images.
+		return e.Run(ctx, "", out, "image", "rm", "--no-prune", r.ID)
+	}
 	return e.Run(ctx, "", out, r.Kind, "rm", r.ID)
 }
 
@@ -335,7 +373,7 @@ func (e *Engine) resourceForDeletion(ctx context.Context, a Action) (*Resource, 
 	if err != nil {
 		return nil, err
 	}
-	inv, err := e.inventory(ctx, containers)
+	inv, _, err := e.inventory(ctx, containers)
 	if err != nil {
 		return nil, err
 	}
@@ -355,9 +393,12 @@ func (e *Engine) deleteUnused(ctx context.Context, a Action, out io.Writer) erro
 	if err != nil {
 		return err
 	}
-	inv, err := e.inventory(ctx, containers)
+	inv, _, err := e.inventory(ctx, containers)
 	if err != nil {
 		return err
+	}
+	if a.Kind == "image" && inv.RetentionError != "" {
+		return errors.New(inv.RetentionError)
 	}
 	var candidates []Resource
 	for _, r := range inv.Resources {
@@ -391,7 +432,7 @@ func (e *Engine) deleteUnused(ctx context.Context, a Action, out io.Writer) erro
 			return err
 		}
 		fmt.Fprintf(out, "Removing %s %s (%s).\n", r.Kind, r.ID, r.Name)
-		if err := e.Run(ctx, "", out, r.Kind, "rm", r.ID); err != nil {
+		if err := e.removeResource(ctx, *r, out); err != nil {
 			failed++
 			fmt.Fprintf(out, "Failed %s %s: %v\n", r.Kind, r.ID, err)
 			if ctx.Err() != nil {

@@ -398,6 +398,24 @@ Keep `BUILDX_CONFIG: /data/buildx` in both local and remote agent environments. 
 
 After an update finishes, the agent saves its helper logs in the job result, then removes the exited helper so old images can become unused. If cleanup fails or no client reconnects to collect the result, inspect the helper manually (`docker logs docklight-update-...`, then `docker rm docklight-update-...` after it exits). Helpers have `io.docklight.role=updater` and are protected from ordinary Docklight deletion. Cleanup verifies ownership labels and never force-removes a helper.
 
+### Image retention
+
+Before pulling or building, the agent gives each selected local image a `docklight-retained:<image-id>` tag so that replacing a mutable tag cannot discard the previous build. This local alias can also appear after a failed or no-op operation. It does not duplicate layers or publish anything. Reserve the `docklight-retained` repository for the agent.
+
+If an external build has already removed the deployed image from the local store, the agent reports the missing image and continues with any earlier recovery target. If the image is still local but cannot be tagged, or the agent cannot verify its absence, deployment stops before the pull or build.
+
+Before Upgrade or Build replaces a service image, the agent records its previous local image ID in `/data/retained-images.json`. Replicas must be running, healthy when checked, and on the same image. An unhealthy deployment cannot replace a known working recovery target. No-op upgrades and recreations do not rotate it. The agent retains one previous image per Compose service after verification. During an interrupted deployment, it can also protect the earlier target until the outcome is verified. Once superseded and unused, an image and its local alias are eligible for explicit cleanup.
+
+Single-image and bulk cleanup both honor these records across agent restarts. Keep the agent data volume persistent. This protects against Docklight cleanup only: external Docker image removal or pruning can still delete a retained image. Retention uses disk space on the agent host; it does not copy image layers or back up volumes.
+
+If repeated deployments leave different replica images with the same known working fallback, the agent keeps that fallback for each current image and the pending image until verification. A successful deployment reduces these mappings to one. If Docker reports that the shared fallback is missing, the agent preserves the earlier recovery records instead, including on a successful retry. Once the last replica using that fallback has been replaced, the agent checks that the image is still local before discarding its earlier recovery record.
+
+Removing a service does not automatically discard its recovery record. After permanent removal, open **Cleanup > Images**, review the project/service and image IDs, confirm and choose **Release protection**. The agent rechecks the record and service absence, including stopped replicas. A matching project and service name blocks release even when Compose files have moved. Release removes only that record. Other services' protection remains in force, and deleting unused images is a separate action.
+
+The agent reads older records without service names and displays their original keys. If a project has inaccessible Compose files, its records and any unnamed records cannot be released. New records include the project/service name and image mappings. Back up `retained-images.json` before downgrading: older agents cannot read these records and block image operations.
+
+If the retention file is unreadable or damaged, the agent blocks image removal and image replacement. Other resources stay visible. Stop the agent and restore `retained-images.json` from a known good backup before retrying.
+
 ## Image update detection and notifications
 
 Image checks are **disabled by default**. Enable them only on the coordinating UI that has one `master: true` host in `hosts.yml`. No extra container is required. The UI queries every configured agent (including the master host) through authenticated `GET /v1/image-updates`, then checks registries itself. Child agents do not schedule checks, contact registries for detection, or send notifications. Upgrade both the UI and agents; older or unreachable agents show unknown status rather than current status. Master ownership must have been verified recently and no master conflict may be present before checks or delivery start.
