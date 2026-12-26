@@ -48,7 +48,7 @@ function confirmationKey(form) {
   } else if (scope) {
     targets = [...group.querySelectorAll("form")].filter(item => scope === "stack" || item.dataset.service === form.dataset.service);
   }
-  return JSON.stringify([host.value, kind.value, id.value, operation.value, scope, group?.dataset.project,
+  return JSON.stringify([host.value, kind.value, id.value, operation.value, scope, group?.dataset.project, form.elements.rollback_selection?.value,
     targets.map(item => [item.elements.id.value, item.dataset.service, item.getAttribute("aria-label")])]);
 }
 function restoreConfirmations(current, next) {
@@ -853,8 +853,12 @@ function initPage(states, accepted = false) {
         }
         const states = new Map([...current.querySelectorAll("details.stack-group")].map(group => [group.dataset.project, group.open]));
         initGroups(next, states, signal);
-        const expanded = new Set([...current.querySelectorAll(".secondary-actions[open]")].map(item => item.closest("form").elements.id.value));
-        for (const item of next.querySelectorAll(".secondary-actions")) item.open = expanded.has(item.closest("form").elements.id.value);
+        const actionKey = item => {
+          const fields = item.closest("form").elements;
+          return JSON.stringify([fields.id.value, fields.rollback_selection?.value]);
+        };
+        const expanded = new Set([...current.querySelectorAll(".secondary-actions[open]")].map(actionKey));
+        for (const item of next.querySelectorAll(".secondary-actions")) item.open = expanded.has(actionKey(item));
         const imageKey = item => JSON.stringify([item.closest("section").id, item.dataset.imageUpdateKey]);
         const imageDetails = new Set([...current.querySelectorAll(".image-update-detail[open]")].map(imageKey));
         for (const item of next.querySelectorAll(".image-update-detail")) item.open = imageDetails.has(imageKey(item));

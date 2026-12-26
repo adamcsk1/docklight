@@ -162,9 +162,21 @@
             </div>
             </details>
             {{if not .ComposeAvailable}}<p class="muted">Recreate/upgrade require accessible Compose files.</p>{{end}}
-            {{if .BuildError}}<p class="muted">Build unavailable: {{.BuildError}}</p>{{end}}
+            {{if .BuildError}}<p class="muted">Build and rollback unavailable: {{.BuildError}}</p>{{end}}
           {{end}}
         </form>
+        {{if and .Rollback (not .Protected) .ComposeAvailable (not .OneOff)}}
+        <form class="container-actions" method="post" action="{{$.Base}}/action" aria-label="Rollback for {{.Name}}" data-service="{{.Service}}">
+          {{template "mutation_fields" $}}{{template "request_id" $}}
+          <input type="hidden" name="host" value="{{$.HostID}}"><input type="hidden" name="id" value="{{.ID}}"><input type="hidden" name="kind" value="container">
+          <input type="hidden" name="scope" value="service"><input type="hidden" name="rollback_selection" value="{{.Rollback.Selection}}">
+          <details class="secondary-actions"><summary>Roll back service</summary>
+            <p class="form-hint resource-break" id="rollback-{{.ID}}">Restore all replicas of {{.Project}}/{{.Service}} to {{.Rollback.ImageID}} using the current Compose files. Data and database changes are not reversed.</p>
+            <label class="switch-label"><input type="checkbox" name="confirmed" value="yes" required aria-describedby="rollback-{{.ID}}"><span>Confirm rollback of {{.Project}}/{{.Service}}</span></label>
+            <button type="submit" class="button button-danger" name="operation" value="rollback" aria-describedby="rollback-{{.ID}}">Roll back</button>
+          </details>
+        </form>
+        {{end}}
         {{end}}
       </div>
     </article>

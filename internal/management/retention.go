@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -144,6 +145,57 @@ func (e *Engine) releaseRetention(ctx context.Context, id string, out io.Writer)
 		return nil
 	}
 	return errors.New("recovery record changed or service absence cannot be verified; refresh and retry")
+}
+
+func (records retention) target(t composeTarget, service string, replicas map[string]string) *RollbackTarget {
+	key := t.serviceKey(service)
+	deployed := map[string]bool{}
+	for _, image := range replicas {
+		deployed[image] = true
+	}
+	previous := records[key].sharedFallback(deployed)
+	if previous == "" {
+		return nil
+	}
+	// JSON sorts the replica IDs and binds each one to its own deployed image.
+	selection, _ := json.Marshal([]any{key, previous, replicas})
+	return &RollbackTarget{ImageID: previous, Selection: fmt.Sprintf("%x", sha256.Sum256(selection))}
+}
+
+func (records retention) addRollbackTargets(targets []composeTarget, inv *Inventory) {
+	local := map[string]bool{}
+	for _, resource := range inv.Resources {
+		if resource.Kind == "image" {
+			local[resource.ID] = true
+		}
+	}
+	groups := map[[2]string][]int{}
+	for i, c := range inv.Containers {
+		if c.Project != "" && c.Service != "" && !c.OneOff {
+			key := [2]string{c.Project, c.Service}
+			groups[key] = append(groups[key], i)
+		}
+	}
+	for _, group := range groups {
+		first := inv.Containers[group[0]]
+		t := targets[group[0]]
+		replicas := make(map[string]string, len(group))
+		for _, i := range group {
+			c := inv.Containers[i]
+			if c.Protected || !c.ComposeAvailable || c.BuildError != "" || !reflect.DeepEqual(t, targets[i]) {
+				break
+			}
+			replicas[c.ID] = c.ImageID
+		}
+		if len(replicas) != len(group) {
+			continue
+		}
+		if target := records.target(t, first.Service, replicas); target != nil && local[target.ImageID] {
+			for _, i := range group {
+				inv.Containers[i].Rollback = target
+			}
+		}
+	}
 }
 
 func (e *Engine) retainedImages() (retention, error) {

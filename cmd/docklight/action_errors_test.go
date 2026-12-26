@@ -50,6 +50,27 @@ func TestActionTransportFailureKeepsUncertainWarning(t *testing.T) {
 	}
 }
 
+func TestRollbackRequiresIndependentConfirmation(t *testing.T) {
+	a, actions := presentationApp(t)
+	cookie := session(t, a)
+	selection := strings.Repeat("c", 64)
+	values := url.Values{"host": {"pi"}, "kind": {"container"}, "id": {"stopped-id"}, "operation": {"rollback"}, "scope": {"service"}, "rollback_selection": {selection}}
+	for _, confirmed := range []bool{false, true} {
+		if confirmed {
+			values.Set("confirmed", "yes")
+		}
+		w := httptest.NewRecorder()
+		a.routes().ServeHTTP(w, formRequest(a, cookie, "/action", values))
+		if !confirmed {
+			if w.Code != 400 || len(actions) != 0 {
+				t.Fatal("unconfirmed rollback sent")
+			}
+		} else if w.Code != 303 || len(actions) != 1 || (<-actions).RollbackSelection != selection {
+			t.Fatalf("rollback selection lost: %d", w.Code)
+		}
+	}
+}
+
 func TestActionValidationExplainsMissingConfirmation(t *testing.T) {
 	a := newTestApp(t)
 	a.cfg.Hosts = []Host{{ID: "local", Name: "Local"}}

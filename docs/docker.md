@@ -416,6 +416,14 @@ The agent reads older records without service names and displays their original 
 
 If the retention file is unreadable or damaged, the agent blocks image removal and image replacement. Other resources stay visible. Stop the agent and restore `retained-images.json` from a known good backup before retrying.
 
+### Manual image rollback
+
+Open **Roll back service** on a container, review the retained image ID, check the confirmation and choose **Roll back**. This option appears when the agent has a matching recovery record and the image is still local. If an interrupted deployment left replicas on different images, rollback requires one unambiguous recovery image shared by all replicas. Some replicas may already be on it. The confirmation covers each replica and its current image ID. Changes require a refresh and new confirmation. Management containers, one-off tasks and stacks are not rollback targets.
+
+Inventory checks projects with recovery records first. If Compose discovery times out, use **Reconnect**. Each refresh gives a different recovery project first access to the five-second discovery budget. The agent checks projects one at a time and never offers rollback from a cached Compose configuration.
+
+The agent recreates the service with that exact image and the existing replica count, without pulling or building, then verifies it and consumes the recovery record. Rollback uses the current Compose configuration and volumes. It cannot reverse migrations or restore old configuration. The override does not edit your Compose files; a later ordinary Compose deployment can replace the restored image. Check application compatibility and backups first.
+
 ## Image update detection and notifications
 
 Image checks are **disabled by default**. Enable them only on the coordinating UI that has one `master: true` host in `hosts.yml`. No extra container is required. The UI queries every configured agent (including the master host) through authenticated `GET /v1/image-updates`, then checks registries itself. Child agents do not schedule checks, contact registries for detection, or send notifications. Upgrade both the UI and agents; older or unreachable agents show unknown status rather than current status. Master ownership must have been verified recently and no master conflict may be present before checks or delivery start.
