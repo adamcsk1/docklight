@@ -23,6 +23,7 @@ type Source struct {
 type Result struct {
 	management.ImageContainer
 	Status, Available, Detail string
+	NewerTag, VersionNote     string `json:",omitempty"`
 	Checked                   time.Time
 }
 
@@ -72,6 +73,7 @@ type State struct {
 
 type Monitor struct {
 	Config          Config
+	VersionRegistry Registry
 	Sources         []Source
 	Resolve         func(context.Context, string, string, string, string) (string, error)
 	ResolveManifest func(context.Context, string, string, string, string) (string, error)
@@ -84,6 +86,8 @@ type Monitor struct {
 	work            sync.Mutex
 	state           State
 	deliveryAfter   string
+	lastRegistry    string
+	versionAfter    map[string]string
 }
 
 func (m *Monitor) Restore(state State) error {
@@ -109,7 +113,7 @@ func (m *Monitor) Restore(state State) error {
 		host := state.Hosts[delivery.HostID]
 		for _, result := range host.Results {
 			if eventID(host.NodeID, result) == id {
-				delivery.Image, delivery.Platform = result.Image, resultPlatform(result)
+				delivery.Image, delivery.Platform = result.Image, result.Platform()
 				state.Sent[id] = delivery
 				break
 			}
@@ -131,6 +135,11 @@ func (m *Monitor) Host(id, address string) HostState {
 		return HostState{Error: "Update check pending"}
 	}
 	h.Results = append([]Result(nil), h.Results...)
+	if !m.Config.Versions {
+		for i := range h.Results {
+			h.Results[i].NewerTag, h.Results[i].VersionNote = "", ""
+		}
+	}
 	return h
 }
 
@@ -272,6 +281,10 @@ func (m *Monitor) CheckSelected(ctx context.Context, now time.Time, selected []s
 		}
 		state.Hosts[source.ID] = host
 	}
+	// Suggestions are optional. Spend their budget only after checking configured tags.
+	if m.Config.Versions && interrupted == nil {
+		m.discoverVersions(ctx, state, selected, throttled)
+	}
 	// Only a comparable observed image can resolve history; absence during startup is not proof.
 	// Delivery eligibility must not change acknowledgement identity during verification gaps.
 	active := m.events(state, now, false)
@@ -290,7 +303,7 @@ func (m *Monitor) CheckSelected(ctx context.Context, now time.Time, selected []s
 				if result.Image != delivery.Image {
 					continue
 				}
-				platform := resultPlatform(result)
+				platform := result.Platform()
 				if result.Status != "current" && result.Status != "available" && (result.OS == "" || result.Architecture == "" || platform == delivery.Platform || result.Variant == "" && strings.HasPrefix(delivery.Platform, platform+"/")) {
 					known = false
 					break
@@ -335,7 +348,8 @@ func (m *Monitor) hostAllowed(id, node string) bool {
 	return m.HostAllowed == nil || m.HostAllowed(id, node)
 }
 
-func resultPlatform(r Result) string {
+// Platform identifies the OS, architecture and optional variant checked for this image.
+func (r Result) Platform() string {
 	platform := r.OS + "/" + r.Architecture
 	if r.Variant != "" {
 		platform += "/" + r.Variant
@@ -344,7 +358,7 @@ func resultPlatform(r Result) string {
 }
 
 func eventID(node string, r Result) string {
-	key := node + "\x00" + r.Image + "\x00" + resultPlatform(r) + "\x00" + r.DeployedDigest() + "\x00" + r.Available
+	key := node + "\x00" + r.Image + "\x00" + r.Platform() + "\x00" + r.DeployedDigest() + "\x00" + r.Available
 	hash := sha256.Sum256([]byte(key))
 	return hex.EncodeToString(hash[:])
 }
@@ -360,7 +374,7 @@ func (m *Monitor) events(state State, now time.Time, eligibleOnly bool) []Event 
 			if r.Status != "available" {
 				continue
 			}
-			platform := resultPlatform(r)
+			platform := r.Platform()
 			id := eventID(host.NodeID, r)
 			e, ok := groups[id]
 			if !ok {

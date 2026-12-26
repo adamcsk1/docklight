@@ -169,6 +169,7 @@ func (app *App) populateImageUpdates(h *Host, d *PageData) {
 				result = cached
 				if stale {
 					result.Status = "stale"
+					result.NewerTag, result.VersionNote = "", ""
 					result.Detail = "Last result: " + cached.Status + "; awaiting fresh check"
 				}
 			}
@@ -177,7 +178,7 @@ func (app *App) populateImageUpdates(h *Host, d *PageData) {
 		if container.ImageID != "" {
 			duplicate := false
 			for i, existing := range d.ResourceUpdates[container.ImageID] {
-				if existing.Image == result.Image {
+				if existing.Image == result.Image && existing.Platform() == result.Platform() {
 					duplicate = true
 					if result.Status == "available" {
 						d.ResourceUpdates[container.ImageID][i] = result

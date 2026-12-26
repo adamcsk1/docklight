@@ -20,6 +20,7 @@ import (
 
 type Config struct {
 	Enabled  bool
+	Versions bool
 	Interval time.Duration
 	SMTP     SMTPConfig
 	MQTT     MQTTConfig

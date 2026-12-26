@@ -17,6 +17,7 @@ import (
 )
 
 var imageSHA = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
+var errPlatform = errors.New("Registry image platform does not match deployed image")
 
 type RegistryHTTPError struct{ Status int }
 
@@ -47,6 +48,14 @@ func (t boundedTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	if err != nil {
 		return nil, err
 	}
+	// The registry client follows redirects before exposing a page or its Link header.
+	if response.StatusCode >= 300 && response.StatusCode < 400 && strings.HasSuffix(r.URL.Path, "/tags/list") {
+		next, err := r.URL.Parse(response.Header.Get("Location"))
+		if err != nil || !sameListing(next, r.URL.Host, r.URL.Path) {
+			response.Body.Close()
+			return nil, errors.New("unexpected version listing redirect")
+		}
+	}
 	response.Body = &boundedBody{ReadCloser: response.Body, remaining: 4 << 20}
 	return response, nil
 }
@@ -75,36 +84,62 @@ func (b *boundedBody) Read(p []byte) (int, error) {
 
 // Resolve fetches the config digest used as the image ID by Docker's classic store.
 func (r Registry) Resolve(ctx context.Context, image, os, architecture, variant string) (string, error) {
-	return r.resolve(ctx, image, os, architecture, variant, false)
+	return r.resolve(ctx, image, os, architecture, variant, false, false)
 }
 
 // ResolveManifest fetches the selected platform manifest digest used by containerd containers.
 func (r Registry) ResolveManifest(ctx context.Context, image, os, architecture, variant string) (string, error) {
-	return r.resolve(ctx, image, os, architecture, variant, true)
+	return r.resolve(ctx, image, os, architecture, variant, true, false)
 }
 
-func (r Registry) resolve(ctx context.Context, image, os, architecture, variant string, manifestDigest bool) (string, error) {
-	if os == "" || architecture == "" || strings.Contains(image, "@") || strings.HasPrefix(image, "sha256:") {
-		return "", errors.New("Image tag or deployed platform unavailable")
-	}
-	ref, err := name.NewTag(image, name.WeakValidation)
-	if err != nil || ref.Context().Registry.Scheme() != "https" {
-		return "", errors.New("Invalid image reference or insecure registry")
-	}
+func (r Registry) options(ctx context.Context) []remote.Option {
 	keychain := r.Keychain
 	if keychain == nil {
 		keychain = authn.DefaultKeychain
 	}
-	opts := []remote.Option{remote.WithContext(ctx), remote.WithAuthFromKeychain(keychain), remote.WithPlatform(v1.Platform{OS: os, Architecture: architecture, Variant: variant}), remote.WithUserAgent("docklight-image-updates")}
 	transport := r.Transport
 	if transport == nil {
 		transport = remote.DefaultTransport
 	}
-	opts = append(opts, remote.WithTransport(boundedTransport{transport}))
+	return []remote.Option{remote.WithContext(ctx), remote.WithAuthFromKeychain(keychain), remote.WithUserAgent("docklight-image-updates"), remote.WithTransport(boundedTransport{transport})}
+}
+
+func versionVariant(architecture, variant string) string {
+	// OCI permits the baseline CPU variant to be omitted.
+	if variant == "" {
+		switch architecture {
+		case "arm64":
+			return "v8"
+		case "amd64":
+			return "v1"
+		}
+	}
+	return variant
+}
+
+func (r Registry) resolve(ctx context.Context, image, os, architecture, variant string, manifestDigest, discovery bool) (string, error) {
+	if os == "" || architecture == "" || strings.Contains(image, "@") || strings.HasPrefix(image, "sha256:") {
+		return "", errors.New("Image tag or deployed platform unavailable")
+	}
+	if discovery && architecture == "arm" && variant == "" {
+		return "", errPlatform
+	}
+	// A baseline default cannot identify which of several manifests was deployed.
+	unknownVariant := !discovery && variant == ""
+	variant = versionVariant(architecture, variant)
+	ref, err := name.NewTag(image, name.WeakValidation)
+	if err != nil || ref.Context().Registry.Scheme() != "https" {
+		return "", errors.New("Invalid image reference or insecure registry")
+	}
+	opts := append(r.options(ctx), remote.WithPlatform(v1.Platform{OS: os, Architecture: architecture, Variant: variant}))
+	if discovery {
+		opts = append(opts, remote.WithRetryStatusCodes())
+	}
 	descriptor, err := remote.Get(ref, opts...)
 	if err != nil {
 		return "", registryError(err)
 	}
+	var indexVariant string
 	// Do not let the library pick the first variant when deployed metadata is incomplete.
 	for depth := 0; descriptor.MediaType.IsIndex(); depth++ {
 		if depth == 8 {
@@ -127,15 +162,22 @@ func (r Registry) resolve(ctx context.Context, image, os, architecture, variant 
 				}
 				continue
 			}
-			if p.OS == os && p.Architecture == architecture && (variant == "" || p.Variant == variant) {
+			childVariant := versionVariant(p.Architecture, p.Variant)
+			if p.OS == os && p.Architecture == architecture && (childVariant == variant || unknownVariant) {
 				matches = append(matches, child)
 			}
 		}
-		if len(matches) == 0 {
-			return "", errors.New("Registry image platform does not match deployed image")
+		if len(matches) > 1 && !discovery {
+			return "", errors.New("Registry image platform is ambiguous")
 		}
-		if len(matches) > 1 && variant == "" {
-			return "", errors.New("Deployed image variant unavailable; registry platform is ambiguous")
+		if len(matches) != 1 {
+			return "", errPlatform
+		}
+		if p := matches[0].Platform; p != nil {
+			indexVariant = p.Variant
+			if unknownVariant && variant != "" && versionVariant(architecture, indexVariant) != variant {
+				return "", errPlatform
+			}
 		}
 		descriptor, err = remote.Get(ref.Context().Digest(matches[0].Digest.String()), opts...)
 		if err != nil {
@@ -161,7 +203,16 @@ func (r Registry) resolve(ctx context.Context, image, os, architecture, variant 
 		return "", registryError(err)
 	}
 	if file.OS != os || file.Architecture != architecture || variant != "" && file.Variant != "" && file.Variant != variant {
-		return "", errors.New("Registry image platform does not match deployed image")
+		return "", errPlatform
+	}
+	if discovery || architecture == "arm64" || architecture == "amd64" {
+		got := file.Variant
+		if got == "" {
+			got = indexVariant
+		}
+		if versionVariant(architecture, got) != variant {
+			return "", errPlatform
+		}
 	}
 	if manifestDigest {
 		if !imageSHA.MatchString(descriptor.Digest.String()) {

@@ -288,6 +288,22 @@ func registryFixtureTransport(t *testing.T, handlers map[string]http.Handler) ht
 	})
 }
 
+func TestVersionDiscoverySkipsUnsupportedIndexVariants(t *testing.T) {
+	transport := registryFixtureTransport(t, map[string]http.Handler{"registry.example": registry.New()})
+	ref, _ := name.NewTag("registry.example/test:1.2.3")
+	var variants []mutate.IndexAddendum
+	for _, v := range []string{"v2", "v3"} {
+		variants = append(variants, mutate.IndexAddendum{Add: configImage(t, "amd64", v, v), Descriptor: v1.Descriptor{Platform: &v1.Platform{OS: "linux", Architecture: "amd64", Variant: v}}})
+	}
+	if err := remote.WriteIndex(ref, mutate.AppendManifests(empty.Index, variants...), remote.WithTransport(transport)); err != nil {
+		t.Fatal(err)
+	}
+	r := Registry{Transport: transport, Keychain: testKeychain{authn.Anonymous}}
+	if _, err := r.resolve(t.Context(), ref.Name(), "linux", "amd64", "", false, true); !errors.Is(err, errPlatform) {
+		t.Fatalf("higher CPU requirements must allow checking the next tag: %v", err)
+	}
+}
+
 func TestRegistryMissingVariantFailsClosed(t *testing.T) {
 	backend := registry.New()
 	transport := registryFixtureTransport(t, map[string]http.Handler{"registry.example": backend})
@@ -331,6 +347,57 @@ func TestRegistryMissingVariantFailsClosed(t *testing.T) {
 	}
 	if _, err := r.Resolve(context.Background(), ref.String(), "linux", "arm", "v7"); err == nil || !strings.Contains(err.Error(), "nesting exceeds limit") {
 		t.Fatalf("deep index nesting not bounded: %v", err)
+	}
+}
+
+func TestConfiguredBaselineVariantEnablesDiscovery(t *testing.T) {
+	for _, tc := range []struct{ arch, baseline, higher string }{{"arm64", "v8", "v9"}, {"amd64", "v1", "v2"}} {
+		t.Run(tc.arch, func(t *testing.T) {
+			transport := registryFixtureTransport(t, map[string]http.Handler{"registry.example": registry.New()})
+			r := Registry{Transport: transport, Keychain: testKeychain{authn.Anonymous}}
+			image := configImage(t, tc.arch, "", "current")
+			entry := func(variant string) mutate.IndexAddendum {
+				return mutate.IndexAddendum{Add: image, Descriptor: v1.Descriptor{Platform: &v1.Platform{OS: "linux", Architecture: tc.arch, Variant: variant}}}
+			}
+			ref, _ := name.NewTag("registry.example/test:1.0.0")
+			index := mutate.AppendManifests(empty.Index, entry(""))
+			if err := remote.WriteIndex(ref, index, remote.WithTransport(transport)); err != nil {
+				t.Fatal(err)
+			}
+			if err := remote.Write(ref.Context().Tag("1.1.0"), configImage(t, tc.arch, tc.baseline, "next"), remote.WithTransport(transport)); err != nil {
+				t.Fatal(err)
+			}
+			m, snapshot, stored := monitorFixture(t)
+			m.Config.Versions = true
+			m.Resolve, m.ResolveManifest, m.VersionRegistry = r.Resolve, r.ResolveManifest, r
+			c := &snapshot.Containers[0]
+			c.Image, c.Architecture, c.Variant = ref.Name(), tc.arch, tc.baseline
+			root, _ := index.Digest()
+			manifest, _ := image.Digest()
+			c.ImageID, c.ManifestDigest = root.String(), manifest.String()
+			if err := m.Check(t.Context(), time.Now().UTC()); err != nil {
+				t.Fatal(err)
+			}
+			if got := stored.Hosts["nas"].Results[0]; got.Status != "current" || got.NewerTag != "1.1.0" {
+				t.Errorf("configured tag blocked discovery: status=%q suggestion=%q", got.Status, got.NewerTag)
+			}
+			ambiguous := mutate.AppendManifests(index, entry(tc.baseline))
+			if err := remote.WriteIndex(ref, ambiguous, remote.WithTransport(transport)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := r.Resolve(t.Context(), ref.Name(), "linux", tc.arch, tc.baseline); err == nil {
+				t.Fatal("selected the first of two equivalent baseline entries")
+			}
+			// A missing deployed variant still cannot disambiguate a configured tag.
+			higher := entry(tc.higher)
+			higher.Add = configImage(t, tc.arch, tc.higher, "higher")
+			if err := remote.WriteIndex(ref, mutate.AppendManifests(index, higher), remote.WithTransport(transport)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := r.ResolveManifest(t.Context(), ref.Name(), "linux", tc.arch, ""); err == nil {
+				t.Fatal("guessed a configured manifest from incomplete deployment metadata")
+			}
+		})
 	}
 }
 
