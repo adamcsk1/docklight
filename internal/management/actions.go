@@ -162,7 +162,8 @@ func (e *Engine) Execute(ctx context.Context, a Action, out io.Writer) error {
 		}
 		sort.Strings(services)
 		args := t.args()
-		config, err := e.deploymentConfig(ctx, t, services, a.Operation == "build")
+		resolveImplicit := a.Operation != "upgrade"
+		config, err := e.deploymentConfig(ctx, t, services, resolveImplicit)
 		if err != nil {
 			return err
 		}
@@ -204,7 +205,7 @@ func (e *Engine) Execute(ctx context.Context, a Action, out io.Writer) error {
 				return err
 			}
 			// Compose reads the files again for up, potentially hours after build started.
-			latest, err := e.deploymentConfig(ctx, t, services, a.Operation == "build")
+			latest, err := e.deploymentConfig(ctx, t, services, resolveImplicit)
 			if err != nil {
 				return err
 			}

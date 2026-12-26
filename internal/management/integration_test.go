@@ -253,6 +253,10 @@ func TestDockerIntegration(t *testing.T) {
 	if !found {
 		t.Fatal("local service not discovered as buildable")
 	}
+	snapshot, err = e.ImageSnapshot(ctx)
+	if err != nil || len(snapshot.Containers) != 1 || snapshot.Containers[0].Skip == "" {
+		t.Errorf("fresh Compose build exposed to registry checks: %+v %v", snapshot.Containers, err)
+	}
 	writeBuild("two")
 	if err = e.Execute(ctx, Action{Kind: "container", ID: id, Operation: "build", Scope: "service"}, &output); err != nil {
 		t.Fatalf("build: %v\n%s", err, output.String())

@@ -332,14 +332,18 @@ func TestImplicitBuildImageUsesComposeName(t *testing.T) {
 				up = up || slices.Contains(args, "up")
 				return f.run(ctx, dir, out, args...)
 			}
-			err := f.e.Execute(t.Context(), Action{Kind: "container", Operation: "build", Scope: "service", ID: testID}, io.Discard)
-			if (err != nil) != (name == "missing") || up != (name != "missing") {
-				t.Fatalf("up=%v err=%v", up, err)
-			}
-			if up {
+			for _, operation := range []string{"build", "recreate"} {
+				up = false
+				err := f.e.Execute(t.Context(), Action{Kind: "container", Operation: operation, Scope: "service", ID: testID}, io.Discard)
+				if (err != nil) != (name == "missing") || up != (name != "missing") {
+					t.Fatalf("%s: up=%v err=%v", operation, up, err)
+				}
+				if !up {
+					continue
+				}
 				labels := f.override["services"]["web"]["labels"].(map[string]any)
 				if labels[composeImageLabel] != name || labels["io.docklight.updates"] != "false" {
-					t.Fatal("the generated image name must be visible locally but excluded from registry checks")
+					t.Fatalf("%s lost the local build's name or registry exclusion", operation)
 				}
 			}
 		})

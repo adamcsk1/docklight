@@ -66,9 +66,13 @@ func (e *Engine) composeServices(ctx context.Context, t composeTarget, services 
 	return config.Services, nil
 }
 
-func (e *Engine) deploymentConfig(ctx context.Context, t composeTarget, services []string, build bool) (map[string]composeService, error) {
+func generatedImageName(ref, project, service string) bool {
+	return project != "" && service != "" && (ref == project+"-"+service || ref == project+"_"+service)
+}
+
+func (e *Engine) deploymentConfig(ctx context.Context, t composeTarget, services []string, resolveImplicit bool) (map[string]composeService, error) {
 	config, err := e.composeServices(ctx, t, services...)
-	if err != nil || !build {
+	if err != nil || !resolveImplicit {
 		return config, err
 	}
 	var names []string
@@ -88,7 +92,7 @@ func (e *Engine) deploymentConfig(ctx context.Context, t composeTarget, services
 		}
 		for _, line := range names {
 			ref := strings.TrimSpace(line)
-			if ref == t.Project+"-"+name || ref == t.Project+"_"+name {
+			if generatedImageName(ref, t.Project, name) {
 				if service.Image != "" && service.Image != ref {
 					return nil, errors.New("ambiguous Compose build image name")
 				}

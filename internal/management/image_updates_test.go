@@ -68,6 +68,32 @@ func TestImageSnapshotReadOnlyUsesDeployedID(t *testing.T) {
 	}
 }
 
+func TestImageSnapshotDistinguishesGeneratedBuildNames(t *testing.T) {
+	f := newFixture(t)
+	c := f.containers[0]
+	f.containers[0].Config.Image = "web-web"
+	c.ID, c.Config.Image = strings.Repeat("c", 64), "registry.example/web:1.0.0"
+	f.containers = append(f.containers, c)
+	f.e.Run = func(ctx context.Context, dir string, out io.Writer, args ...string) error {
+		switch args[0] {
+		case "info":
+			_, err := io.WriteString(out, `{"Name":"host"}`)
+			return err
+		case "image":
+			return json.NewEncoder(out).Encode([]map[string]any{{
+				"Id": c.Image, "Os": "linux", "Architecture": "amd64",
+				"RepoDigests": []string{"web-web@" + c.Image},
+				"Config":      map[string]any{"Labels": map[string]string{ProjectLabel: "web", ServiceLabel: "web"}},
+			}})
+		}
+		return f.run(ctx, dir, out, args...)
+	}
+	snapshot, err := f.e.ImageSnapshot(t.Context())
+	if err != nil || len(snapshot.Containers) != 2 || snapshot.Containers[0].Skip == "" || snapshot.Containers[1].Skip != "" || snapshot.Containers[1].Error != "" {
+		t.Fatalf("generated and explicit references to the same image: %+v %v", snapshot.Containers, err)
+	}
+}
+
 func TestImageSnapshotSkipsAndMetadataFailure(t *testing.T) {
 	for _, kind := range []string{"pinned", "id", "disabled", "helper", "local", "failed"} {
 		t.Run(kind, func(t *testing.T) {
