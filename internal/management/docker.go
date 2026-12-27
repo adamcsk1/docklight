@@ -321,7 +321,7 @@ func (e *Engine) inventory(ctx context.Context, containers []inspectContainer) (
 	}
 	protectedImages := map[string]bool{}
 	for _, record := range retained {
-		for _, id := range record.Images {
+		for _, id := range record.protectedImages() {
 			protectedImages[id] = true
 		}
 	}

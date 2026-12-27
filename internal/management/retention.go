@@ -58,11 +58,14 @@ func (e *Engine) pinImages(ctx context.Context, t composeTarget, selected []insp
 		}
 		pinned[c.Image] = true
 	}
-	// Once the last replica moves on, recheck its image before dropping its own fallback.
+	// A retry can retire other recovery images only if its fallback is still local.
 	for service := range images {
-		pairs := records[t.serviceKey(service)].Images
-		for _, id := range pairs {
-			if _, checked := pinned[id]; !checked && pairs[id] != "" {
+		record := records[t.serviceKey(service)]
+		if len(record.protectedImages()) < 2 {
+			continue
+		}
+		for _, id := range record.Images {
+			if _, checked := pinned[id]; !checked {
 				local, err := e.localImageID(ctx, id)
 				pinned[id] = err == nil && local == id
 			}
@@ -74,10 +77,20 @@ func (e *Engine) pinImages(ctx context.Context, t composeTarget, selected []insp
 type retention map[string]retainedService
 
 type retainedService struct {
-	Name     string            `json:",omitempty"` // Also guards release if the Compose paths change.
-	Images   map[string]string // Deployed image -> previous working image.
-	Missing  string            `json:",omitempty"` // Unavailable intermediate whose own fallback is still protected.
-	conflict bool              // This deployment could not establish a shared fallback.
+	Name          string            `json:",omitempty"` // Also guards release if the Compose paths change.
+	Images        map[string]string // Deployed image -> previous working image.
+	Missing       string            `json:",omitempty"` // Unavailable intermediate whose own fallback is still protected.
+	UntilVerified []string          `json:",omitempty"` // Cleanup protection only, never a rollback selection.
+	conflict      bool              // This deployment could not establish a shared fallback.
+}
+
+func (r retainedService) protectedImages() []string {
+	ids := slices.Clone(r.UntilVerified)
+	for _, id := range r.Images {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	return slices.Compact(ids)
 }
 
 func (records retention) inactive(containers []inspectContainer, targets []composeTarget) []InactiveRetention {
@@ -111,11 +124,7 @@ func (records retention) inactive(containers []inspectContainer, targets []compo
 		if r.Name == "" {
 			r.Name = key
 		}
-		for _, image := range record.Images {
-			r.Images = append(r.Images, image)
-		}
-		slices.Sort(r.Images)
-		r.Images = slices.Compact(r.Images)
+		r.Images = record.protectedImages()
 		result = append(result, r)
 	}
 	sort.Slice(result, func(i, j int) bool { return result[i].ID < result[j].ID })
@@ -170,6 +179,11 @@ func (e *Engine) retainedImages() (retention, error) {
 		}
 		for current, previous := range record.Images {
 			if !imageIDPattern.MatchString(current) || !imageIDPattern.MatchString(previous) || current == previous {
+				return nil, errors.New("invalid retained image ID")
+			}
+		}
+		for _, id := range record.UntilVerified {
+			if !imageIDPattern.MatchString(id) {
 				return nil, errors.New("invalid retained image ID")
 			}
 		}
@@ -252,7 +266,7 @@ func (e *Engine) retainBeforeDeploy(t composeTarget, selected []inspectContainer
 			candidate = record.sharedFallback(deployed)
 		}
 		if candidate == "" {
-			if len(record.Images) > 1 {
+			if len(record.Images) > 1 || len(record.UntilVerified) > 0 {
 				record.conflict = true
 				records[key] = record
 			}
@@ -266,6 +280,7 @@ func (e *Engine) retainBeforeDeploy(t composeTarget, selected []inspectContainer
 		}
 		// A failed retry can leave only the fallback running. Keep its rollback until verification.
 		prior := record.Images
+		protected := record.protectedImages()
 		record = retainedService{Name: t.Project + "/" + service, Images: map[string]string{next: candidate}}
 		for id := range deployed {
 			if id != candidate {
@@ -277,6 +292,13 @@ func (e *Engine) retainBeforeDeploy(t composeTarget, selected []inspectContainer
 			if local, checked := pinned[previous]; checked && !local && prior[previous] != "" && record.Images[previous] == "" {
 				record.Missing = previous
 				record.Images[previous] = prior[previous]
+			}
+		}
+		// A retry can deploy an image with no link to the previous recovery records.
+		linked := record.protectedImages()
+		for _, id := range protected {
+			if !slices.Contains(linked, id) {
+				record.UntilVerified = append(record.UntilVerified, id)
 			}
 		}
 		records[key] = record
@@ -299,10 +321,8 @@ func (e *Engine) finishRetention(t composeTarget, images map[string]string, reco
 		if local, checked := pinned[previous]; record.conflict || checked && !local {
 			continue // Retrying a partial deployment must preserve earlier usable mappings.
 		}
-		if previous != "" && len(record.Images) > 1 {
-			record.Missing = ""
-			record.Images = map[string]string{next: previous}
-			records[key] = record
+		if previous != "" && (len(record.Images) > 1 || len(record.UntilVerified) > 0) {
+			records[key] = retainedService{Name: record.Name, Images: map[string]string{next: previous}}
 			changed = true
 		}
 	}
