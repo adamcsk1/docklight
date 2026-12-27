@@ -219,6 +219,36 @@ func TestRollbackMixedReplicas(t *testing.T) {
 	}
 }
 
+func TestRollbackAfterDisconnectedRetry(t *testing.T) {
+	f := newFixture(t)
+	c := &f.containers[0]
+	target, err := f.e.composeTarget(*c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, earlier := "sha256:"+strings.Repeat("c", 64), "sha256:"+strings.Repeat("d", 64)
+	next, current := "sha256:"+strings.Repeat("e", 64), c.Image
+	if err := f.e.saveState(retentionFile, retention{target.serviceKey("web"): {Images: map[string]string{old: earlier}}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.e.retainBeforeDeploy(target, f.containers, map[string]string{"web": next}, map[string]bool{current: true}); err != nil {
+		t.Fatal(err)
+	}
+	// Only the disconnected recovery image remains local after a failed deployment.
+	c.Image, c.State.Status = next, "exited"
+	f.e.Run = func(ctx context.Context, dir string, out io.Writer, args ...string) error {
+		if args[0] == "image" && args[1] == "inspect" {
+			return json.NewEncoder(out).Encode([]map[string]string{{"ID": earlier}})
+		}
+		return f.run(ctx, dir, out, args...)
+	}
+	inv, err := f.e.Inventory(t.Context())
+	if err != nil || len(inv.Containers) != 1 || inv.Containers[0].Rollback != nil ||
+		!slices.ContainsFunc(inv.Resources, func(r Resource) bool { return r.ID == earlier && r.Protected }) {
+		t.Fatalf("expected cleanup protection without a rollback offer: %+v %v", inv, err)
+	}
+}
+
 func TestRollbackAfterRepeatedPartialDeployments(t *testing.T) {
 	f := newFixture(t)
 	c := f.containers[0]
