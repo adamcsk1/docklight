@@ -284,6 +284,16 @@ func TestRetentionPreservesConflictingReplicaFallbacks(t *testing.T) {
 	if err != nil || records[key].Images[a] != b || records[key].Images[other] != previous {
 		t.Fatalf("verified retry dropped conflicting recovery records: %v %v", records, err)
 	}
+	// Once replicas converge on a, a no-op retry still needs a usable fallback.
+	f.containers = f.containers[:1]
+	simulateUpgrade(f, a, "running") // The local store no longer resolves b.
+	if err := f.e.Execute(t.Context(), Action{Kind: "container", Operation: "upgrade", ID: testID, Scope: "service"}, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	records, err = f.e.retainedImages()
+	if err != nil || records[key].Images[other] != previous {
+		t.Fatalf("retry with an unavailable fallback dropped the other recovery image: %v %v", records, err)
+	}
 }
 
 func TestRetentionKeepsEarlierImageUntilRetryVerified(t *testing.T) {
@@ -508,6 +518,100 @@ func TestRetentionProtectsEarlierImageDuringFreshDeployment(t *testing.T) {
 	saved, err = f.e.retainedImages()
 	if err != nil || len(saved[key].Images) != 1 || saved[key].Images[next] != current {
 		t.Fatalf("did not rotate to the verified recovery image: %v %v", saved, err)
+	}
+}
+
+func TestRetentionAfterDisconnectedRetry(t *testing.T) {
+	f := newFixture(t)
+	c := &f.containers[0]
+	target, err := f.e.composeTarget(*c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := target.serviceKey("web")
+	earlier, missing := "sha256:"+strings.Repeat("a", 64), "sha256:"+strings.Repeat("c", 64)
+	retry, next := "sha256:"+strings.Repeat("d", 64), "sha256:"+strings.Repeat("e", 64)
+	if err := f.e.saveState(retentionFile, retention{key: {Images: map[string]string{c.Image: missing, missing: earlier}}}); err != nil {
+		t.Fatal(err)
+	}
+	c.State.Status = "exited"
+	unavailable := map[string]bool{missing: true}
+	f.e.Run = func(ctx context.Context, dir string, out io.Writer, args ...string) error {
+		if args[0] == "image" && args[1] == "inspect" {
+			if args[2] != "--format" {
+				return json.NewEncoder(out).Encode([]map[string]string{{"ID": earlier}})
+			}
+			id := args[len(args)-1]
+			if unavailable[id] {
+				return errors.New("image no longer local")
+			}
+			if !imageIDPattern.MatchString(id) {
+				id = f.prepared
+			}
+			_, err := fmt.Fprintln(out, id)
+			return err
+		}
+		return f.run(ctx, dir, out, args...)
+	}
+	var status string
+	afterUp(f, func() {
+		c.ID, c.Image, c.State.Status = strings.TrimPrefix(f.prepared, "sha256:"), f.prepared, status
+	})
+	deploy := func(image, state string) error {
+		f.prepared, status = image, state
+		return f.e.Execute(t.Context(), Action{Kind: "container", Operation: "upgrade", ID: c.ID, Scope: "service"}, io.Discard)
+	}
+	// A successful retry on a new image has no link to the missing fallback.
+	if err := deploy(retry, "running"); err != nil {
+		t.Fatal(err)
+	}
+	if err := deploy(next, "exited"); err == nil || !strings.Contains(err.Error(), "deployment verification failed") {
+		t.Fatalf("expected a failure during verification: %v", err)
+	}
+	f.e = &Engine{Root: f.e.Root, DataDir: f.e.DataDir, Run: f.e.Run}
+	checkProtection := func() {
+		t.Helper()
+		records, err := f.e.retainedImages()
+		if err != nil || records[key].Images[next] != retry || records[key].Images[retry] != "" ||
+			!slices.Equal(records.inactive(nil, nil)[0].Images, []string{earlier, missing, retry}) {
+			t.Fatalf("incorrect rollback mappings after restart: %v %v", records, err)
+		}
+		if err := f.e.Execute(t.Context(), Action{Kind: "image", Operation: "delete", ID: earlier, Confirmed: true}, io.Discard); err == nil {
+			t.Error("single cleanup removed the earlier image")
+		}
+		if err := f.e.Execute(t.Context(), Action{Kind: "image", Operation: "delete-unused", ID: "unused", Confirmed: true}, io.Discard); err != nil {
+			t.Fatal(err)
+		}
+		for _, call := range f.calls {
+			if call[0] == "image" && call[1] == "rm" {
+				t.Fatalf("cleanup reached Docker before recovery was verified: %v", call)
+			}
+		}
+	}
+	checkProtection()
+	unavailable[retry] = true
+	if err := deploy(next, "running"); err != nil {
+		t.Fatal(err)
+	}
+	checkProtection()
+	delete(unavailable, retry)
+	if err := deploy(next, "running"); err != nil {
+		t.Fatal(err)
+	}
+	records, err := f.e.retainedImages()
+	if err != nil || records[key].Images[next] != retry || !slices.Equal(records.inactive(nil, nil)[0].Images, []string{retry}) {
+		t.Fatalf("expected only the verified fallback: %v %v", records, err)
+	}
+}
+
+func TestRetentionRejectsInvalidTemporaryProtection(t *testing.T) {
+	f := newFixture(t)
+	record := retainedService{Images: map[string]string{f.containers[0].Image: "sha256:" + testID}, UntilVerified: []string{"example:latest"}}
+	if err := f.e.saveState(retentionFile, retention{testID: record}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.e.retainedImages(); err == nil {
+		t.Fatal("accepted a mutable tag as a protected image ID")
 	}
 }
 
