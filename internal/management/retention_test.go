@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -264,10 +265,120 @@ func TestRetentionPreservesConflictingReplicaFallbacks(t *testing.T) {
 		f.containers = append(f.containers, c)
 	}
 	next := "sha256:" + strings.Repeat("f", 64)
-	records, err := f.e.retainBeforeDeploy(target, f.containers, map[string]string{"web": next}, map[string]bool{a: true, b: true, other: true})
+	pinned := map[string]bool{a: true, b: true, other: true}
+	records, err := f.e.retainBeforeDeploy(target, f.containers, map[string]string{"web": next}, pinned)
 	pairs := records[key].Images
 	if err != nil || pairs[a] != b || pairs[other] != previous || pairs[next] != "" {
 		t.Fatalf("replaced conflicting recovery records with a guess: %v %v", pairs, err)
+	}
+	// Retrying an already deployed image must not select its fallback by accident.
+	retry := map[string]string{"web": a}
+	records, err = f.e.retainBeforeDeploy(target, f.containers, retry, pinned)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.e.finishRetention(target, retry, records, pinned); err != nil {
+		t.Fatal(err)
+	}
+	records, err = f.e.retainedImages()
+	if err != nil || records[key].Images[a] != b || records[key].Images[other] != previous {
+		t.Fatalf("verified retry dropped conflicting recovery records: %v %v", records, err)
+	}
+}
+
+func TestRetentionKeepsEarlierImageUntilRetryVerified(t *testing.T) {
+	f := newFixture(t)
+	current := f.containers[0]
+	target, err := f.e.composeTarget(current)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := target.serviceKey("web")
+	earlier, partial, next := "sha256:"+strings.Repeat("a", 64), "sha256:"+strings.Repeat("c", 64), "sha256:"+strings.Repeat("d", 64)
+	// B retained A before an interrupted rollout left replicas on B and C.
+	pairs := map[string]string{current.Image: earlier, partial: current.Image}
+	if err := f.e.saveState(retentionFile, retention{key: {Images: pairs}}); err != nil {
+		t.Fatal(err)
+	}
+	broken := current
+	broken.ID, broken.Image, broken.State.Status = strings.Repeat("f", 64), partial, "exited"
+	f.containers = append(f.containers, broken)
+	upErr := errors.New("compose up failed")
+	failUp := true
+	f.e.Run = func(ctx context.Context, dir string, out io.Writer, args ...string) error {
+		if failUp && args[0] == "compose" && slices.Contains(args, "up") {
+			return upErr
+		}
+		if args[0] == "image" && args[1] == "inspect" {
+			if args[2] == "--format" {
+				id := f.prepared
+				if args[len(args)-1] == current.Image {
+					id = current.Image
+				}
+				_, err := fmt.Fprintln(out, id)
+				return err
+			}
+			return json.NewEncoder(out).Encode([]map[string]string{{"ID": earlier}})
+		}
+		return f.run(ctx, dir, out, args...)
+	}
+	upgrade := Action{Kind: "container", Operation: "upgrade", ID: broken.ID, Scope: "service"}
+	retry := func(image string) {
+		t.Helper()
+		f.prepared = image
+		if err := f.e.Execute(t.Context(), upgrade, io.Discard); !errors.Is(err, upErr) {
+			t.Fatalf("expected failure at Compose up: %v", err)
+		}
+		restarted := &Engine{Root: f.e.Root, DataDir: f.e.DataDir, Run: f.e.Run}
+		records, err := restarted.retainedImages()
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := records[key].Images
+		if got[current.Image] != earlier || got[partial] != current.Image || got[image] != current.Image {
+			t.Errorf("retry of %s lost a recovery mapping: %v", image, got)
+		}
+		if err := restarted.Execute(t.Context(), Action{Kind: "image", Operation: "delete", ID: earlier, Confirmed: true}, io.Discard); err == nil {
+			t.Error("single cleanup removed the earlier image")
+		}
+		if err := restarted.Execute(t.Context(), Action{Kind: "image", Operation: "delete-unused", ID: "unused", Confirmed: true}, io.Discard); err != nil {
+			t.Fatal(err)
+		}
+	}
+	retry(partial)
+	retry(next)
+	// The last B replica can disappear while C is still unhealthy.
+	f.containers = []inspectContainer{broken}
+	retry(next)
+	for _, call := range f.calls {
+		if call[0] == "image" && call[1] == "rm" {
+			t.Fatalf("cleanup reached Docker before verification: %v", call)
+		}
+	}
+	failUp = false
+	afterUp(f, func() {
+		f.containers[0].Image, f.containers[0].State.Status = next, "running"
+	})
+	if err := f.e.Execute(t.Context(), upgrade, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	records, err := f.e.retainedImages()
+	if err != nil || len(records[key].Images) != 1 || records[key].Images[next] != current.Image {
+		t.Fatalf("wrong protection after verified retry: %v %v", records, err)
+	}
+}
+
+func TestRetentionRejectsChainWithoutSharedFallback(t *testing.T) {
+	f := newFixture(t)
+	a, b := "sha256:"+strings.Repeat("a", 64), f.containers[0].Image
+	c, d := "sha256:"+strings.Repeat("c", 64), "sha256:"+strings.Repeat("d", 64)
+	for _, missing := range []string{"", a, c, d} {
+		if err := f.e.saveState(retentionFile, retention{testID: {Images: map[string]string{d: c, c: b, b: a}, Missing: missing}}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.e.retainedImages(); err == nil {
+			t.Fatalf("accepted unrelated recovery chain with missing image %q", missing)
+		}
 	}
 }
 
@@ -364,6 +475,39 @@ func TestRetentionAfterLastFallbackReplicaIsReplaced(t *testing.T) {
 				t.Fatalf("incorrect recovery protection after retry: %v %v", pairs, err)
 			}
 		})
+	}
+}
+
+func TestRetentionProtectsEarlierImageDuringFreshDeployment(t *testing.T) {
+	f := newFixture(t)
+	current := f.containers[0].Image
+	target, err := f.e.composeTarget(f.containers[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := target.serviceKey("web")
+	missing, earlier := "sha256:"+strings.Repeat("c", 64), "sha256:"+strings.Repeat("d", 64)
+	if err := f.e.saveState(retentionFile, retention{key: {Images: map[string]string{current: missing, missing: earlier}}}); err != nil {
+		t.Fatal(err)
+	}
+	// All replicas recovered, but their immediate fallback is still unavailable.
+	next := "sha256:" + strings.Repeat("e", 64)
+	images := map[string]string{"web": next}
+	pinned := map[string]bool{current: true, missing: false}
+	records, err := f.e.retainBeforeDeploy(target, f.containers, images, pinned)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved, err := f.e.retainedImages()
+	if err != nil || saved[key].Images[next] != current || saved[key].Images[current] != missing || saved[key].Images[missing] != earlier {
+		t.Fatalf("lost a usable recovery image before verification: %v %v", saved, err)
+	}
+	if err := f.e.finishRetention(target, images, records, pinned); err != nil {
+		t.Fatal(err)
+	}
+	saved, err = f.e.retainedImages()
+	if err != nil || len(saved[key].Images) != 1 || saved[key].Images[next] != current {
+		t.Fatalf("did not rotate to the verified recovery image: %v %v", saved, err)
 	}
 }
 
