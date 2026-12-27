@@ -156,6 +156,20 @@ func TestRollbackMixedReplicas(t *testing.T) {
 			if err := f.e.saveState(retentionFile, retention{target.serviceKey("web"): {Name: "web/web", Images: pairs}}); err != nil {
 				t.Fatal(err)
 			}
+			if scenario == "earlier fallback" {
+				next := map[string]string{"web": "sha256:" + strings.Repeat("9", 64)}
+				if _, err := f.e.retainBeforeDeploy(target, f.containers, next, map[string]bool{good: true, a: true}); err != nil {
+					t.Fatal(err)
+				}
+				// If Compose fails after removing the broken replica, only the original remains.
+				records, err := f.e.retainedImages()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if choice := records.target(target, "web", map[string]string{c.ID: good}); choice == nil || choice.ImageID != pairs[good] {
+					t.Fatal("retry lost the original replica's rollback target")
+				}
+			}
 			f.e.Run = func(ctx context.Context, dir string, out io.Writer, args ...string) error {
 				if i := slices.Index(args, "--output"); i >= 0 {
 					return os.WriteFile(args[i+1], []byte(`{"services":{"web":{"image":"example:latest","scale":0}}}`), 0600)
