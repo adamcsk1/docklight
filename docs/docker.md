@@ -415,6 +415,8 @@ If repeated deployments leave replicas on different images, the agent protects t
 
 Once all replicas are healthy on the same local image, a new deployment can use it for recovery. If the previous fallback is still unavailable, the agent marks it as `Missing` and keeps its earlier recovery image protected until the new deployment passes verification. The agent then retains only the working image it replaced.
 
+If a retry moves the service to an image with no recorded fallback, the agent keeps earlier recovery images protected from cleanup across further attempts and restarts. It lists these images under `UntilVerified` when they no longer appear in the rollback mappings. They remain protected until a deployment passes verification with a usable fallback or you release the inactive record. This protection does not make them rollback targets for the new image.
+
 Removing a service does not automatically discard its recovery record. After permanent removal, open **Cleanup > Images**, review the project/service and image IDs, confirm and choose **Release protection**. The agent rechecks the record and service absence, including stopped replicas. A matching project and service name blocks release even when Compose files have moved. Release removes only that record. Other services' protection remains in force, and deleting unused images is a separate action.
 
 The agent reads older records without service names and displays their original keys. If a project has inaccessible Compose files, its records and any unnamed records cannot be released. New records include the project/service name and image mappings. Back up `retained-images.json` before downgrading: older agents cannot read these records and block image operations.
