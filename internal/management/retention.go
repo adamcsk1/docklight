@@ -166,15 +166,20 @@ func (e *Engine) retainedImages() (retention, error) {
 		if !imageIDPattern.MatchString("sha256:"+key) || len(record.Images) == 0 || record.Name != "" && (project == "" || service == "" || strings.Contains(service, "/")) {
 			return nil, errors.New("invalid image retention record")
 		}
-		var fallback string
 		for current, previous := range record.Images {
 			if !imageIDPattern.MatchString(current) || !imageIDPattern.MatchString(previous) || current == previous {
 				return nil, errors.New("invalid retained image ID")
 			}
-			if len(record.Images) > 2 && fallback != "" && fallback != previous {
+		}
+		if len(record.Images) > 2 {
+			// Only the shared fallback may have a different recovery target of its own.
+			pending := make(map[string]bool, len(record.Images))
+			for id := range record.Images {
+				pending[id] = true
+			}
+			if record.sharedFallback(pending) == "" {
 				return nil, errors.New("inconsistent image retention record")
 			}
-			fallback = previous
 		}
 		records[key] = record
 	}
@@ -231,48 +236,36 @@ func (e *Engine) retainBeforeDeploy(t composeTarget, selected []inspectContainer
 		deployed := current[service]
 		record := records[key]
 		record.Name = t.Project + "/" + service
-		if len(deployed) > 1 {
-			common := record.sharedFallback(deployed)
-			// A running replica can still reference an image Docker has discarded.
-			if local, checked := pinned[common]; checked && !local {
-				continue
-			}
-			if common != "" && common != next {
-				record.Images = map[string]string{next: common}
-				for id := range deployed {
-					if id != common {
-						record.Images[id] = common
-					}
-				}
-				records[key] = record
-				changed = true
-			}
+		if len(deployed) == 1 && deployed[next] {
 			continue
 		}
-		var old string
-		for old = range deployed {
-			break
-		}
-		if old == "" || old == next {
-			continue
-		}
-		previous := record.Images[old]
-		candidate := old
-		if unsafe[service] {
-			candidate = previous
-			if local, checked := pinned[candidate]; checked && !local {
-				continue
+		var candidate string
+		if len(deployed) == 1 && !unsafe[service] {
+			for candidate = range deployed {
+				break
 			}
+		} else {
+			candidate = record.sharedFallback(deployed)
 		}
 		if candidate == "" || candidate == next {
+			continue
+		}
+		if local, checked := pinned[candidate]; checked && !local {
 			continue
 		}
 		if !imageIDPattern.MatchString(candidate) {
 			return nil, errors.New("cannot retain invalid image ID")
 		}
+		// A failed retry can leave only the fallback running. Keep its rollback until verification.
+		previous := record.Images[candidate]
 		record.Images = map[string]string{next: candidate}
+		for id := range deployed {
+			if id != candidate {
+				record.Images[id] = candidate
+			}
+		}
 		if previous != "" {
-			record.Images[old] = previous
+			record.Images[candidate] = previous
 		}
 		records[key] = record
 		changed = true

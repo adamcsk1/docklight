@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -268,6 +269,100 @@ func TestRetentionPreservesConflictingReplicaFallbacks(t *testing.T) {
 	pairs := records[key].Images
 	if err != nil || pairs[a] != b || pairs[other] != previous || pairs[next] != "" {
 		t.Fatalf("replaced conflicting recovery records with a guess: %v %v", pairs, err)
+	}
+}
+
+func TestRetentionKeepsEarlierImageUntilRetryVerified(t *testing.T) {
+	f := newFixture(t)
+	current := f.containers[0]
+	target, err := f.e.composeTarget(current)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := target.serviceKey("web")
+	earlier, partial, next := "sha256:"+strings.Repeat("a", 64), "sha256:"+strings.Repeat("c", 64), "sha256:"+strings.Repeat("d", 64)
+	// B retained A before an interrupted rollout left replicas on B and C.
+	pairs := map[string]string{current.Image: earlier, partial: current.Image}
+	if err := f.e.saveState(retentionFile, retention{key: {Images: pairs}}); err != nil {
+		t.Fatal(err)
+	}
+	broken := current
+	broken.ID, broken.Image, broken.State.Status = strings.Repeat("f", 64), partial, "exited"
+	f.containers = append(f.containers, broken)
+	upErr := errors.New("compose up failed")
+	failUp := true
+	f.e.Run = func(ctx context.Context, dir string, out io.Writer, args ...string) error {
+		if failUp && args[0] == "compose" && slices.Contains(args, "up") {
+			return upErr
+		}
+		if args[0] == "image" && args[1] == "inspect" {
+			if args[2] == "--format" {
+				id := f.prepared
+				if args[len(args)-1] == current.Image {
+					id = current.Image
+				}
+				_, err := fmt.Fprintln(out, id)
+				return err
+			}
+			return json.NewEncoder(out).Encode([]map[string]string{{"ID": earlier}})
+		}
+		return f.run(ctx, dir, out, args...)
+	}
+	upgrade := Action{Kind: "container", Operation: "upgrade", ID: broken.ID, Scope: "service"}
+	retry := func(image string) {
+		t.Helper()
+		f.prepared = image
+		if err := f.e.Execute(t.Context(), upgrade, io.Discard); !errors.Is(err, upErr) {
+			t.Fatalf("expected failure at Compose up: %v", err)
+		}
+		restarted := &Engine{Root: f.e.Root, DataDir: f.e.DataDir, Run: f.e.Run}
+		records, err := restarted.retainedImages()
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := records[key].Images
+		if got[current.Image] != earlier || got[partial] != current.Image || got[image] != current.Image {
+			t.Errorf("retry of %s lost a recovery mapping: %v", image, got)
+		}
+		if err := restarted.Execute(t.Context(), Action{Kind: "image", Operation: "delete", ID: earlier, Confirmed: true}, io.Discard); err == nil {
+			t.Error("single cleanup removed the earlier image")
+		}
+		if err := restarted.Execute(t.Context(), Action{Kind: "image", Operation: "delete-unused", ID: "unused", Confirmed: true}, io.Discard); err != nil {
+			t.Fatal(err)
+		}
+	}
+	retry(partial)
+	retry(next)
+	// The last B replica can disappear while C is still unhealthy.
+	f.containers = []inspectContainer{broken}
+	retry(next)
+	for _, call := range f.calls {
+		if call[0] == "image" && call[1] == "rm" {
+			t.Fatalf("cleanup reached Docker before verification: %v", call)
+		}
+	}
+	failUp = false
+	afterUp(f, func() {
+		f.containers[0].Image, f.containers[0].State.Status = next, "running"
+	})
+	if err := f.e.Execute(t.Context(), upgrade, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	records, err := f.e.retainedImages()
+	if err != nil || len(records[key].Images) != 1 || records[key].Images[next] != current.Image {
+		t.Fatalf("wrong protection after verified retry: %v %v", records, err)
+	}
+}
+
+func TestRetentionRejectsChainWithoutSharedFallback(t *testing.T) {
+	f := newFixture(t)
+	a, b := "sha256:"+strings.Repeat("a", 64), f.containers[0].Image
+	c, d := "sha256:"+strings.Repeat("c", 64), "sha256:"+strings.Repeat("d", 64)
+	if err := f.e.saveState(retentionFile, retention{testID: {Images: map[string]string{d: c, c: b, b: a}}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.e.retainedImages(); err == nil {
+		t.Fatal("accepted multiple transitions without one shared fallback")
 	}
 }
 
