@@ -265,10 +265,24 @@ func TestRetentionPreservesConflictingReplicaFallbacks(t *testing.T) {
 		f.containers = append(f.containers, c)
 	}
 	next := "sha256:" + strings.Repeat("f", 64)
-	records, err := f.e.retainBeforeDeploy(target, f.containers, map[string]string{"web": next}, map[string]bool{a: true, b: true, other: true})
+	pinned := map[string]bool{a: true, b: true, other: true}
+	records, err := f.e.retainBeforeDeploy(target, f.containers, map[string]string{"web": next}, pinned)
 	pairs := records[key].Images
 	if err != nil || pairs[a] != b || pairs[other] != previous || pairs[next] != "" {
 		t.Fatalf("replaced conflicting recovery records with a guess: %v %v", pairs, err)
+	}
+	// Retrying an already deployed image must not select its fallback by accident.
+	retry := map[string]string{"web": a}
+	records, err = f.e.retainBeforeDeploy(target, f.containers, retry, pinned)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.e.finishRetention(target, retry, records, pinned); err != nil {
+		t.Fatal(err)
+	}
+	records, err = f.e.retainedImages()
+	if err != nil || records[key].Images[a] != b || records[key].Images[other] != previous {
+		t.Fatalf("verified retry dropped conflicting recovery records: %v %v", records, err)
 	}
 }
 
@@ -358,11 +372,13 @@ func TestRetentionRejectsChainWithoutSharedFallback(t *testing.T) {
 	f := newFixture(t)
 	a, b := "sha256:"+strings.Repeat("a", 64), f.containers[0].Image
 	c, d := "sha256:"+strings.Repeat("c", 64), "sha256:"+strings.Repeat("d", 64)
-	if err := f.e.saveState(retentionFile, retention{testID: {Images: map[string]string{d: c, c: b, b: a}}}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.e.retainedImages(); err == nil {
-		t.Fatal("accepted multiple transitions without one shared fallback")
+	for _, missing := range []string{"", a, c, d} {
+		if err := f.e.saveState(retentionFile, retention{testID: {Images: map[string]string{d: c, c: b, b: a}, Missing: missing}}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.e.retainedImages(); err == nil {
+			t.Fatalf("accepted unrelated recovery chain with missing image %q", missing)
+		}
 	}
 }
 
@@ -459,6 +475,39 @@ func TestRetentionAfterLastFallbackReplicaIsReplaced(t *testing.T) {
 				t.Fatalf("incorrect recovery protection after retry: %v %v", pairs, err)
 			}
 		})
+	}
+}
+
+func TestRetentionProtectsEarlierImageDuringFreshDeployment(t *testing.T) {
+	f := newFixture(t)
+	current := f.containers[0].Image
+	target, err := f.e.composeTarget(f.containers[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := target.serviceKey("web")
+	missing, earlier := "sha256:"+strings.Repeat("c", 64), "sha256:"+strings.Repeat("d", 64)
+	if err := f.e.saveState(retentionFile, retention{key: {Images: map[string]string{current: missing, missing: earlier}}}); err != nil {
+		t.Fatal(err)
+	}
+	// All replicas recovered, but their immediate fallback is still unavailable.
+	next := "sha256:" + strings.Repeat("e", 64)
+	images := map[string]string{"web": next}
+	pinned := map[string]bool{current: true, missing: false}
+	records, err := f.e.retainBeforeDeploy(target, f.containers, images, pinned)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved, err := f.e.retainedImages()
+	if err != nil || saved[key].Images[next] != current || saved[key].Images[current] != missing || saved[key].Images[missing] != earlier {
+		t.Fatalf("lost a usable recovery image before verification: %v %v", saved, err)
+	}
+	if err := f.e.finishRetention(target, images, records, pinned); err != nil {
+		t.Fatal(err)
+	}
+	saved, err = f.e.retainedImages()
+	if err != nil || len(saved[key].Images) != 1 || saved[key].Images[next] != current {
+		t.Fatalf("did not rotate to the verified recovery image: %v %v", saved, err)
 	}
 }
 

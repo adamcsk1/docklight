@@ -74,8 +74,10 @@ func (e *Engine) pinImages(ctx context.Context, t composeTarget, selected []insp
 type retention map[string]retainedService
 
 type retainedService struct {
-	Name   string            `json:",omitempty"` // Also guards release if the Compose paths change.
-	Images map[string]string // Deployed image -> previous working image.
+	Name     string            `json:",omitempty"` // Also guards release if the Compose paths change.
+	Images   map[string]string // Deployed image -> previous working image.
+	Missing  string            `json:",omitempty"` // Unavailable intermediate whose own fallback is still protected.
+	conflict bool              // This deployment could not establish a shared fallback.
 }
 
 func (records retention) inactive(containers []inspectContainer, targets []composeTarget) []InactiveRetention {
@@ -171,13 +173,16 @@ func (e *Engine) retainedImages() (retention, error) {
 				return nil, errors.New("invalid retained image ID")
 			}
 		}
-		if len(record.Images) > 2 {
-			// Only the shared fallback may have a different recovery target of its own.
+		if len(record.Images) > 2 || record.Missing != "" {
+			// Only the shared fallback and its unavailable predecessor may have their own targets.
 			pending := make(map[string]bool, len(record.Images))
 			for id := range record.Images {
 				pending[id] = true
 			}
-			if record.sharedFallback(pending) == "" {
+			delete(pending, record.Missing)
+			common := record.sharedFallback(pending)
+			if common == "" || record.Missing != "" &&
+				(record.Images[common] != record.Missing || record.Images[record.Missing] == "") {
 				return nil, errors.New("inconsistent image retention record")
 			}
 		}
@@ -235,7 +240,6 @@ func (e *Engine) retainBeforeDeploy(t composeTarget, selected []inspectContainer
 		key := t.serviceKey(service)
 		deployed := current[service]
 		record := records[key]
-		record.Name = t.Project + "/" + service
 		if len(deployed) == 1 && deployed[next] {
 			continue
 		}
@@ -247,25 +251,33 @@ func (e *Engine) retainBeforeDeploy(t composeTarget, selected []inspectContainer
 		} else {
 			candidate = record.sharedFallback(deployed)
 		}
-		if candidate == "" || candidate == next {
+		if candidate == "" {
+			if len(record.Images) > 1 {
+				record.conflict = true
+				records[key] = record
+			}
 			continue
 		}
-		if local, checked := pinned[candidate]; checked && !local {
+		if local, checked := pinned[candidate]; candidate == next || checked && !local {
 			continue
 		}
 		if !imageIDPattern.MatchString(candidate) {
 			return nil, errors.New("cannot retain invalid image ID")
 		}
 		// A failed retry can leave only the fallback running. Keep its rollback until verification.
-		previous := record.Images[candidate]
-		record.Images = map[string]string{next: candidate}
+		prior := record.Images
+		record = retainedService{Name: t.Project + "/" + service, Images: map[string]string{next: candidate}}
 		for id := range deployed {
 			if id != candidate {
 				record.Images[id] = candidate
 			}
 		}
-		if previous != "" {
+		if previous := prior[candidate]; previous != "" {
 			record.Images[candidate] = previous
+			if local, checked := pinned[previous]; checked && !local && prior[previous] != "" && record.Images[previous] == "" {
+				record.Missing = previous
+				record.Images[previous] = prior[previous]
+			}
 		}
 		records[key] = record
 		changed = true
@@ -284,10 +296,11 @@ func (e *Engine) finishRetention(t composeTarget, images map[string]string, reco
 		key := t.serviceKey(service)
 		record := records[key]
 		previous := record.Images[next]
-		if local, checked := pinned[previous]; checked && !local {
+		if local, checked := pinned[previous]; record.conflict || checked && !local {
 			continue // Retrying a partial deployment must preserve earlier usable mappings.
 		}
 		if previous != "" && len(record.Images) > 1 {
+			record.Missing = ""
 			record.Images = map[string]string{next: previous}
 			records[key] = record
 			changed = true
