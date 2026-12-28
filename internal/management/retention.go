@@ -27,49 +27,45 @@ func (e *Engine) pinImages(ctx context.Context, t composeTarget, selected []insp
 	if err != nil {
 		return nil, err
 	}
-	pinned := map[string]bool{}
+	var ids []string
 	for _, c := range selected {
-		if _, seen := pinned[c.Image]; seen || c.oneOff() || images[c.Config.Labels[ServiceLabel]] == "" {
+		if !c.oneOff() && images[c.Config.Labels[ServiceLabel]] != "" {
+			ids = append(ids, c.Image)
+		}
+	}
+	// A restored recovery image can have only the mutable tag about to move.
+	for service := range images {
+		ids = append(ids, records[t.serviceKey(service)].protectedImages()...)
+	}
+	pinned := map[string]bool{}
+	for _, id := range ids {
+		if _, seen := pinned[id]; seen {
 			continue
 		}
-		if !imageIDPattern.MatchString(c.Image) {
+		if !imageIDPattern.MatchString(id) {
 			return nil, errors.New("invalid deployed image ID")
 		}
-		tag := retentionTag(c.Image)
+		tag := retentionTag(id)
 		existing, err := e.capture(ctx, "image", "ls", "-q", "--no-trunc", tag)
 		if err != nil {
 			return nil, err
 		}
 		switch strings.TrimSpace(existing) {
-		case c.Image:
+		case id:
 		case "":
-			if err := e.Run(ctx, "", io.Discard, "image", "tag", c.Image, tag); err != nil {
-				// An external build can already have removed the running image.
-				ids, listErr := e.capture(ctx, "image", "ls", "-aq", "--no-trunc")
-				if listErr != nil || slices.Contains(strings.Fields(ids), c.Image) {
-					return nil, fmt.Errorf("cannot retain local image %s: %w", c.Image, err)
+			if err := e.Run(ctx, "", io.Discard, "image", "tag", id, tag); err != nil {
+				local, listErr := e.capture(ctx, "image", "ls", "-aq", "--no-trunc")
+				if listErr != nil || slices.Contains(strings.Fields(local), id) {
+					return nil, fmt.Errorf("cannot retain local image %s: %w", id, err)
 				}
-				fmt.Fprintf(out, "Cannot retain %s: deployed image is no longer in the local image store.\n", c.Image)
-				pinned[c.Image] = false
+				fmt.Fprintf(out, "Cannot retain %s: image is no longer in the local image store.\n", id)
+				pinned[id] = false
 				continue
 			}
 		default:
 			return nil, fmt.Errorf("another image already uses %s", tag)
 		}
-		pinned[c.Image] = true
-	}
-	// A retry can retire other recovery images only if its fallback is still local.
-	for service := range images {
-		record := records[t.serviceKey(service)]
-		if len(record.protectedImages()) < 2 {
-			continue
-		}
-		for _, id := range record.Images {
-			if _, checked := pinned[id]; !checked {
-				local, err := e.localImageID(ctx, id)
-				pinned[id] = err == nil && local == id
-			}
-		}
+		pinned[id] = true
 	}
 	return pinned, nil
 }
@@ -312,7 +308,7 @@ func (e *Engine) retainBeforeDeploy(t composeTarget, selected []inspectContainer
 	return records, nil
 }
 
-func (e *Engine) finishRetention(t composeTarget, images map[string]string, records retention, pinned map[string]bool) error {
+func (e *Engine) finishRetention(ctx context.Context, t composeTarget, images map[string]string, records retention, pinned map[string]bool) error {
 	changed := false
 	for service, next := range images {
 		key := t.serviceKey(service)
@@ -322,6 +318,10 @@ func (e *Engine) finishRetention(t composeTarget, images map[string]string, reco
 			continue // Retrying a partial deployment must preserve earlier usable mappings.
 		}
 		if previous != "" && (len(record.Images) > 1 || len(record.UntilVerified) > 0) {
+			// Preparation and verification can take hours. Keep earlier protection on any doubt.
+			if id, err := e.localImageID(ctx, previous); err != nil || id != previous {
+				continue
+			}
 			records[key] = retainedService{Name: record.Name, Images: map[string]string{next: previous}}
 			changed = true
 		}

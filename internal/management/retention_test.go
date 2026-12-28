@@ -63,6 +63,89 @@ func TestRetentionPinsBeforeReplacingMutableTag(t *testing.T) {
 	}
 }
 
+func TestRetentionRestoredFallbackDuringBuild(t *testing.T) {
+	for _, scenario := range []string{"restored", "lost during verification", "tag conflict"} {
+		t.Run(scenario, func(t *testing.T) {
+			f := newFixture(t)
+			f.buildable = map[string]bool{"web": true}
+			c := &f.containers[0]
+			target, err := f.e.composeTarget(*c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			key := target.serviceKey("web")
+			earlier, restored := "sha256:"+strings.Repeat("a", 64), "sha256:"+strings.Repeat("c", 64)
+			c.State.Status = "exited"
+			f.prepared = "sha256:" + strings.Repeat("d", 64)
+			if err := f.e.saveState(retentionFile, retention{key: {Images: map[string]string{c.Image: restored, restored: earlier}}}); err != nil {
+				t.Fatal(err)
+			}
+			// The fallback was restored under the build's mutable tag alone.
+			pinned, built, available := false, false, true
+			f.e.Run = func(ctx context.Context, dir string, out io.Writer, args ...string) error {
+				switch {
+				case args[0] == "image" && args[1] == "ls" && args[len(args)-1] == retentionTag(restored) && scenario == "tag conflict":
+					_, err := fmt.Fprintln(out, earlier)
+					return err
+				case args[0] == "image" && args[1] == "tag" && args[2] == restored:
+					pinned = !built && args[3] == retentionTag(restored)
+				case args[0] == "buildx":
+					built, available = true, pinned
+				case args[0] == "image" && args[1] == "inspect":
+					if args[2] != "--format" {
+						return json.NewEncoder(out).Encode([]map[string]string{{"ID": earlier}})
+					}
+					id := args[len(args)-1]
+					if id == restored && !available {
+						return errors.New("image no longer local")
+					}
+					_, err := fmt.Fprintln(out, id)
+					return err
+				}
+				return f.run(ctx, dir, out, args...)
+			}
+			afterUp(f, func() {
+				c.Image, c.State.Status = f.prepared, "running"
+				if scenario == "lost during verification" {
+					available = false
+				}
+			})
+			err = f.e.Execute(t.Context(), Action{Kind: "container", Operation: "build", ID: c.ID, Scope: "service"}, io.Discard)
+			if scenario == "tag conflict" {
+				if err == nil || built || pinned {
+					t.Fatalf("conflicting retention tag: built=%v pinned=%v err=%v", built, pinned, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			restarted := &Engine{Root: f.e.Root, DataDir: f.e.DataDir, Run: f.e.Run}
+			records, err := restarted.retainedImages()
+			if err != nil || records[key].Images[f.prepared] != restored {
+				t.Fatalf("wrong fallback after restart: %v %v", records, err)
+			}
+			if scenario == "restored" {
+				if !available || !slices.Equal(records[key].protectedImages(), []string{restored}) {
+					t.Fatalf("build displaced restored fallback: available=%v record=%v", available, records[key])
+				}
+				return
+			}
+			if err := restarted.Execute(t.Context(), Action{Kind: "image", Operation: "delete", ID: earlier, Confirmed: true}, io.Discard); err == nil {
+				t.Error("single cleanup removed the last usable recovery image")
+			}
+			if err := restarted.Execute(t.Context(), Action{Kind: "image", Operation: "delete-unused", ID: "unused", Confirmed: true}, io.Discard); err != nil {
+				t.Fatal(err)
+			}
+			for _, call := range f.calls {
+				if call[0] == "image" && call[1] == "rm" {
+					t.Fatalf("cleanup reached Docker after fallback loss: %v", call)
+				}
+			}
+		})
+	}
+}
+
 func TestRetentionHandlesPreexistingImageLoss(t *testing.T) {
 	for _, scenario := range []string{"missing", "missing with fallback", "still local", "inventory unavailable"} {
 		t.Run(scenario, func(t *testing.T) {
@@ -84,6 +167,10 @@ func TestRetentionHandlesPreexistingImageLoss(t *testing.T) {
 			run := f.e.Run
 			f.e.Run = func(ctx context.Context, dir string, out io.Writer, args ...string) error {
 				if args[0] == "image" {
+					if fallback != "" && (args[1] == "ls" && args[len(args)-1] == retentionTag(fallback) || args[1] == "inspect" && args[len(args)-1] == fallback) {
+						_, err := fmt.Fprintln(out, fallback)
+						return err
+					}
 					switch args[1] {
 					case "tag":
 						return fmt.Errorf("cannot tag image")
@@ -122,6 +209,17 @@ func TestRetentionHandlesPreexistingImageLoss(t *testing.T) {
 	}
 }
 
+func inspectLocalImages(ids ...string) Runner {
+	return func(_ context.Context, _ string, out io.Writer, args ...string) error {
+		id := args[len(args)-1]
+		if args[0] != "image" || args[1] != "inspect" || !slices.Contains(ids, id) {
+			return fmt.Errorf("unexpected image lookup: %v", args)
+		}
+		_, err := fmt.Fprintln(out, id)
+		return err
+	}
+}
+
 func TestRetentionRotationAndFailedDeployment(t *testing.T) {
 	f := newFixture(t)
 	c := &f.containers[0]
@@ -131,6 +229,7 @@ func TestRetentionRotationAndFailedDeployment(t *testing.T) {
 	}
 	key := target.serviceKey("web")
 	first, second, third := c.Image, "sha256:"+strings.Repeat("c", 64), "sha256:"+strings.Repeat("d", 64)
+	f.e.Run = inspectLocalImages(first, second, third)
 	for _, step := range []struct {
 		next, state, want string
 		complete          bool
@@ -149,7 +248,7 @@ func TestRetentionRotationAndFailedDeployment(t *testing.T) {
 			t.Fatal(err)
 		}
 		if step.complete {
-			if err = f.e.finishRetention(target, images, records, pinned); err != nil {
+			if err = f.e.finishRetention(t.Context(), target, images, records, pinned); err != nil {
 				t.Fatal(err)
 			}
 			c.Image = step.next
@@ -277,7 +376,7 @@ func TestRetentionPreservesConflictingReplicaFallbacks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.e.finishRetention(target, retry, records, pinned); err != nil {
+	if err := f.e.finishRetention(t.Context(), target, retry, records, pinned); err != nil {
 		t.Fatal(err)
 	}
 	records, err = f.e.retainedImages()
@@ -432,7 +531,7 @@ func TestRetentionPreservesRecoveryWhenSharedFallbackMissing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.e.finishRetention(target, retry, records, pinned); err != nil {
+	if err := f.e.finishRetention(t.Context(), target, retry, records, pinned); err != nil {
 		t.Fatal(err)
 	}
 	records, err = f.e.retainedImages()
@@ -463,6 +562,9 @@ func TestRetentionAfterLastFallbackReplicaIsReplaced(t *testing.T) {
 			simulateUpgrade(f, f.prepared, "running")
 			run := f.e.Run
 			f.e.Run = func(ctx context.Context, dir string, out io.Writer, args ...string) error {
+				if args[0] == "image" && args[1] == "tag" && args[2] == fallback && scenario != "fallback restored" {
+					return fmt.Errorf("image no longer local")
+				}
 				if args[0] == "image" && args[1] == "inspect" && args[len(args)-1] == fallback {
 					if scenario != "fallback restored" {
 						return fmt.Errorf("image no longer local")
@@ -512,7 +614,7 @@ func TestRetentionProtectsEarlierImageDuringFreshDeployment(t *testing.T) {
 	if err != nil || saved[key].Images[next] != current || saved[key].Images[current] != missing || saved[key].Images[missing] != earlier {
 		t.Fatalf("lost a usable recovery image before verification: %v %v", saved, err)
 	}
-	if err := f.e.finishRetention(target, images, records, pinned); err != nil {
+	if err := f.e.finishRetention(t.Context(), target, images, records, pinned); err != nil {
 		t.Fatal(err)
 	}
 	saved, err = f.e.retainedImages()
@@ -537,6 +639,9 @@ func TestRetentionAfterDisconnectedRetry(t *testing.T) {
 	c.State.Status = "exited"
 	unavailable := map[string]bool{missing: true}
 	f.e.Run = func(ctx context.Context, dir string, out io.Writer, args ...string) error {
+		if args[0] == "image" && args[1] == "tag" && unavailable[args[2]] {
+			return errors.New("image no longer local")
+		}
 		if args[0] == "image" && args[1] == "inspect" {
 			if args[2] != "--format" {
 				return json.NewEncoder(out).Encode([]map[string]string{{"ID": earlier}})
@@ -637,7 +742,7 @@ func TestRetentionRepeatedPartialRollout(t *testing.T) {
 	c.Image, c.ID = partial, strings.Repeat("f", 64)
 	f.containers = append(f.containers, c)
 	prepare(next)
-	restarted := &Engine{DataDir: f.e.DataDir}
+	restarted := &Engine{DataDir: f.e.DataDir, Run: inspectLocalImages(good)}
 	records, err := restarted.retainedImages()
 	pairs := records[key].Images
 	if err != nil || pairs[next] != good || pairs[failed] != good || pairs[partial] != good {
@@ -652,7 +757,7 @@ func TestRetentionRepeatedPartialRollout(t *testing.T) {
 	if err != nil || records[key].Images[next] != good {
 		t.Fatalf("lost fallback with an original replica: %v %v", records, err)
 	}
-	if err := restarted.finishRetention(target, map[string]string{"web": next}, records, map[string]bool{good: true}); err != nil {
+	if err := restarted.finishRetention(t.Context(), target, map[string]string{"web": next}, records, map[string]bool{good: true}); err != nil {
 		t.Fatal(err)
 	}
 	records, err = restarted.retainedImages()

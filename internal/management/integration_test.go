@@ -275,6 +275,18 @@ func TestDockerIntegration(t *testing.T) {
 	if err != nil || len(snapshot.Containers) != 1 || snapshot.Containers[0].Image != project+"_web" || snapshot.Containers[0].Skip == "" {
 		t.Fatalf("implicit local build name exposed to registry checks: %+v %v", snapshot.Containers, err)
 	}
+	// A restored fallback may only have the name that the next build will move.
+	docker("stop", newID)
+	docker("tag", original, project+"_web")
+	docker("image", "rm", "--no-prune", retentionTag(original))
+	writeBuild("three")
+	if err = e.Execute(ctx, Action{Kind: "container", ID: newID, Operation: "build", Scope: "service"}, &output); err != nil {
+		t.Fatalf("retry with restored fallback: %v\n%s", err, output.String())
+	}
+	newID = docker("compose", "-p", project, "-f", file, "ps", "-q", "web")
+	if id, err := e.localImageID(ctx, retentionTag(original)); err != nil || id != original {
+		t.Fatal("retry did not pin the restored fallback before moving its only tag")
+	}
 	if err = os.WriteFile(dockerfile, []byte("FROM alpine:3.23\nRUN exit 1\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
