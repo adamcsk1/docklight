@@ -88,6 +88,7 @@ type Monitor struct {
 	deliveryAfter   string
 	lastRegistry    string
 	versionAfter    map[string]string
+	versionDomains  map[string]map[string]bool
 }
 
 func (m *Monitor) Restore(state State) error {

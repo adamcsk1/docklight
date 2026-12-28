@@ -222,6 +222,52 @@ func TestVersionDiscoveryRotatesThrottledRegistry(t *testing.T) {
 			t.Fatalf("scan %d: limited=%d second=%d other=%d", i, limited.Load(), second.Load(), other.Load())
 		}
 	}
+	// A scan with no successful configured-tag checks must not restart at "one".
+	resolve := m.Resolve
+	for _, status := range []int{http.StatusTooManyRequests, http.StatusServiceUnavailable} {
+		m.Resolve = func(ctx context.Context, image, os, arch, variant string) (string, error) {
+			if registryDomain(image) == "a.example" {
+				return "", RegistryHTTPError{Status: status}
+			}
+			return resolve(ctx, image, os, arch, variant)
+		}
+		before, first := second.Load(), limited.Load()
+		if err := m.Check(t.Context(), time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		if second.Load() != before || limited.Load() != first {
+			t.Fatal("attempted discovery after a failed configured-tag check")
+		}
+		m.Resolve = resolve
+		if err := m.Check(t.Context(), time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		if second.Load() != before+1 {
+			t.Fatalf("HTTP %d reset the registry cursor; second image was skipped", status)
+		}
+	}
+	before := second.Load()
+	version := snapshot.Version
+	snapshot.Version = 0
+	for range 2 {
+		if err := m.Check(t.Context(), time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	snapshot.Version = version
+	if err := m.Check(t.Context(), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if second.Load() != before+1 {
+		t.Fatal("unavailable agent snapshot reset the registry cursor")
+	}
+	snapshot.Containers = snapshot.Containers[2:]
+	if err := m.Check(t.Context(), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := m.versionAfter["a.example"]; ok {
+		t.Fatal("kept a cursor for a removed registry")
+	}
 }
 
 func TestScheduledVersionDiscoveryRotatesBudget(t *testing.T) {
