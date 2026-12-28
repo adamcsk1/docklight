@@ -403,7 +403,7 @@ After an update finishes, the agent saves its helper logs in the job result, the
 
 ### Image retention
 
-Before pulling or building, the agent gives each selected local image a `docklight-retained:<image-id>` tag so that replacing a mutable tag cannot discard the previous build. This local alias can also appear after a failed or no-op operation. It does not duplicate layers or publish anything. Reserve the `docklight-retained` repository for the agent.
+Before pulling or building, the agent gives each selected service's deployed and protected local images a `docklight-retained:<image-id>` tag. This also protects a restored recovery image whose only tag is about to move. The local alias can appear after a failed or no-op operation. It does not duplicate layers or publish anything. Reserve the `docklight-retained` repository for the agent.
 
 If an external build has already removed the deployed image from the local store, the agent reports the missing image and continues with any earlier recovery target. If the image is still local but cannot be tagged, or the agent cannot verify its absence, deployment stops before the pull or build.
 
@@ -411,7 +411,7 @@ Before Upgrade or Build replaces a service image, the agent records its previous
 
 Single-image and bulk cleanup both honor these records across agent restarts. Keep the agent data volume persistent. This protects against Docklight cleanup only: external Docker image removal or pruning can still delete a retained image. Retention uses disk space on the agent host; it does not copy image layers or back up volumes.
 
-If repeated deployments leave replicas on different images, the agent protects their shared working fallback and that fallback's own recovery image until a retry passes verification. A failed retry leaves both images protected from cleanup, even after an agent restart. If the replicas have conflicting recovery targets or Docker cannot find their shared fallback, the agent preserves the existing records even if the retry succeeds.
+If repeated deployments leave replicas on different images, the agent protects their shared working fallback and that fallback's own recovery image until a retry passes verification. A failed retry leaves both images protected from cleanup, even after an agent restart. After verification, the agent checks that the fallback is still local before releasing earlier protection. If the replicas have conflicting recovery targets or Docker cannot find their shared fallback, the agent preserves the existing records even if the retry succeeds.
 
 Once all replicas are healthy on the same local image, a new deployment can use it for recovery. If the previous fallback is still unavailable, the agent marks it as `Missing` and keeps its earlier recovery image protected until the new deployment passes verification. The agent then retains only the working image it replaced.
 
@@ -435,7 +435,7 @@ The agent recreates the service with that exact image and the existing replica c
 
 Set `IMAGE_VERSIONS_ENABLED=true` alongside `IMAGE_UPDATES_ENABLED=true` on the coordinating UI to check for newer stable tags after scheduled and manual image checks. The UI considers full semantic versions such as `1.2.3` and `v1.2.3` separately. It skips moving aliases, digest pins and local images. Suggestions require matching platform metadata. The UI skips discovery for 32-bit ARM images with no known variant. Both configured-tag checks and discovery treat omitted ARM64 and AMD64 variants as `v8` and `v1`, respectively. Suggestions indicate platform compatibility, not application or data compatibility.
 
-The UI lists at most four pages and 2,000 tags per lookup. Pagination and redirects must stay on the same HTTPS repository tag list. The UI probes up to five candidates in descending version order, with a 15-second deadline per lookup, 32 lookup attempts and one minute total per scan. Scheduled scans rotate between registries and resume after the last attempted image and platform within each registry. Manual checks do not change this order. Incomplete discovery does not invalidate configured-tag checks.
+The UI lists at most four pages and 2,000 tags per lookup. Pagination and redirects must stay on the same HTTPS repository tag list. The UI probes up to five candidates in descending version order, with a 15-second deadline per lookup, 32 lookup attempts and one minute total per scan. Scheduled scans rotate between registries and resume after the last attempted image and platform within each registry. The UI keeps that position through temporary registry failures and missing agent snapshots. Manual checks do not change this order. Incomplete discovery does not invalidate configured-tag checks.
 
 **Cleanup > Images** shows separate suggestions for each deployed platform, even when replicas share the same image index. A **Newer tag** suggestion is advisory: review release notes and change the Compose tag yourself. Upgrade, update counts and notifications still refer to the configured tag.
 

@@ -317,7 +317,7 @@ func (e *Engine) Execute(ctx context.Context, a Action, out io.Writer) error {
 			delete(retained, t.serviceKey(services[0]))
 			return e.saveState(retentionFile, retained)
 		}
-		return e.finishRetention(t, images, retained, pinned)
+		return e.finishRetention(ctx, t, images, retained, pinned)
 	}
 	return errors.New("unsupported action")
 }

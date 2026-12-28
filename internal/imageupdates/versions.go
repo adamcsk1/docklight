@@ -135,15 +135,22 @@ func (m *Monitor) discoverVersions(ctx context.Context, state State, selected []
 		targets []target
 	}
 	byImage := map[string]*lookup{}
+	domainsByHost := map[string]map[string]bool{}
 	var queue []string
 	for _, source := range m.Sources {
-		host := state.Hosts[source.ID]
-		if host.Error != "" || selected != nil && !slices.Contains(selected, source.ID) {
+		if selected != nil && !slices.Contains(selected, source.ID) {
 			continue
 		}
+		host := state.Hosts[source.ID]
+		if host.Error != "" {
+			// A missing snapshot cannot tell us which registries the host stopped using.
+			domainsByHost[source.ID] = m.versionDomains[source.ID]
+			continue
+		}
+		domainsByHost[source.ID] = map[string]bool{}
 		for i := range host.Results {
 			result := &host.Results[i]
-			if result.Status != "available" && result.Status != "current" {
+			if result.Status == "untracked" {
 				continue
 			}
 			// No candidate can be verified without the deployed 32-bit ARM variant.
@@ -152,6 +159,11 @@ func (m *Monitor) discoverVersions(ctx context.Context, state State, selected []
 			}
 			ref, err := name.NewTag(result.Image, name.WeakValidation)
 			if err != nil || ref.Context().Registry.Scheme() != "https" || tagVersion(ref.TagStr()) == "" {
+				continue
+			}
+			// A failed configured-tag check still identifies a registry in use.
+			domainsByHost[source.ID][ref.Context().RegistryStr()] = true
+			if result.Status != "available" && result.Status != "current" {
 				continue
 			}
 			key := ref.Name() + "\x00" + result.Platform()
@@ -177,12 +189,17 @@ func (m *Monitor) discoverVersions(ctx context.Context, state State, selected []
 			}
 			groups[domain] = append(groups[domain], key)
 		}
+		m.versionDomains = domainsByHost
 		previous := m.versionAfter
 		m.versionAfter = make(map[string]string, len(domains))
+		for _, known := range domainsByHost {
+			for domain := range known {
+				m.versionAfter[domain] = previous[domain]
+			}
+		}
 		queue = queue[:0]
 		for _, domain := range rotateAfter(domains, m.lastRegistry) {
-			m.versionAfter[domain] = previous[domain]
-			queue = append(queue, rotateAfter(groups[domain], previous[domain])...)
+			queue = append(queue, rotateAfter(groups[domain], m.versionAfter[domain])...)
 		}
 	}
 	lookups := 0
