@@ -401,7 +401,7 @@ After an update finishes, the agent saves its helper logs in the job result, the
 
 ### Image retention
 
-Before pulling or building, the agent gives each selected local image a `docklight-retained:<image-id>` tag so that replacing a mutable tag cannot discard the previous build. This local alias can also appear after a failed or no-op operation. It does not duplicate layers or publish anything. Reserve the `docklight-retained` repository for the agent.
+Before pulling or building, the agent gives each selected service's deployed and protected local images a `docklight-retained:<image-id>` tag. This also protects a restored recovery image whose only tag is about to move. The local alias can appear after a failed or no-op operation. It does not duplicate layers or publish anything. Reserve the `docklight-retained` repository for the agent.
 
 If an external build has already removed the deployed image from the local store, the agent reports the missing image and continues with any earlier recovery target. If the image is still local but cannot be tagged, or the agent cannot verify its absence, deployment stops before the pull or build.
 
@@ -409,7 +409,7 @@ Before Upgrade or Build replaces a service image, the agent records its previous
 
 Single-image and bulk cleanup both honor these records across agent restarts. Keep the agent data volume persistent. This protects against Docklight cleanup only: external Docker image removal or pruning can still delete a retained image. Retention uses disk space on the agent host; it does not copy image layers or back up volumes.
 
-If repeated deployments leave replicas on different images, the agent protects their shared working fallback and that fallback's own recovery image until a retry passes verification. A failed retry leaves both images protected from cleanup, even after an agent restart. If the replicas have conflicting recovery targets or Docker cannot find their shared fallback, the agent preserves the existing records even if the retry succeeds.
+If repeated deployments leave replicas on different images, the agent protects their shared working fallback and that fallback's own recovery image until a retry passes verification. A failed retry leaves both images protected from cleanup, even after an agent restart. After verification, the agent checks that the fallback is still local before releasing earlier protection. If the replicas have conflicting recovery targets or Docker cannot find their shared fallback, the agent preserves the existing records even if the retry succeeds.
 
 Once all replicas are healthy on the same local image, a new deployment can use it for recovery. If the previous fallback is still unavailable, the agent marks it as `Missing` and keeps its earlier recovery image protected until the new deployment passes verification. The agent then retains only the working image it replaced.
 
