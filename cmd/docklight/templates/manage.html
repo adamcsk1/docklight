@@ -129,6 +129,8 @@
             {{else}}<p class="muted">Update unavailable: Compose files not mounted.</p>{{end}}
           {{else}}
             {{$restart := and $.Inventory.Capabilities.Restart (eq .State "running") (not .AutoRemove) (not .InfiniteStopTimeout)}}
+            {{$deploy := and .ComposeAvailable (not .OneOff)}}
+            {{if .OneOff}}<p class="form-hint">Select a service replica to recreate, upgrade or build.</p>{{end}}
             {{if .AutoRemove}}<p class="form-hint">Restart unavailable: Docker removes this container and its unused anonymous volumes on exit (--rm).</p>
             {{else if .InfiniteStopTimeout}}<p class="form-hint">Restart unavailable: Docker could wait indefinitely for shutdown. Set a finite --stop-timeout.</p>{{end}}
             {{if .ComposeAvailable}}
@@ -144,13 +146,13 @@
               <button class="button button-primary" name="operation" value="start" type="submit" formnovalidate aria-label="Start {{.Name}}" {{if .ComposeAvailable}}aria-describedby="scope-{{.ID}}"{{end}}>Start</button>
               <button class="button" name="operation" value="stop" type="submit" formnovalidate aria-label="Stop {{.Name}}" {{if .ComposeAvailable}}aria-describedby="scope-{{.ID}}"{{end}}>Stop</button>
               {{if $restart}}<button class="button" name="operation" value="restart" {{if .OneOff}}data-container-only{{end}} type="submit" formnovalidate aria-label="Restart {{.Name}}" {{if .ComposeAvailable}}aria-describedby="scope-{{.ID}}"{{end}}>Restart</button>{{end}}
-              {{if .ComposeAvailable}}<button class="button button-secondary" name="operation" value="upgrade" data-compose="{{if .Buildable}}stack{{end}}" type="submit" formnovalidate aria-label="Upgrade {{if .Buildable}}registry services in stack {{.Project}}{{else}}{{.Name}}{{end}}" aria-describedby="scope-{{.ID}}">Upgrade</button>{{end}}
+              {{if $deploy}}<button class="button button-secondary" name="operation" value="upgrade" data-compose="{{if .Buildable}}stack{{end}}" type="submit" formnovalidate aria-label="Upgrade {{if .Buildable}}registry services in stack {{.Project}}{{else}}{{.Name}}{{end}}" aria-describedby="scope-{{.ID}}">Upgrade</button>{{end}}
             </div>
             <details class="secondary-actions"><summary aria-label="More actions for {{.Name}}">More actions</summary>
             <div class="actions">
               {{if $.Inventory.Capabilities.Logs}}<a class="button" href="{{$.Base}}/logs?host={{$.HostID}}&amp;id={{.ID}}" data-view-logs="{{.Name}}" aria-label="View logs for {{.Name}}">View logs</a>{{end}}
-              {{if .ComposeAvailable}}<button class="button" name="operation" value="recreate" data-compose type="submit" formnovalidate aria-label="Recreate {{.Name}}" aria-describedby="scope-{{.ID}}">Recreate</button>{{end}}
-              {{if .Buildable}}<button class="button button-secondary" name="operation" value="build" data-compose type="submit" formnovalidate aria-label="Build {{.Name}}" {{if .ComposeAvailable}}aria-describedby="scope-{{.ID}}"{{end}}>Build</button>{{end}}
+              {{if $deploy}}<button class="button" name="operation" value="recreate" data-compose type="submit" formnovalidate aria-label="Recreate {{.Name}}" aria-describedby="scope-{{.ID}}">Recreate</button>{{end}}
+              {{if and $deploy .Buildable}}<button class="button button-secondary" name="operation" value="build" data-compose type="submit" formnovalidate aria-label="Build {{.Name}}" aria-describedby="scope-{{.ID}}">Build</button>{{end}}
             </div>
             <div class="delete-action">
               {{$stopped := or (eq .State "exited") (eq .State "created") (eq .State "dead")}}

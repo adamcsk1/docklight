@@ -166,6 +166,19 @@ func presentationApp(t *testing.T, uniqueJobs ...bool) (*App, chan management.Ac
 	return a, actions
 }
 
+func TestOneOffHasNoDeploymentActions(t *testing.T) {
+	a := newTestApp(t)
+	inv := management.Inventory{Containers: []management.Container{
+		{ID: "task", Name: "task", Project: "app", Service: "web", OneOff: true, ComposeAvailable: true, Buildable: true},
+	}}
+	w := httptest.NewRecorder()
+	a.render(w, httptest.NewRequest("GET", "/", nil), "inventory", PageData{Inventory: inv, ContainerGroups: groupContainers(inv.Containers)})
+	body := w.Body.String()
+	if !strings.Contains(body, `aria-label="Start task"`) || strings.Contains(body, "data-compose") {
+		t.Fatal("one-off tasks must have ordinary controls only")
+	}
+}
+
 func TestRestartUnavailableForUnsafeTargets(t *testing.T) {
 	a := newTestApp(t)
 	inv := management.Inventory{Capabilities: management.Capabilities{Restart: true}, Containers: []management.Container{

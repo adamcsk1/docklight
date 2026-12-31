@@ -233,7 +233,7 @@ volumes:
 		if len(csrf) != 2 {
 			t.Fatal("missing CSRF token")
 		}
-		// Hold real Compose pull at the registry until the UI process has been killed.
+		// Hold the image pull at the registry until the UI process has been killed.
 		must("pause", "docklight-e2e-registry")
 		t.Cleanup(func() { _, _ = remote("unpause", "docklight-e2e-registry") })
 		id := uuid.NewString()

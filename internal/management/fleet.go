@@ -45,7 +45,7 @@ func (e *Engine) fleetSnapshot(ctx context.Context) (FleetSnapshot, error) {
 	for _, c := range containers {
 		labels := c.Config.Labels
 		snapshot.Containers = append(snapshot.Containers, FleetContainer{
-			ID: c.ID, Name: strings.TrimPrefix(c.Name, "/"), Image: c.Config.Image, ImageID: c.Image,
+			ID: c.ID, Name: strings.TrimPrefix(c.Name, "/"), Image: c.imageReference(), ImageID: c.Image,
 			Project: labels[ProjectLabel], Service: labels[ServiceLabel], State: c.State.Status,
 			OneOff: c.oneOff(), Diagnostics: c.diagnostics(),
 			Excluded: labels[RoleLabel] == "updater" || strings.EqualFold(labels["io.docklight.monitor"], "false"),
