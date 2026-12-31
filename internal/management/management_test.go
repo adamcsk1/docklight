@@ -80,6 +80,9 @@ func (f *fixture) run(ctx context.Context, dir string, out io.Writer, args ...st
 		return write(f.containers)
 	}
 	if len(args) > 1 && args[1] == "ls" {
+		if args[0] == "image" && strings.HasPrefix(args[len(args)-1], "docklight-retained:") {
+			return nil
+		}
 		_, err := io.WriteString(out, "unused used")
 		return err
 	}
@@ -461,6 +464,9 @@ func TestUnusedDeletionAndStoppedContainerPreserveVolumes(t *testing.T) {
 				t.Fatal(err)
 			}
 			want := []string{kind, "rm", id}
+			if kind == "image" {
+				want = []string{kind, "rm", "--no-prune", id}
+			}
 			got := f.calls[len(f.calls)-1]
 			if !reflect.DeepEqual(got, want) {
 				t.Fatalf("got %v want %v", got, want)

@@ -155,15 +155,15 @@ func (s *Server) imageUpdates(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) save(j *storedJob) error {
-	return s.saveState("job-"+j.ID+".json", j)
+	return s.Engine.saveState("job-"+j.ID+".json", j)
 }
 
-func (s *Server) saveState(name string, value any) error {
+func (e *Engine) saveState(name string, value any) error {
 	b, err := json.Marshal(value)
 	if err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(s.Engine.DataDir, ".job-*.tmp")
+	f, err := os.CreateTemp(e.DataDir, ".job-*.tmp")
 	if err != nil {
 		return err
 	}
@@ -179,12 +179,12 @@ func (s *Server) saveState(name string, value any) error {
 	if err = f.Close(); err != nil {
 		return err
 	}
-	if err = os.Rename(f.Name(), filepath.Join(s.Engine.DataDir, name)); err != nil {
+	if err = os.Rename(f.Name(), filepath.Join(e.DataDir, name)); err != nil {
 		return err
 	}
 	if runtime.GOOS != "windows" {
 		// Commit the directory entry before allowing a destructive operation.
-		dir, err := os.Open(s.Engine.DataDir)
+		dir, err := os.Open(e.DataDir)
 		if err != nil {
 			return err
 		}

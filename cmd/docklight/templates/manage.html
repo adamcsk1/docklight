@@ -56,6 +56,7 @@
 {{$readOnly := or .Blocked .Error}}
 <div data-inventory data-inventory-url="{{.Base}}/inventory?host={{.HostID}}&amp;view={{.View}}" data-agent-commit="{{.AgentCommit}}" data-ui-commit="{{.UICommit}}" data-containers="{{len .Inventory.Containers}}" data-resources="{{len .Inventory.Resources}}">
 {{if ne .View "maintenance"}}<p class="form-hint" data-image-update-summary>{{.UpdatesSummary}}</p>{{end}}
+{{with .Inventory.RetentionError}}<p role="alert">Image retention unavailable: {{.}}. Restore the agent's retention file before upgrading, building or removing images.</p>{{end}}
 <section class="resource-section" id="containers" aria-labelledby="containers-title" {{if .View}}hidden{{end}}>
   <div class="section-head"><h2 id="containers-title" tabindex="-1">Containers</h2><span class="badge">{{len .Inventory.Containers}} total</span></div>
    <p class="form-hint">Recreate preserves exact current images. Upgrade pulls registry images only. Build compiles local images, then deploys only after success. Stop containers before deletion; volumes and Compose files are preserved.</p>
@@ -146,13 +147,13 @@
               <button class="button button-primary" name="operation" value="start" type="submit" formnovalidate aria-label="Start {{.Name}}" {{if .ComposeAvailable}}aria-describedby="scope-{{.ID}}"{{end}}>Start</button>
               <button class="button" name="operation" value="stop" type="submit" formnovalidate aria-label="Stop {{.Name}}" {{if .ComposeAvailable}}aria-describedby="scope-{{.ID}}"{{end}}>Stop</button>
               {{if $restart}}<button class="button" name="operation" value="restart" {{if .OneOff}}data-container-only{{end}} type="submit" formnovalidate aria-label="Restart {{.Name}}" {{if .ComposeAvailable}}aria-describedby="scope-{{.ID}}"{{end}}>Restart</button>{{end}}
-              {{if $deploy}}<button class="button button-secondary" name="operation" value="upgrade" data-compose="{{if .Buildable}}stack{{end}}" type="submit" formnovalidate aria-label="Upgrade {{if .Buildable}}registry services in stack {{.Project}}{{else}}{{.Name}}{{end}}" aria-describedby="scope-{{.ID}}">Upgrade</button>{{end}}
+              {{if and $deploy (not $.Inventory.RetentionError)}}<button class="button button-secondary" name="operation" value="upgrade" data-compose="{{if .Buildable}}stack{{end}}" type="submit" formnovalidate aria-label="Upgrade {{if .Buildable}}registry services in stack {{.Project}}{{else}}{{.Name}}{{end}}" aria-describedby="scope-{{.ID}}">Upgrade</button>{{end}}
             </div>
             <details class="secondary-actions"><summary aria-label="More actions for {{.Name}}">More actions</summary>
             <div class="actions">
               {{if $.Inventory.Capabilities.Logs}}<a class="button" href="{{$.Base}}/logs?host={{$.HostID}}&amp;id={{.ID}}" data-view-logs="{{.Name}}" aria-label="View logs for {{.Name}}">View logs</a>{{end}}
               {{if $deploy}}<button class="button" name="operation" value="recreate" data-compose type="submit" formnovalidate aria-label="Recreate {{.Name}}" aria-describedby="scope-{{.ID}}">Recreate</button>{{end}}
-              {{if and $deploy .Buildable}}<button class="button button-secondary" name="operation" value="build" data-compose type="submit" formnovalidate aria-label="Build {{.Name}}" aria-describedby="scope-{{.ID}}">Build</button>{{end}}
+              {{if and $deploy .Buildable (not $.Inventory.RetentionError)}}<button class="button button-secondary" name="operation" value="build" data-compose type="submit" formnovalidate aria-label="Build {{.Name}}" aria-describedby="scope-{{.ID}}">Build</button>{{end}}
             </div>
             <div class="delete-action">
               {{$stopped := or (eq .State "exited") (eq .State "created") (eq .State "dead")}}
@@ -179,6 +180,17 @@
 <section class="resource-section" id="{{.Kind}}s" aria-labelledby="{{.Kind}}s-title" {{if ne $.View "cleanup"}}hidden{{end}}>
   <div class="section-head"><h2 id="{{.Kind}}s-title">{{.Title}}</h2><span class="badge">{{len .Items}} total</span></div>
   <p class="form-hint">Referenced resources are read-only, including references from stopped containers.{{if eq .Kind "volume"}} Deleting an unused volume permanently destroys its data.{{end}}</p>
+  {{if and (eq .Kind "image") (not $readOnly) (not $.Inventory.RetentionError)}}
+  {{range $.Inventory.InactiveRetention}}
+  <form class="cleanup-actions" method="post" action="{{$.Base}}/action" aria-label="Release recovery record for {{.Name}}">
+    {{template "mutation_fields" $}}{{template "request_id" $}}
+    <input type="hidden" name="host" value="{{$.HostID}}"><input type="hidden" name="kind" value="retention"><input type="hidden" name="id" value="{{.ID}}"><input type="hidden" name="operation" value="release">
+    <p class="form-hint resource-break" id="recovery-{{.ID}}">No replicas found for <strong>{{.Name}}</strong>. Retained images: {{range $i, $image := .Images}}{{if $i}}, {{end}}{{$image}}{{end}}. Release only if the service was removed permanently. This removes its rollback protection without deleting images.</p>
+    <label class="switch-label"><input type="checkbox" name="confirmed" value="yes" required aria-describedby="recovery-{{.ID}}"><span>Confirm release of this recovery record</span></label>
+    <button class="button button-danger" type="submit" aria-describedby="recovery-{{.ID}}">Release protection</button>
+  </form>
+  {{end}}
+  {{end}}
   {{if not $readOnly}}<form class="cleanup-actions" method="post" action="{{$.Base}}/action" aria-label="Remove all unused {{.Title}}">
     {{template "mutation_fields" $}}{{template "request_id" $}}
     <input type="hidden" name="host" value="{{$.HostID}}"><input type="hidden" name="kind" value="{{.Kind}}"><input type="hidden" name="id" value="unused"><input type="hidden" name="operation" value="delete-unused">
@@ -193,7 +205,7 @@
     {{range .Items}}
     <article class="resource-row resource-row-cleanup" role="row">
       <div role="cell" class="resource-break"><span class="cell-label" aria-hidden="true">name</span><strong>{{.Name}}</strong>{{if ne .ID .Name}}<p class="muted resource-id">{{.ID}}</p>{{end}}{{if eq .Kind "image"}}{{range index $.ResourceUpdates .ID}}{{template "image_update" .}}{{end}}{{end}}</div>
-      <div role="cell" class="resource-users"><span class="cell-label" aria-hidden="true">used by</span>{{range .UsedBy}}<span class="resource-break">{{.}}</span>{{else}}<span class="badge badge-unused">unused</span>{{end}}{{if .Protected}}<span class="muted">protected resource</span>{{end}}</div>
+      <div role="cell" class="resource-users"><span class="cell-label" aria-hidden="true">used by</span>{{range .UsedBy}}<span class="resource-break">{{.}}</span>{{else}}{{if not .Protected}}<span class="badge badge-unused">unused</span>{{end}}{{end}}{{if .Protected}}<span class="muted">{{if and (eq .Kind "image") (not $.Inventory.RetentionError)}}retained for rollback{{else}}protected resource{{end}}</span>{{end}}</div>
       <div role="cell"><span class="cell-label" aria-hidden="true">actions</span>
         {{if or .UsedBy .Protected $readOnly}}<span class="badge badge-muted">read-only</span>{{else}}
         <form class="cleanup-actions" method="post" action="{{$.Base}}/action" aria-label="Delete {{.Kind}} {{.Name}}">

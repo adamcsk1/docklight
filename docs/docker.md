@@ -398,6 +398,28 @@ Keep `BUILDX_CONFIG: /data/buildx` in both local and remote agent environments. 
 
 After an update finishes, the agent saves its helper logs in the job result, then removes the exited helper so old images can become unused. If cleanup fails or no client reconnects to collect the result, inspect the helper manually (`docker logs docklight-update-...`, then `docker rm docklight-update-...` after it exits). Helpers have `io.docklight.role=updater` and are protected from ordinary Docklight deletion. Cleanup verifies ownership labels and never force-removes a helper.
 
+### Image retention
+
+Before pulling or building, the agent gives each selected service's deployed and protected local images a `docklight-retained:<image-id>` tag. This also protects a restored recovery image whose only tag is about to move. The local alias can appear after a failed or no-op operation. It does not duplicate layers or publish anything. Reserve the `docklight-retained` repository for the agent.
+
+If an external build has already removed the deployed image from the local store, the agent reports the missing image and continues with any earlier recovery target. If the image is still local but cannot be tagged, or the agent cannot verify its absence, deployment stops before the pull or build.
+
+Before Upgrade or Build replaces a service image, the agent records its previous local image ID in `/data/retained-images.json`. Replicas must be running, healthy when checked, and on the same image. An unhealthy deployment cannot replace a known working recovery target. No-op upgrades and recreations do not rotate it. The agent retains one previous image per Compose service after verification. During an interrupted deployment, it can also protect the earlier target until the outcome is verified. Once superseded and unused, an image and its local alias are eligible for explicit cleanup.
+
+Single-image and bulk cleanup both honor these records across agent restarts. Keep the agent data volume persistent. This protects against Docklight cleanup only: external Docker image removal or pruning can still delete a retained image. Retention uses disk space on the agent host; it does not copy image layers or back up volumes.
+
+If repeated deployments leave replicas on different images, the agent protects their shared working fallback and that fallback's own recovery image until a retry passes verification. A failed retry leaves both images protected from cleanup, even after an agent restart. After verification, the agent checks that the fallback is still local before releasing earlier protection. If the replicas have conflicting recovery targets or Docker cannot find their shared fallback, the agent preserves the existing records even if the retry succeeds.
+
+Once all replicas are healthy on the same local image, a new deployment can use it for recovery. If the previous fallback is still unavailable, the agent marks it as `Missing` and keeps its earlier recovery image protected until the new deployment passes verification. The agent then retains only the working image it replaced.
+
+If a retry moves the service to an image with no recorded fallback, the agent keeps earlier recovery images protected from cleanup across further attempts and restarts. It lists these images under `UntilVerified` when they no longer appear in the rollback mappings. They remain protected until a deployment passes verification with a usable fallback or you release the inactive record. This protection does not make them rollback targets for the new image.
+
+Removing a service does not automatically discard its recovery record. After permanent removal, open **Cleanup > Images**, review the project/service and image IDs, confirm and choose **Release protection**. The agent rechecks the record and service absence, including stopped replicas. A matching project and service name blocks release even when Compose files have moved. Release removes only that record. Other services' protection remains in force, and deleting unused images is a separate action.
+
+The agent reads older records without service names and displays their original keys. If a project has inaccessible Compose files, its records and any unnamed records cannot be released. New records include the project/service name and image mappings. Back up `retained-images.json` before downgrading: older agents cannot read these records and block image operations.
+
+If the retention file is unreadable or damaged, the agent blocks image removal and image replacement. Other resources stay visible. Stop the agent and restore `retained-images.json` from a known good backup before retrying.
+
 ## Image update detection and notifications
 
 Image checks are **disabled by default**. Enable them only on the coordinating UI that has one `master: true` host in `hosts.yml`. No extra container is required. The UI queries every configured agent (including the master host) through authenticated `GET /v1/image-updates`, then checks registries itself. Child agents do not schedule checks, contact registries for detection, or send notifications. Upgrade both the UI and agents; older or unreachable agents show unknown status rather than current status. Master ownership must have been verified recently and no master conflict may be present before checks or delivery start.

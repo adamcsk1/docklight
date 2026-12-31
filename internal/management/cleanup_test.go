@@ -125,10 +125,11 @@ func TestDeleteUnusedSafetyAndResults(t *testing.T) {
 						return json.NewEncoder(out).Encode(items)
 					}
 					if len(args) > 1 && args[1] == "rm" {
-						if args[0] != kind || len(args) != 3 {
+						if args[0] != kind || (kind != "image" && len(args) != 3) || (kind == "image" && (len(args) != 4 || args[2] != "--no-prune")) {
 							t.Fatalf("unsafe delete: %v", args)
 						}
-						removed = append(removed, args[2])
+						id := args[len(args)-1]
+						removed = append(removed, id)
 						if scenario.name == "cancel-during-delete" {
 							cancel()
 							return ctx.Err()
@@ -136,7 +137,7 @@ func TestDeleteUnusedSafetyAndResults(t *testing.T) {
 						if scenario.name == "cancel-between-deletes" {
 							cancel()
 						}
-						if scenario.name == "partial-failure" && args[2] == "a" {
+						if scenario.name == "partial-failure" && id == "a" {
 							return errors.New("Docker refused removal")
 						}
 						return nil
