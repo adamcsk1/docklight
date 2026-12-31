@@ -29,6 +29,7 @@ func presentationApp(t *testing.T, uniqueJobs ...bool) (*App, chan management.Ac
 				},
 				Diagnostics: &management.ContainerDiagnostics{Health: "unhealthy", RestartCount: 8, StartedAt: time.Now().Add(-25 * time.Hour)}},
 			{ID: "stopped-id", Name: "web-stopped", Image: "local-worker:latest", State: "exited", Project: "web", Service: "worker", ComposeAvailable: true, Buildable: true,
+				Rollback:    &management.RollbackTarget{ImageID: "sha256:" + strings.Repeat("b", 64), Selection: strings.Repeat("c", 64)},
 				Diagnostics: &management.ContainerDiagnostics{ExitCode: new(137), OOMKilled: true, FinishedAt: time.Date(2026, 1, 2, 3, 30, 0, 0, time.UTC)}},
 			{ID: "agent-id", Name: "docklight-agent", Image: "ghcr.io/adamcsk1/docklight-agent:latest", State: "running", Project: "docklight", Service: "agent", Protected: true, ComposeAvailable: true, Diagnostics: &management.ContainerDiagnostics{Health: "healthy"}},
 			{ID: "ui-1", Name: "docklight-ui-1", Image: "docklight:latest", State: "running", Project: "docklight", Service: "ui", Protected: true, ComposeAvailable: true, Diagnostics: &management.ContainerDiagnostics{Health: "starting"}},
@@ -73,6 +74,7 @@ func presentationApp(t *testing.T, uniqueJobs ...bool) (*App, chan management.Ac
 					snapshot.Containers[0].Diagnostics = &management.ContainerDiagnostics{ExitCode: new(0)}
 					snapshot.Containers[1].Name = "web-updated"
 					snapshot.Containers[1].ID = "updated-id"
+					snapshot.Containers[1].Rollback = nil
 					snapshot.Containers[4].ID = "replacement-ui-2"
 					snapshot.Resources = append([]management.Resource(nil), inv.Resources[:3]...)
 				}

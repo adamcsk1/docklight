@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/docker/cli/cli/config"
@@ -29,6 +30,7 @@ type Engine struct {
 	Timeout      time.Duration
 	BuildTimeout time.Duration
 	Run          Runner
+	recoveryTurn atomic.Uint64
 }
 
 type dockerAcceptKey struct{}
@@ -255,8 +257,11 @@ func (e *Engine) Inventory(ctx context.Context) (Inventory, error) {
 	discoveryCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	targets := e.composeTargets(containers)
-	e.enrichContainers(discoveryCtx, containers, targets, &inv)
-	inv.InactiveRetention = retained.inactive(containers, targets)
+	e.enrichContainers(discoveryCtx, containers, targets, retained, &inv)
+	if len(retained) != 0 {
+		inv.InactiveRetention = retained.inactive(containers, targets)
+		retained.addRollbackTargets(targets, &inv)
+	}
 	sort.Slice(inv.Containers, func(i, j int) bool {
 		a, b := inv.Containers[i], inv.Containers[j]
 		return a.Project+"/"+a.Name < b.Project+"/"+b.Name
@@ -274,12 +279,14 @@ func (e *Engine) composeTargets(containers []inspectContainer) []composeTarget {
 	return targets
 }
 
-func (e *Engine) enrichContainers(ctx context.Context, containers []inspectContainer, targets []composeTarget, inv *Inventory) {
+func (e *Engine) enrichContainers(ctx context.Context, containers []inspectContainer, targets []composeTarget, retained retention, inv *Inventory) {
 	type discovery struct {
-		services map[string]composeService
-		err      error
+		target   composeTarget
+		members  []int
+		recovery bool
 	}
-	projects := map[string]discovery{}
+	projects := map[string]*discovery{}
+	var order []string
 	for i, c := range containers {
 		view := &inv.Containers[i]
 		view.Diagnostics = c.diagnostics()
@@ -293,22 +300,53 @@ func (e *Engine) enrichContainers(ctx context.Context, containers []inspectConta
 		if !view.ComposeAvailable {
 			continue
 		}
-		key, _ := json.Marshal(t)
-		d, ok := projects[string(key)]
-		if !ok {
-			if ctx.Err() != nil {
-				d.err = errors.New("Compose discovery timed out; reconnect to retry")
-			} else {
-				d.services, d.err = e.composeServices(ctx, t)
-			}
-			projects[string(key)] = d
+		data, _ := json.Marshal(t)
+		key := string(data)
+		d := projects[key]
+		if d == nil {
+			d = &discovery{target: t}
+			projects[key] = d
+			order = append(order, key)
 		}
-		if d.err != nil {
-			view.BuildError = d.err.Error()
-		} else if service, exists := d.services[c.Config.Labels[ServiceLabel]]; !exists {
-			view.BuildError = "Service missing from current Compose configuration"
+		d.members = append(d.members, i)
+		if len(retained) != 0 && !d.recovery && !view.OneOff && !view.Protected {
+			d.recovery = retained[t.serviceKey(view.Service)].Images[c.Image] != ""
+		}
+	}
+	// Give each recovery project a turn at the full budget on reconnect.
+	// Keep Compose sequential on small hosts and never reuse stale configuration.
+	var recovery, other []string
+	for _, key := range order {
+		if projects[key].recovery {
+			recovery = append(recovery, key)
 		} else {
-			view.Buildable = service.Build != nil
+			other = append(other, key)
+		}
+	}
+	if len(recovery) > 1 {
+		// Docker lists recently recreated containers first.
+		slices.Sort(recovery)
+		start := (e.recoveryTurn.Add(1) - 1) % uint64(len(recovery))
+		recovery = append(recovery[start:], recovery[:start]...)
+	}
+	for _, key := range append(recovery, other...) {
+		d := projects[key]
+		var services map[string]composeService
+		var err error
+		if ctx.Err() == nil {
+			services, err = e.composeServices(ctx, d.target)
+		}
+		for _, i := range d.members {
+			view := &inv.Containers[i]
+			if services == nil && ctx.Err() != nil {
+				view.BuildError = "Compose discovery timed out; reconnect to retry"
+			} else if err != nil {
+				view.BuildError = err.Error()
+			} else if service, exists := services[view.Service]; !exists {
+				view.BuildError = "Service missing from current Compose configuration"
+			} else {
+				view.Buildable = service.Build != nil
+			}
 		}
 	}
 }
