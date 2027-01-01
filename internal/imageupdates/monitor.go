@@ -1,6 +1,7 @@
 package imageupdates
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -28,6 +29,7 @@ type Result struct {
 
 type HostState struct {
 	SnapshotVersion                  int
+	HostID                           string // Docker daemon ID, distinct from the configured route and agent NodeID.
 	Address, NodeID, Hostname, Error string
 	Checked                          time.Time
 	Results                          []Result
@@ -79,7 +81,7 @@ type Monitor struct {
 	Email           func(context.Context, []Event) error
 	MQTT            func(context.Context, Event) error
 	Allowed         func() bool
-	HostAllowed     func(id, node string) bool
+	VerifiedHost    func(id, node string) (dockerID string, ok bool)
 	mu              sync.RWMutex
 	work            sync.Mutex
 	state           State
@@ -185,21 +187,26 @@ func (m *Monitor) CheckSelected(ctx context.Context, now time.Time, selected []s
 			state.Hosts[source.ID] = HostState{Address: source.Address, Checked: now, Error: "Image update check interrupted"}
 			continue
 		}
-		if !m.hostAllowed(source.ID, "") {
+		dockerID, allowed := m.verifiedHost(source.ID, HostState{})
+		if !allowed {
 			state.Hosts[source.ID] = HostState{Address: source.Address, Checked: now, Error: "Host ownership unavailable; check connection, credentials and agent identity"}
 			continue
 		}
 		hostCtx, cancel := context.WithTimeout(ctx, 35*time.Second)
 		snapshot, err := source.Fetch(hostCtx)
 		cancel()
-		host := HostState{SnapshotVersion: snapshot.Version, Address: source.Address, Checked: now, NodeID: snapshot.NodeID, Hostname: snapshot.Hostname}
+		// Older v2 agents omit HostID. Bind their results to the daemon verified before the read.
+		host := HostState{
+			SnapshotVersion: snapshot.Version, Address: source.Address, Checked: now,
+			HostID: cmp.Or(snapshot.HostID, dockerID), NodeID: snapshot.NodeID, Hostname: snapshot.Hostname,
+		}
 		if err != nil || snapshot.Version != management.ImageSnapshotVersion || snapshot.NodeID == "" {
 			host.Error = "Agent image metadata unavailable; update agent or check connection"
 			state.Hosts[source.ID] = host
 			continue
 		}
 		for _, container := range snapshot.Containers {
-			if !m.hostAllowed(source.ID, snapshot.NodeID) {
+			if !m.hostAllowed(source.ID, host) {
 				break
 			}
 			result := Result{ImageContainer: container, Checked: now}
@@ -267,7 +274,7 @@ func (m *Monitor) CheckSelected(ctx context.Context, now time.Time, selected []s
 			}
 			host.Results = append(host.Results, result)
 		}
-		if !m.hostAllowed(source.ID, snapshot.NodeID) {
+		if len(host.Results) != len(snapshot.Containers) || !m.hostAllowed(source.ID, host) {
 			host.Error, host.Results = "Host ownership unavailable; awaiting verification", nil
 		}
 		state.Hosts[source.ID] = host
@@ -285,7 +292,7 @@ func (m *Monitor) CheckSelected(ctx context.Context, now time.Time, selected []s
 		}
 		host, ok := state.Hosts[delivery.HostID]
 		known := false
-		if ok && host.Error == "" && delivery.Image != "" && m.hostAllowed(delivery.HostID, host.NodeID) {
+		if ok && host.Error == "" && delivery.Image != "" && m.hostAllowed(delivery.HostID, host) {
 			for _, result := range host.Results {
 				if result.Image != delivery.Image {
 					continue
@@ -331,8 +338,16 @@ func (m *Monitor) workAllowed(ctx context.Context) error {
 	return nil
 }
 
-func (m *Monitor) hostAllowed(id, node string) bool {
-	return m.HostAllowed == nil || m.HostAllowed(id, node)
+func (m *Monitor) verifiedHost(id string, host HostState) (string, bool) {
+	if m.VerifiedHost == nil {
+		return host.HostID, true
+	}
+	return m.VerifiedHost(id, host.NodeID)
+}
+
+func (m *Monitor) hostAllowed(id string, host HostState) bool {
+	dockerID, ok := m.verifiedHost(id, host)
+	return ok && host.NodeID != "" && dockerID == host.HostID
 }
 
 func resultPlatform(r Result) string {
@@ -353,7 +368,7 @@ func (m *Monitor) events(state State, now time.Time, eligibleOnly bool) []Event 
 	groups := map[string]Event{}
 	for _, source := range m.Sources {
 		host := state.Hosts[source.ID]
-		if host.SnapshotVersion != management.ImageSnapshotVersion || host.Address != source.Address || host.Error != "" || host.Checked.IsZero() || now.Sub(host.Checked) > m.Config.Interval+5*time.Minute || now.Before(host.Checked) || eligibleOnly && !m.hostAllowed(source.ID, host.NodeID) {
+		if host.SnapshotVersion != management.ImageSnapshotVersion || host.Address != source.Address || host.Error != "" || host.Checked.IsZero() || now.Sub(host.Checked) > m.Config.Interval+5*time.Minute || now.Before(host.Checked) || eligibleOnly && !m.hostAllowed(source.ID, host) {
 			continue
 		}
 		for _, r := range host.Results {
@@ -412,7 +427,7 @@ func (m *Monitor) Deliver(ctx context.Context, now time.Time) error {
 			return err
 		}
 		pending = slices.DeleteFunc(pending, func(event Event) bool {
-			return !m.hostAllowed(event.Host.ID, state.Hosts[event.Host.ID].NodeID)
+			return !m.hostAllowed(event.Host.ID, state.Hosts[event.Host.ID])
 		})
 	}
 	if m.Email != nil && len(pending) != 0 {
@@ -449,7 +464,7 @@ func (m *Monitor) Deliver(ctx context.Context, now time.Time) error {
 			break
 		}
 		event := events[(start+offset)%len(events)]
-		if !m.hostAllowed(event.Host.ID, state.Hosts[event.Host.ID].NodeID) {
+		if !m.hostAllowed(event.Host.ID, state.Hosts[event.Host.ID]) {
 			continue
 		}
 		delivery := state.Sent[event.ID]

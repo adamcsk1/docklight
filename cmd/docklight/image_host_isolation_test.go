@@ -36,9 +36,9 @@ func imageIsolationApp(t *testing.T) (*App, []*maintenanceAgent, []*atomic.Int32
 			}
 			count.Add(1)
 			f.mu.Lock()
-			node := f.info.State.NodeID
+			docker, node := f.info.HostID, f.info.State.NodeID
 			f.mu.Unlock()
-			_ = json.NewEncoder(w).Encode(management.ImageSnapshot{Version: management.ImageSnapshotVersion, NodeID: node, Containers: []management.ImageContainer{{ID: id, Name: id, Image: "registry.example/" + id + ":latest", ImageID: "sha256:" + strings.Repeat("a", 64), OS: "linux", Architecture: "amd64"}}})
+			_ = json.NewEncoder(w).Encode(management.ImageSnapshot{Version: management.ImageSnapshotVersion, HostID: docker, NodeID: node, Containers: []management.ImageContainer{{ID: id, Name: id, Image: "registry.example/" + id + ":latest", ImageID: "sha256:" + strings.Repeat("a", 64), OS: "linux", Architecture: "amd64"}}})
 		}))
 		t.Cleanup(agent.Close)
 		a.cfg.Hosts = append(a.cfg.Hosts, Host{ID: id, Name: id, URL: agent.URL, Token: strings.Repeat(id, 32), AllowHTTP: true, Master: id == "main"})
@@ -229,19 +229,31 @@ func TestImageUpdateMasterAndConflictsStillBlockFleet(t *testing.T) {
 }
 
 func TestImageUpdateRejectsReplacementSnapshotUntilVerification(t *testing.T) {
-	a, agents, _ := imageIsolationApp(t)
-	a.checkMaster(context.Background(), false)
-	agents[1].info.State.NodeID = uuid.NewString()
-	if err := a.imageMonitor.Check(context.Background(), time.Now().UTC()); err != nil {
-		t.Fatal(err)
-	}
-	if a.imageMonitor.Host("remote", a.cfg.Hosts[1].URL).Error == "" || a.imageMonitor.Host("other", a.cfg.Hosts[2].URL).Results[0].Status != "available" {
-		t.Fatal("replacement snapshot trusted or blocked healthy host")
-	}
-	a.checkMaster(context.Background(), false)
-	a.imageMonitor.Check(context.Background(), time.Now().UTC())
-	if a.imageMonitor.Host("remote", a.cfg.Hosts[1].URL).Results[0].Status != "available" {
-		t.Fatal("verified replacement remained blocked")
+	for _, replacement := range []string{"agent", "daemon"} {
+		t.Run(replacement, func(t *testing.T) {
+			a, agents, _ := imageIsolationApp(t)
+			a.checkMaster(t.Context(), false)
+			agents[1].mu.Lock()
+			if replacement == "agent" {
+				agents[1].info.State.NodeID = uuid.NewString()
+			} else {
+				agents[1].info.HostID = "different-daemon"
+			}
+			agents[1].mu.Unlock()
+			if err := a.imageMonitor.Check(t.Context(), time.Now().UTC()); err != nil {
+				t.Fatal(err)
+			}
+			if a.imageMonitor.Host("remote", a.cfg.Hosts[1].URL).Error == "" || a.imageMonitor.Host("other", a.cfg.Hosts[2].URL).Results[0].Status != "available" {
+				t.Fatal("replacement snapshot trusted or blocked healthy host")
+			}
+			a.checkMaster(t.Context(), false)
+			if err := a.imageMonitor.Check(t.Context(), time.Now().UTC()); err != nil {
+				t.Fatal(err)
+			}
+			if host := a.imageMonitor.Host("remote", a.cfg.Hosts[1].URL); len(host.Results) != 1 || host.Results[0].Status != "available" {
+				t.Fatal("verified replacement remained blocked")
+			}
+		})
 	}
 }
 

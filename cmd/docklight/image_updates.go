@@ -20,7 +20,7 @@ func (app *App) initImageUpdates() error {
 	if app.masterHost() == nil {
 		return errors.New("image update checks require one master host")
 	}
-	m := &imageupdates.Monitor{Config: app.cfg.Updates, Resolve: imageupdates.Registry{}.Resolve, ResolveManifest: imageupdates.Registry{}.ResolveManifest, Allowed: app.imageUpdatesAllowed, HostAllowed: app.imageUpdateHostAllowed}
+	m := &imageupdates.Monitor{Config: app.cfg.Updates, Resolve: imageupdates.Registry{}.Resolve, ResolveManifest: imageupdates.Registry{}.ResolveManifest, Allowed: app.imageUpdatesAllowed, VerifiedHost: app.verifiedImageHost}
 	for _, host := range app.cfg.Hosts {
 		host := host
 		m.Sources = append(m.Sources, imageupdates.Source{ID: host.ID, Name: host.Name, Address: host.URL, Fetch: func(ctx context.Context) (management.ImageSnapshot, error) {
@@ -117,8 +117,13 @@ func (app *App) coordinatorVerified() bool {
 }
 
 func (app *App) imageUpdateHostAllowed(id, node string) bool {
+	_, ok := app.verifiedImageHost(id, node)
+	return ok
+}
+
+func (app *App) verifiedImageHost(id, node string) (string, bool) {
 	info, _, _, ok := app.verifiedAgent(id)
-	return ok && (node == "" || info.State.NodeID == node)
+	return info.HostID, ok && (node == "" || info.State.NodeID == node)
 }
 
 func (app *App) verifiedAgent(id string) (management.MaintenanceInfo, uint64, uint64, bool) {
@@ -129,10 +134,19 @@ func (app *App) verifiedAgent(id string) (management.MaintenanceInfo, uint64, ui
 	app.verificationMu.RLock()
 	defer app.verificationMu.RUnlock()
 	v, checked := app.verification, app.verifiedAt
+	return v.Infos[id], app.lastAgents[id].Generation, v.checkID, v.verified(master.ID, id, checked)
+}
+
+func (v masterView) verified(master, id string, checked time.Time) bool {
 	info := v.Infos[id]
-	return info, app.lastAgents[id].Generation, v.checkID, info.HostID != "" && info.State.NodeID != "" && !v.Conflict &&
-		v.VerifiedHosts[master.ID] && v.VerifiedHosts[id] &&
+	return info.HostID != "" && info.State.NodeID != "" && !v.Conflict &&
+		v.VerifiedHosts[master] && v.VerifiedHosts[id] &&
 		!checked.IsZero() && time.Since(checked) <= 2*time.Minute && !time.Now().Before(checked)
+}
+
+func (app *App) imageCheckStale(checked time.Time) bool {
+	age := time.Since(checked)
+	return checked.IsZero() || age < 0 || age > app.cfg.Updates.Interval+5*time.Minute
 }
 
 func (app *App) populateImageUpdates(h *Host, d *PageData) {
@@ -143,21 +157,23 @@ func (app *App) populateImageUpdates(h *Host, d *PageData) {
 		return
 	}
 	state := app.imageMonitor.Host(h.ID, h.URL)
-	verified := app.imageUpdateHostAllowed(h.ID, state.NodeID)
-	d.UpdatesSummary = "Image updates checked " + state.Checked.UTC().Format(time.RFC3339)
-	if state.Error != "" {
+	dockerID, verified := app.verifiedImageHost(h.ID, state.NodeID)
+	stale := app.imageCheckStale(state.Checked)
+	var results map[string]imageupdates.Result
+	switch {
+	case state.Error != "":
 		d.UpdatesSummary = state.Error
-	} else if !verified {
+	case !verified || state.HostID != "" && state.HostID != dockerID:
 		d.UpdatesSummary = "Host ownership unavailable; image checks paused for this host"
-	} else if state.SnapshotVersion != management.ImageSnapshotVersion {
+	case state.SnapshotVersion != management.ImageSnapshotVersion || state.HostID == "" || state.NodeID == "":
 		d.UpdatesSummary = "Image update metadata pending; upgrade agent if checks remain unavailable"
-	}
-	stale := state.Checked.IsZero() || time.Since(state.Checked) > app.cfg.Updates.Interval+5*time.Minute || time.Now().Before(state.Checked)
-	if stale && verified && state.Error == "" && state.SnapshotVersion == management.ImageSnapshotVersion {
-		d.UpdatesSummary = "Image update results stale; last check " + state.Checked.UTC().Format(time.RFC3339)
-	}
-	results := make(map[string]imageupdates.Result, len(state.Results))
-	if verified && state.SnapshotVersion == management.ImageSnapshotVersion {
+	default:
+		checked := state.Checked.UTC().Format(time.RFC3339)
+		d.UpdatesSummary = "Image updates checked " + checked
+		if stale {
+			d.UpdatesSummary = "Image update results stale; last check " + checked
+		}
+		results = make(map[string]imageupdates.Result, len(state.Results))
 		for _, result := range state.Results {
 			results[result.ID] = result
 		}

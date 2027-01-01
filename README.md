@@ -5,14 +5,14 @@ Small, single-admin Docker manager for a home lab. One password-protected web UI
 ## Scope
 
 - Start, stop, restart and delete containers, individually or by Compose service/stack. Restart requires running containers with a finite stop timeout and no Docker auto-removal (`--rm`).
-- Show containers in Compose-stack groups with running/total counts and a separate standalone group. Groups start collapsed; browser-local storage remembers each host/stack's expanded or collapsed state across reloads.
+- Show containers in Compose-stack groups with running/total counts and a separate standalone group. The current tab remembers expanded groups and Fleet hosts until you change Docker hosts, sign out or your session expires.
 - See unhealthy containers in stack summaries and inspect Docker health, uptime, automatic restarts, exit codes and out-of-memory kills.
 - Expand **Ports** to see published IPv4 and IPv6 bindings and exposed ports without a host binding.
 - View a container's recent [logs](docs/docker.md#container-logs), follow or pause updates, filter lines locally and copy or download the visible text.
 - Recreate Compose services using the **exact image IDs currently in use**, without pulling or building.
 - Upgrade Compose services with `docker image pull` followed by `docker compose up -d` using the pulled image's identity. A failed pull prevents the up step.
 - Delete selected unused images, volumes and networks. Referenced resources remain read-only, including references from stopped containers.
-- Update Docklight and its agents through detached helpers.
+- Review enabled features, agent connections and cached container update counts on **Maintenance**. Update Docklight and its agents through detached helpers.
 - Optionally check deployed image tags from the master coordinator, show update badges, and notify by email and MQTT without pulling or deploying images.
 - Enable [Fleet monitoring](docs/docker.md#fleet-monitoring) for a cross-host dashboard, incident history and optional email and MQTT health alerts.
 - Connect to remote agents over verified SSH using a dedicated key or password file, without a VPN, sidecar or local forwarded port.

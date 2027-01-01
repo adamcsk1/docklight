@@ -70,7 +70,11 @@ func (app *App) cookiePath() string {
 func (app *App) requireAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		cookie, err := r.Cookie("docklight_session")
-		if err != nil || !app.validSession(cookie.Value) {
+		var session uiSession
+		if err == nil {
+			session = app.sessionInfo(cookie.Value)
+		}
+		if session.csrf == "" {
 			// Cached clients send X-Docklight-Page but only understand redirects.
 			if r.Header.Get("X-Docklight-Fetch") == "1" {
 				w.Header().Set("Location", app.withBase("/login"))
@@ -79,6 +83,10 @@ func (app *App) requireAuth(next http.Handler) http.Handler {
 			}
 			http.Redirect(w, r, app.withBase("/login"), http.StatusFound)
 			return
+		}
+		// In-page reads retain the dashboard's forms and accordion state across polls.
+		if r.Method == http.MethodGet && r.Header.Get("X-Docklight-Fetch") == "1" && r.Header.Get("X-Docklight-Page") != "1" {
+			w.Header().Set("X-Docklight-View", session.viewID)
 		}
 		if requestHasSideEffects(r) && !validRequestOrigin(r) {
 			http.Error(w, "bad request origin", http.StatusForbidden)
@@ -184,13 +192,14 @@ func (app *App) checkPassword(key, password string) (valid, blocked bool) {
 }
 
 type uiSession struct {
-	csrf    string
-	expires time.Time
+	csrf, viewID string
+	expires      time.Time
 }
 
 func (app *App) createSession() (string, time.Time) {
 	token := rand.Text()
-	s := uiSession{csrf: rand.Text(), expires: time.Now().Add(24 * time.Hour)}
+	// Scope tab preferences to this login without storing either credential in browser storage.
+	s := uiSession{csrf: rand.Text(), viewID: rand.Text(), expires: time.Now().Add(24 * time.Hour)}
 	app.sessionMu.Lock()
 	defer app.sessionMu.Unlock()
 	if app.sessions == nil {
@@ -220,11 +229,15 @@ func (app *App) validSession(token string) bool {
 }
 
 func (app *App) csrfToken(token string) string {
+	return app.sessionInfo(token).csrf
+}
+
+func (app *App) sessionInfo(token string) uiSession {
 	app.sessionMu.Lock()
 	defer app.sessionMu.Unlock()
 	s := app.sessions[token]
 	if !time.Now().Before(s.expires) {
-		return ""
+		return uiSession{}
 	}
-	return s.csrf
+	return s
 }

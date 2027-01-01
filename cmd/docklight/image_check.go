@@ -2,9 +2,12 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"slices"
 	"time"
+
+	"docklight/internal/imageupdates"
 )
 
 type imageCheckHost struct {
@@ -86,24 +89,34 @@ func (app *App) runRequestedImageCheck(parent context.Context) bool {
 		if !slices.Contains(run.Selected, h.ID) {
 			continue
 		}
-		state := app.imageMonitor.Host(h.ID, h.URL)
-		host := imageCheckHost{Name: h.Name, Detail: state.Error}
-		for _, result := range state.Results {
-			switch result.Status {
-			case "current":
-				host.Current++
-			case "available":
-				host.Available++
-			case "untracked":
-				host.Untracked++
-			default:
-				host.Unknown++
-			}
-		}
-		run.Hosts = append(run.Hosts, host)
+		run.Hosts = append(run.Hosts, summarizeImageCheck(h.Name, app.imageMonitor.Host(h.ID, h.URL)))
 	}
 	app.imageCheckMu.Lock()
 	app.imageCheck = run
 	app.imageCheckMu.Unlock()
 	return true
+}
+
+func summarizeImageCheck(name string, state imageupdates.HostState) imageCheckHost {
+	host := imageCheckHost{Name: name, Detail: state.Error}
+	for _, result := range state.Results {
+		switch result.Status {
+		case "current":
+			host.Current++
+		case "available":
+			host.Available++
+		case "untracked":
+			host.Untracked++
+		default:
+			host.Unknown++
+		}
+	}
+	if host.Detail == "" && host.Untracked == len(state.Results) {
+		if host.Untracked == 0 {
+			host.Detail = "No containers"
+		} else {
+			host.Detail = fmt.Sprintf("%d untracked", host.Untracked)
+		}
+	}
+	return host
 }

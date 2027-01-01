@@ -1,6 +1,13 @@
 {{define "maintenance"}}{{if and .Master (not .Blocked)}}
 <section class="panel" id="maintenance" aria-labelledby="maintenance-title" data-maintenance data-maintenance-url="{{.Base}}/maintenance?host={{.HostID}}" data-agent-commit="{{.AgentCommit}}" data-running="{{with .Maintenance}}{{eq .Status "running"}}{{else}}false{{end}}" {{with .Maintenance}}data-run="{{.ID}}" data-run-status="{{.Status}}"{{end}}>
   <h2 id="maintenance-title">Maintenance</h2>
+  <dl class="maintenance-features" aria-label="Docklight features">
+    <div><dt>Fleet monitoring</dt><dd>{{with .Features.Fleet}}Enabled · {{.}}{{else}}Disabled{{end}}</dd></div>
+    <div><dt>Image checks</dt><dd>{{with .Features.ImageChecks}}Enabled · {{.}}{{else}}Disabled{{end}}</dd></div>
+    <div><dt>Health notifications</dt><dd>{{if .Features.HealthNotifications}}Enabled{{else}}Disabled{{end}}</dd></div>
+    <div><dt>SMTP</dt><dd>{{if .Features.SMTP}}Configured{{else}}Disabled{{end}}</dd></div>
+    <div><dt>MQTT</dt><dd>{{if .Features.MQTT}}Configured{{else}}Disabled{{end}}</dd></div>
+  </dl>
   <p class="form-hint" data-maintenance-verification>{{if .MaintenanceChecked}}Last checked: <time datetime="{{.MaintenanceChecked}}">{{.MaintenanceChecked}}</time>{{if .MaintenanceStale}} · Status stale; reconnecting{{end}}{{else}}Checking host status in background. Browsing remains available.{{end}}</p>
   <div data-maintenance-error>{{if .MaintenanceError}}<p class="alert alert-danger" role="alert">{{.MaintenanceError}}</p>{{end}}</div>
   <p class="form-hint">Update selected hosts: remote agents, then the main agent, then other UIs, and this UI last. The master must remain reachable even when deselected. Services briefly disconnect. Failed or uncertain agents block UI updates.</p>
@@ -21,12 +28,30 @@
     {{range .MaintenanceHosts}}<div class="maintenance-host">
       <label class="switch-label"><input type="checkbox" name="selected" value="{{.ID}}" aria-describedby="maintenance-host-{{.ID}}" {{if .Checked}}checked{{end}} {{if .Frozen}}disabled{{end}}><span>{{.Name}} ({{.ID}})</span></label>
       {{if and .Frozen .Checked}}<input type="hidden" name="selected" value="{{.ID}}">{{end}}
-      <span id="maintenance-host-{{.ID}}" data-maintenance-host-status="{{.ID}}"><span class="maintenance-dot {{if not $.MaintenanceChecked}}pending{{else if .Online}}online{{end}}" aria-hidden="true"></span> {{if not $.MaintenanceChecked}}Checking{{else if .Online}}Online{{else}}Offline / Unavailable{{end}}{{if .Error}} · {{.Error}}{{end}}</span>
+      <span id="maintenance-host-{{.ID}}" data-maintenance-host-status="{{.ID}}">
+        <span><span class="maintenance-dot {{if not $.MaintenanceChecked}}pending{{else if .Online}}online{{end}}" aria-hidden="true"></span> {{if not $.MaintenanceChecked}}Checking{{else if .Online}}Online{{else}}Offline / Unavailable{{end}}{{if .Error}} · {{.Error}}{{end}}</span>
+        <span data-transport>{{.Transport}}</span>
+        <span>Container updates: {{with .Updates}}{{if .Detail}}{{.Detail}}{{else}}
+          {{if .Available}}<strong class="badge badge-update-available">{{.Available}} available</strong>{{if .Unknown}} · {{.Unknown}} unknown{{end}}
+          {{else if .Unknown}}{{.Unknown}} unknown{{else}}0 available{{end}}
+          {{if .Untracked}} · {{.Untracked}} untracked{{end}}
+        {{end}}{{end}}</span>
+        {{with .ImageChecked}}<span class="muted">Last image check: <time datetime="{{.}}">{{.}}</time></span>{{end}}
+      </span>
     </div>{{end}}
     </fieldset>
-    {{if .ImageChecksEnabled}}<p class="form-hint">Check selected hosts for image updates without pulling images or restarting containers. Existing notification acknowledgements are preserved. Unavailable or unverified hosts are skipped; the master must remain verified and ownership conflicts block checks.</p>
+    {{if .ImageChecksEnabled}}<p class="form-hint">Counts include application containers at the time of each check. Maintenance only updates Docklight agents and UIs.</p>
+    <p class="form-hint">Check selected hosts for image updates without pulling images or restarting containers. Existing notification acknowledgements are preserved. Unavailable or unverified hosts are skipped; the master must remain verified and ownership conflicts block checks.</p>
     <button class="button button-ghost" type="submit" formaction="{{.Base}}/image-updates/check" formnovalidate {{if or (eq .ImageCheck.Status "queued") (eq .ImageCheck.Status "checking")}}disabled{{end}} {{with .Maintenance}}{{if eq .Status "running"}}disabled{{end}}{{end}}>Check image updates now</button>{{else}}<p class="form-hint">Image update checks are off. Enable IMAGE_UPDATES_ENABLED on the coordinating UI.</p>{{end}}
-    <div data-image-check-status role="status" aria-live="polite" aria-atomic="true">{{with .ImageCheck}}{{if .Status}}<p>{{.Status}} · {{.Message}}</p>{{range .Hosts}}<p>{{.Name}} · {{if .Detail}}{{.Detail}}{{else}}{{.Current}} current · {{.Available}} updates available · {{.Unknown}} unknown · {{.Untracked}} untracked{{end}}</p>{{end}}{{end}}{{end}}</div>
+    <div data-image-check-status role="status" aria-live="polite" aria-atomic="true">{{with .ImageCheck}}{{if .Status}}
+      <p>Last manual check: {{.Status}} · {{.Message}}</p>
+      {{range .Hosts}}<p>{{.Name}}{{if .Detail}} · {{.Detail}}{{else}}
+        {{if .Current}} · {{.Current}} current{{end}}
+        {{if or .Available (not .Unknown)}} · {{.Available}} updates available{{end}}
+        {{if .Unknown}} · {{.Unknown}} unknown{{end}}
+        {{if .Untracked}} · {{.Untracked}} untracked{{end}}
+      {{end}}</p>{{end}}
+    {{end}}{{end}}</div>
     <label class="switch-label"><input type="checkbox" name="skip_offline" value="yes" {{with .Maintenance}}{{if ne .Status "success"}}disabled {{if .SkipOffline}}checked{{end}}{{end}}{{end}}><span>Skip offline devices</span></label>
     {{with .Maintenance}}{{if and .SkipOffline (ne .Status "success")}}<input type="hidden" name="skip_offline" value="yes">{{end}}{{end}}
     <label class="switch-label"><input type="checkbox" name="confirmed" value="yes" required {{with .Maintenance}}{{if eq .Status "running"}}disabled{{end}}{{end}}><span>I confirm updating all agents and UIs on selected hosts, with possible downtime and no automatic rollback</span></label>
