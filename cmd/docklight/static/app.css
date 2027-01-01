@@ -279,6 +279,7 @@ strong[data-container-id]:target { color: var(--color-blue); }
   text-transform: uppercase;
 }
 .host-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); width: min(100%, 25rem); }
+.host-form:has([data-coordinator]) > p { margin: 0; }
 .host-controls { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 .host-controls select { flex: 1 1 10rem; min-width: 0; }
 .build-info summary, [data-maintenance] summary { cursor: pointer; }
@@ -378,6 +379,11 @@ input[type="checkbox"] { width: var(--checkbox-size); height: var(--checkbox-siz
   .resource-row-containers > :last-child, .resource-row-cleanup > :last-child { grid-column: 1 / -1; }
   .container-actions .actions .button { flex: 1 1 auto; }
   .delete-action { grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
+}
+
+@media (width > 930px) {
+  .page-head:has([data-coordinator]) { align-items: flex-start; }
+  .host-form:has([data-coordinator]) { gap: var(--space-1); text-align: end; }
 }
 
 @media (min-width: 931px) and (min-height: 36rem) {
