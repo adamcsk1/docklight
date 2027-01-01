@@ -289,7 +289,7 @@ func TestRestoredPresentationAndEmbeddedAssets(t *testing.T) {
 		if strings.Contains(body, `class="stack-group" open`) || strings.Count(body, `class="stack-group"`) != 3 {
 			t.Fatal("stack groups must all start collapsed")
 		}
-		if strings.Count(body, "<script") != 2 || !strings.Contains(body, `<script src="`+a.withBase("/static/app.js?v=")+assetVersion()+`" defer></script>`) || !strings.Contains(body, `<script src="`+a.withBase("/static/pwa.js")+`" defer></script>`) {
+		if strings.Count(body, "<script") != 2 || !strings.Contains(body, `<script src="`+a.withBase("/static/app.js?v=")+assetVersion()+`" defer></script>`) || !strings.Contains(body, `<script src="`+a.withBase("/static/pwa.js?v=")+assetVersion()+`" defer></script>`) {
 			t.Fatal("dashboard must load the external UI and PWA scripts")
 		}
 		if !strings.Contains(body, `data-host="pi" data-project="web"`) {

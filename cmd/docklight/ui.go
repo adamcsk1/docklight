@@ -43,6 +43,7 @@ type resourceSection struct {
 }
 type PageData struct {
 	Title, Error, CSRF, Base, HostID string
+	ViewID                           string
 	PasswordInvalid, SessionExpired  bool
 	View                             string
 	UICommit, AgentCommit            string
@@ -70,6 +71,7 @@ type PageData struct {
 	MaintenanceChecked               string
 	MaintenanceStale                 bool
 	MaintenanceCanSkip               bool
+	Features                         maintenanceFeatures
 	MaintenanceHosts                 []maintenanceHostView
 	Blocked                          bool
 	UpdatesSummary                   string
@@ -170,7 +172,8 @@ func (app *App) renderStatus(w http.ResponseWriter, r *http.Request, name string
 		data.AgentCommit = "unavailable"
 	}
 	if cookie, err := r.Cookie("docklight_session"); err == nil {
-		data.CSRF = app.csrfToken(cookie.Value)
+		s := app.sessionInfo(cookie.Value)
+		data.CSRF, data.ViewID = s.csrf, s.viewID
 	}
 	var b bytes.Buffer
 	if err := app.templates.ExecuteTemplate(&b, name, data); err != nil {

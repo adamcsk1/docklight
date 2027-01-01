@@ -62,6 +62,51 @@ type masterView struct {
 type maintenanceHostView struct {
 	ID, Name, Error         string
 	Online, Checked, Frozen bool
+	Transport, ImageChecked string
+	Updates                 imageCheckHost
+}
+
+type maintenanceFeatures struct {
+	Fleet, ImageChecks              string
+	HealthNotifications, SMTP, MQTT bool
+}
+
+func checkInterval(d time.Duration) string {
+	switch {
+	case d <= 0:
+		return ""
+	case d%time.Hour == 0:
+		return fmt.Sprintf("%dh", d/time.Hour)
+	case d%time.Minute == 0:
+		return fmt.Sprintf("%dm", d/time.Minute)
+	default:
+		return d.String()
+	}
+}
+
+func (app *App) maintenanceUpdates(h Host, v masterView, verified bool) (imageCheckHost, string) {
+	if app.imageMonitor == nil {
+		return imageCheckHost{Detail: "Disabled"}, ""
+	}
+	if !verified {
+		return imageCheckHost{Detail: "Unavailable"}, ""
+	}
+	state := app.imageMonitor.Host(h.ID, h.URL)
+	if state.Checked.IsZero() {
+		return imageCheckHost{Detail: "Pending"}, ""
+	}
+	info := v.Infos[h.ID]
+	if state.NodeID != info.State.NodeID || state.HostID != info.HostID {
+		return imageCheckHost{Detail: "Unavailable"}, ""
+	}
+	checked := state.Checked.UTC().Format(time.RFC3339)
+	if state.Error != "" || state.SnapshotVersion != management.ImageSnapshotVersion {
+		return imageCheckHost{Detail: "Unavailable"}, checked
+	}
+	if app.imageCheckStale(state.Checked) {
+		return imageCheckHost{Detail: "Stale"}, checked
+	}
+	return summarizeImageCheck(h.Name, state), checked
 }
 
 func selectedHost(selected []string, id string) bool {
@@ -93,6 +138,15 @@ func (app *App) populateMaintenance(r *http.Request, d *PageData) {
 	v, checked := app.verification, app.verifiedAt
 	app.verificationMu.RUnlock()
 	if d.View == "maintenance" {
+		d.Features = maintenanceFeatures{
+			Fleet:               checkInterval(app.cfg.FleetInterval),
+			HealthNotifications: app.cfg.HealthNotifications,
+			SMTP:                app.cfg.Updates.SMTP.Host != "",
+			MQTT:                app.cfg.Updates.MQTT.Broker != "",
+		}
+		if d.ImageChecksEnabled {
+			d.Features.ImageChecks = checkInterval(app.cfg.Updates.Interval)
+		}
 		if info, ok := v.Infos[d.HostID]; ok {
 			d.AgentCommit = info.Commit
 			if d.AgentCommit == "" {
@@ -129,8 +183,16 @@ func (app *App) populateMaintenance(r *http.Request, d *PageData) {
 			detail = "Status unavailable"
 		}
 		frozen := run != nil && run.Status != "success"
-		checked := !frozen || selectedHost(run.Selected, h.ID)
-		d.MaintenanceHosts = append(d.MaintenanceHosts, maintenanceHostView{h.ID, h.Name, detail, online, checked, frozen})
+		row := maintenanceHostView{ID: h.ID, Name: h.Name, Error: detail, Online: online, Checked: !frozen || selectedHost(run.Selected, h.ID), Frozen: frozen}
+		if d.View == "maintenance" {
+			scheme, _, _ := strings.Cut(h.URL, ":")
+			row.Transport = strings.ToUpper(scheme)
+			if h.SSH != nil {
+				row.Transport += " over SSH"
+			}
+			row.Updates, row.ImageChecked = app.maintenanceUpdates(h, v, v.verified(master.ID, h.ID, checked))
+		}
+		d.MaintenanceHosts = append(d.MaintenanceHosts, row)
 	}
 }
 

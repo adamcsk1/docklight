@@ -157,6 +157,163 @@ func TestImageCheckWorkerWakeAndStatus(t *testing.T) {
 	}
 }
 
+func TestMaintenanceOverviewUsesCachedChecks(t *testing.T) {
+	a, calls := imageUpdateApp(t)
+	a.cfg.FleetInterval = time.Minute
+	a.cfg.HealthNotifications = true
+	a.cfg.Updates.SMTP = imageupdates.SMTPConfig{Host: "private-mail", Password: "private-password"}
+	a.cfg.Updates.MQTT = imageupdates.MQTTConfig{Broker: "ssl://private-mqtt:8883"}
+	h := &a.cfg.Hosts[0]
+	h.client.Transport = roundTripFunc(func(*http.Request) (*http.Response, error) {
+		t.Fatal("maintenance overview contacted an agent")
+		return nil, nil
+	})
+	for _, transport := range []struct{ id, scheme string }{{"tls", "https"}, {"tunnel", "http"}, {"secure", "https"}} {
+		remote := Host{ID: transport.id, Name: transport.id, URL: transport.scheme + "://private-agent"}
+		if transport.id != "tls" {
+			remote.SSH = &SSHConfig{URL: "ssh://private-user@private-ssh"}
+		}
+		a.cfg.Hosts = append(a.cfg.Hosts, remote)
+	}
+	cookie := session(t, a)
+	for _, path := range []string{"/docklight/?host=nas&view=maintenance", "/docklight/maintenance?host=nas"} {
+		r := httptest.NewRequest("GET", path, nil)
+		r.AddCookie(cookie)
+		w := httptest.NewRecorder()
+		a.routes().ServeHTTP(w, r)
+		body := w.Body.String()
+		for _, want := range []string{"Fleet monitoring</dt><dd>Enabled · 1m", "Image checks</dt><dd>Enabled · 1h",
+			"Health notifications</dt><dd>Enabled", "SMTP</dt><dd>Configured", "MQTT</dt><dd>Configured",
+			">HTTP<", ">HTTPS<", ">HTTP over SSH<", ">HTTPS over SSH<", "2 available", "Last image check:", "Container updates: Unavailable"} {
+			if !strings.Contains(body, want) {
+				t.Errorf("%s missing %q", path, want)
+			}
+		}
+		if strings.Contains(body, "private-") || strings.Contains(body, h.Token) || strings.Contains(body, h.URL) {
+			t.Fatal("maintenance disclosed connection settings")
+		}
+		if strings.Count(body, "2 available") != 1 || calls.Load() != 1 || a.imageCheck.Status != "" {
+			t.Fatal("maintenance mixed hosts or initiated a scan")
+		}
+	}
+}
+
+func TestMaintenanceOverviewRejectsReplacedDockerDaemon(t *testing.T) {
+	a, agents, fetches := imageIsolationApp(t)
+	a.checkMaster(t.Context(), false)
+	if err := a.imageMonitor.Check(t.Context(), time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	resolve := a.imageMonitor.Resolve
+	if err := a.initImageUpdates(); err != nil {
+		t.Fatal(err)
+	}
+	a.imageMonitor.Resolve = resolve
+	remote := func() maintenanceHostView {
+		d := PageData{HostID: "main", View: "maintenance"}
+		a.populateMaintenance(httptest.NewRequest("GET", "/", nil), &d)
+		return d.MaintenanceHosts[1]
+	}
+	if row := remote(); row.Updates.Available != 1 || row.ImageChecked == "" {
+		t.Fatalf("lost verified cache on restart: %+v", row)
+	}
+	// The agent's data directory and URL can survive replacement of Docker.
+	agents[1].mu.Lock()
+	agents[1].info.HostID = "replacement"
+	agents[1].mu.Unlock()
+	if v := a.checkMaster(t.Context(), false); !v.VerifiedHosts["remote"] {
+		t.Fatal(v.Error)
+	}
+	if row := remote(); row.Updates.Detail != "Unavailable" || row.ImageChecked != "" || row.Updates.Available != 0 {
+		t.Fatalf("replacement inherited an earlier Docker check: %+v", row)
+	}
+	a.imageMonitor.MQTT = func(_ context.Context, event imageupdates.Event) error {
+		if event.Host.ID == "remote" {
+			t.Error("notified the replacement about the previous daemon's images")
+		}
+		return nil
+	}
+	if err := a.imageMonitor.Deliver(t.Context(), time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.imageMonitor.CheckSelected(t.Context(), time.Now().UTC(), []string{"remote"}); err != nil {
+		t.Fatal(err)
+	}
+	if row := remote(); row.Updates.Available != 1 || row.ImageChecked == "" || fetches[1].Load() != 2 {
+		t.Fatalf("fresh check did not restore the replacement: %+v", row)
+	}
+}
+
+func TestMaintenanceOverviewDistinguishesMissingResultsFromZero(t *testing.T) {
+	a, _ := imageUpdateApp(t)
+	h := a.cfg.Hosts[0]
+	state := a.imageMonitor.Host(h.ID, h.URL)
+	check := func(s imageupdates.HostState, detail string) string {
+		t.Helper()
+		if a.imageMonitor != nil {
+			if err := a.imageMonitor.Restore(imageupdates.State{Hosts: map[string]imageupdates.HostState{h.ID: s}}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		d := PageData{HostID: h.ID, View: "maintenance"}
+		a.populateMaintenance(httptest.NewRequest("GET", "/", nil), &d)
+		row := d.MaintenanceHosts[0]
+		if row.Updates.Detail != detail || row.Updates.Available != 0 {
+			t.Errorf("want %q, got %+v", detail, row)
+		}
+		w := httptest.NewRecorder()
+		a.render(w, httptest.NewRequest("GET", "/", nil), "maintenance", d)
+		body := w.Body.String()
+		if detail != "" && (!strings.Contains(body, "Container updates: "+detail) || strings.Contains(body, "0 available")) {
+			t.Errorf("missing results must show %q instead of a zero count", detail)
+		}
+		return body
+	}
+	check(imageupdates.HostState{}, "Pending")
+	bad := state
+	bad.Checked = time.Now().Add(-2 * time.Hour)
+	if !strings.Contains(check(bad, "Stale"), bad.Checked.UTC().Format(time.RFC3339)) {
+		t.Error("stale result lost its last check time")
+	}
+	bad.Checked = time.Now().Add(time.Hour)
+	check(bad, "Stale")
+	bad = state
+	bad.NodeID = "replaced"
+	if strings.Contains(check(bad, "Unavailable"), "Last image check:") {
+		t.Error("replacement agent inherited the previous check time")
+	}
+	bad = state
+	bad.HostID = ""
+	if strings.Contains(check(bad, "Unavailable"), "Last image check:") {
+		t.Error("legacy cache without Docker identity supplied a check time")
+	}
+	bad = state
+	bad.SnapshotVersion = 0
+	check(bad, "Unavailable")
+	bad = state
+	bad.Error = "private-upstream connection failed"
+	if body := check(bad, "Unavailable"); strings.Contains(body, "private-upstream") || !strings.Contains(body, "Last image check:") {
+		t.Error("failed check exposed private details or lost its timestamp")
+	}
+	empty := state
+	empty.Results = nil
+	check(empty, "No containers")
+	state.Results[0].Status, state.Results[1].Status = "untracked", "untracked"
+	check(state, "2 untracked")
+	state.Results[0].Status = "unknown"
+	if body := check(state, ""); !strings.Contains(body, "1 unknown") || !strings.Contains(body, "1 untracked") || strings.Contains(body, "0 available") {
+		t.Error("inconclusive results shown as a successful check")
+	}
+	state.Results[0].Status = "current"
+	if !strings.Contains(check(state, ""), "0 available") {
+		t.Error("missing zero for a completed check")
+	}
+	a.verification.VerifiedHosts[h.ID] = false
+	check(state, "Unavailable")
+	a.imageMonitor = nil
+	check(state, "Disabled")
+}
+
 func TestImageCheckSubsetAndRuntimeFailures(t *testing.T) {
 	for _, scenario := range []string{"offline", "unknown", "cancelled", "ownership-lost", "save-failed"} {
 		t.Run(scenario, func(t *testing.T) {
@@ -214,6 +371,9 @@ func TestImageCheckSubsetAndRuntimeFailures(t *testing.T) {
 			d := PageData{HostID: "nas"}
 			a.populateMaintenance(httptest.NewRequest("GET", "/", nil), &d)
 			a.render(w, httptest.NewRequest("GET", "/", nil), "maintenance", d)
+			if scenario == "unknown" && (!strings.Contains(w.Body.String(), "1 unknown") || strings.Contains(w.Body.String(), "0 updates available")) {
+				t.Fatal("manual check reported zero updates without a successful comparison")
+			}
 			if strings.Contains(w.Body.String(), "private upstream") || strings.Contains(w.Body.String(), "private database") {
 				t.Fatal("private errors leaked")
 			}

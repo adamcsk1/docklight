@@ -14,9 +14,9 @@ const ImageSnapshotVersion = 2
 // ImageSnapshot describes deployed images, not the potentially newer local tags.
 // It contains no container environment, mounts or registry credentials.
 type ImageSnapshot struct {
-	Version          int
-	NodeID, Hostname string
-	Containers       []ImageContainer
+	Version                  int
+	HostID, NodeID, Hostname string
+	Containers               []ImageContainer
 }
 
 type ImageContainer struct {
@@ -40,18 +40,18 @@ func (e *Engine) ImageSnapshot(ctx context.Context) (ImageSnapshot, error) {
 	if err != nil {
 		return snapshot, err
 	}
-	metadata, err := e.capture(ctx, "info", "--format", `{"Name":{{json .Name}},"DriverStatus":{{json .DriverStatus}}}`)
+	metadata, err := e.capture(ctx, "info", "--format", `{"ID":{{json .ID}},"Name":{{json .Name}},"DriverStatus":{{json .DriverStatus}}}`)
 	if err != nil {
 		return snapshot, err
 	}
 	var info struct {
-		Name         string
+		ID, Name     string
 		DriverStatus [][2]string
 	}
-	if err := json.Unmarshal([]byte(metadata), &info); err != nil {
+	if err := json.Unmarshal([]byte(metadata), &info); err != nil || strings.TrimSpace(info.ID) == "" {
 		return snapshot, errors.New("Docker image store metadata unavailable")
 	}
-	snapshot.Hostname = info.Name
+	snapshot.HostID, snapshot.Hostname = info.ID, info.Name
 	containerd := slices.ContainsFunc(info.DriverStatus, func(row [2]string) bool {
 		return row[0] == "driver-type" && strings.HasPrefix(row[1], "io.containerd.snapshotter.")
 	})

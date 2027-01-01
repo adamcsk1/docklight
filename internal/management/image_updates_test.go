@@ -22,7 +22,7 @@ func TestImageSnapshotReadOnlyUsesDeployedID(t *testing.T) {
 	f.e.Run = func(ctx context.Context, dir string, out io.Writer, args ...string) error {
 		switch {
 		case args[0] == "info":
-			_, err := io.WriteString(out, `{"Name":"docker-host"}`)
+			_, err := io.WriteString(out, `{"ID":"docker-id","Name":"docker-host"}`)
 			return err
 		case args[0] == "image" && args[1] == "inspect":
 			inspects++
@@ -61,8 +61,8 @@ func TestImageSnapshotReadOnlyUsesDeployedID(t *testing.T) {
 		if token != "" {
 			var got ImageSnapshot
 			_ = json.Unmarshal(w.Body.Bytes(), &got)
-			if got.NodeID == "" {
-				t.Fatal("missing persistent daemon identity")
+			if got.NodeID == "" || got.HostID != "docker-id" {
+				t.Fatal("missing agent or Docker identity")
 			}
 		}
 	}
@@ -77,7 +77,7 @@ func TestImageSnapshotDistinguishesGeneratedBuildNames(t *testing.T) {
 	f.e.Run = func(ctx context.Context, dir string, out io.Writer, args ...string) error {
 		switch args[0] {
 		case "info":
-			_, err := io.WriteString(out, `{"Name":"host"}`)
+			_, err := io.WriteString(out, `{"ID":"docker-id","Name":"host"}`)
 			return err
 		case "image":
 			return json.NewEncoder(out).Encode([]map[string]any{{
@@ -111,7 +111,7 @@ func TestImageSnapshotSkipsAndMetadataFailure(t *testing.T) {
 			}
 			f.e.Run = func(ctx context.Context, dir string, out io.Writer, args ...string) error {
 				if args[0] == "info" {
-					_, err := io.WriteString(out, `{"Name":"host"}`)
+					_, err := io.WriteString(out, `{"ID":"docker-id","Name":"host"}`)
 					return err
 				}
 				if args[0] == "image" {
@@ -168,7 +168,7 @@ func TestImageSnapshotContainerdPlatformManifests(t *testing.T) {
 			}
 			f.e.Run = func(ctx context.Context, dir string, out io.Writer, args ...string) error {
 				if args[0] == "info" {
-					_, err := io.WriteString(out, `{"Name":"host","DriverStatus":[["driver-type","io.containerd.snapshotter.v1"]]}`)
+					_, err := io.WriteString(out, `{"ID":"docker-id","Name":"host","DriverStatus":[["driver-type","io.containerd.snapshotter.v1"]]}`)
 					return err
 				}
 				if args[0] == "image" {
@@ -202,9 +202,10 @@ func TestImageSnapshotContainerdPlatformManifests(t *testing.T) {
 func TestImageSnapshotRejectsUnknownStoreMetadata(t *testing.T) {
 	f := newFixture(t)
 	base := f.e.Run
+	var metadata string
 	f.e.Run = func(ctx context.Context, dir string, out io.Writer, args ...string) error {
 		if args[0] == "info" {
-			_, err := io.WriteString(out, "malformed private daemon metadata")
+			_, err := io.WriteString(out, metadata)
 			return err
 		}
 		if args[0] == "image" {
@@ -212,7 +213,9 @@ func TestImageSnapshotRejectsUnknownStoreMetadata(t *testing.T) {
 		}
 		return base(ctx, dir, out, args...)
 	}
-	if _, err := f.e.ImageSnapshot(context.Background()); err == nil || err.Error() != "Docker image store metadata unavailable" {
-		t.Fatalf("unknown image store accepted or metadata leaked: %v", err)
+	for _, metadata = range []string{"malformed private daemon metadata", `{"Name":"missing-docker-id"}`} {
+		if _, err := f.e.ImageSnapshot(context.Background()); err == nil || err.Error() != "Docker image store metadata unavailable" {
+			t.Fatalf("unknown image store accepted or metadata leaked: %v", err)
+		}
 	}
 }

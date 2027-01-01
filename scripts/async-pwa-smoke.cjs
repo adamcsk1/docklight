@@ -368,7 +368,11 @@ const assert = require("node:assert/strict");
     await page.getByRole("navigation", { name: "Main navigation" }).getByRole("link", { name: "containers", exact: true }).click();
     await page.waitForURL(`${base}/?host=pi`);
     const stack = page.locator('details[data-project="web"]');
-    await stack.locator(":scope > summary").click();
+    const openAfterHostChange = async () => {
+      assert.equal(await stack.evaluate(node => node.open), false, "host change restored a previous stack choice");
+      await stack.locator(":scope > summary").press("Enter");
+    };
+    await openAfterHostChange();
     const form = page.getByRole("form", { name: "Actions for web-running", exact: true });
     const localPanel = `${base}/operation-panel?host=local`;
     const localPoll = `${base}/operation?host=local&job=live-failed`;
@@ -416,7 +420,7 @@ const assert = require("node:assert/strict");
 
     await page.getByLabel("Docker host").selectOption("pi");
     await page.waitForURL(`${base}/?host=pi`);
-    if (!(await stack.evaluate(node => node.open))) await stack.locator(":scope > summary").click();
+    await openAfterHostChange();
     const upgrade = form.getByRole("button", { name: "Upgrade web-running", exact: true });
     const holdUpgrade = async () => {
       let respond;
@@ -451,6 +455,7 @@ const assert = require("node:assert/strict");
       assert.equal(await result.count(), 1, "manual recovery lost or duplicated the accepted job link");
       assert.equal(await result.getAttribute("href"), lateURL);
       assert.match(await page.locator("[data-submission-status]").textContent(), /^Operation accepted\./);
+      assert(await stack.evaluate(node => node.open), "failed navigation collapsed the current stack");
       assert(await upgrade.isDisabled(), "failed manual result load allowed resubmission");
     }
     await result.click();
@@ -515,6 +520,7 @@ const assert = require("node:assert/strict");
       await notice.getByRole("link", { name: "Open dashboard for pi" }).click();
       await page.waitForURL(`${base}/?host=pi`);
       await page.waitForFunction(() => !document.querySelector("[data-navigating]"));
+      await openAfterHostChange();
       assert(await upgrade.isEnabled());
     }
     for (const rejectFirst of [true, false]) {
@@ -524,7 +530,8 @@ const assert = require("node:assert/strict");
       if (rejectFirst) await page.getByLabel("Docker host").selectOption("local");
       else await page.getByRole("button", { name: "Reconnect", exact: true }).click();
       await page.locator('[data-operation-url][data-status="running"]:not([open])').waitFor();
-      if (!(await stack.evaluate(node => node.open))) await stack.locator(":scope > summary").click();
+      if (rejectFirst) await openAfterHostChange();
+      else assert(await stack.evaluate(node => node.open), "reconnect lost the current stack");
       const action = await holdUpgrade();
       const failed = { json: { Status: "failed", Output: "Local build failed" } };
       if (!rejectFirst) {
@@ -562,6 +569,7 @@ const assert = require("node:assert/strict");
     await page.getByLabel("Docker host").selectOption("pi");
     await page.waitForURL(`${base}/?host=pi`);
     await page.waitForFunction(() => !document.querySelector("[data-navigating]"));
+    await openAfterHostChange();
     await page.route(`${base}/action`, route => route.fulfill({
       status: 502, headers: { "X-Docklight-Outcome": "rejected" }, body: '<p role="alert">Agent rejected the action.</p>',
     }), { times: 1 });
@@ -601,7 +609,7 @@ const assert = require("node:assert/strict");
     });
     assert.equal(cached.length, 7);
     assert(cached.every(url => url.startsWith(`${base}/static/`)), "private data entered service worker cache");
-    for (const url of await page.evaluate(() => [document.querySelector('script[src*="/app.js"]').src, document.querySelector('link[rel="stylesheet"]').href])) {
+    for (const url of await page.evaluate(() => [document.querySelector('script[src*="/app.js"]').src, document.querySelector('script[src*="/pwa.js"]').src, document.querySelector('link[rel="stylesheet"]').href])) {
       assert.match(new URL(url).search, /^\?v=[a-f0-9]{64}$/, "an old worker can serve unversioned dashboard assets");
       assert(cached.includes(url), "service worker and document disagree on the current dashboard version");
     }

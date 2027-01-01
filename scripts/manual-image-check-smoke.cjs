@@ -68,7 +68,10 @@ const assert = require("node:assert/strict");
           await page.reload();
         }
       }
-      assert((await page.locator("[data-image-check-status]").textContent()).includes("2 current"));
+      assert.match(await page.locator("[data-image-check-status]").textContent(), /2 current\s*·\s*0 updates available/);
+      const row = page.locator('[data-maintenance-host-status="nas"]');
+      assert.match(await row.textContent(), /Container updates:\s*0 available/);
+      assert(await row.locator("time[datetime]").isVisible(), "missing image check timestamp");
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
       await page.goto(`${base}/?host=nas`);
       const group = page.locator('details.stack-group[data-project="web"]');

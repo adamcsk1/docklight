@@ -76,7 +76,7 @@ func TestFleetUsesLatestMatchingImageCheckAcrossAliases(t *testing.T) {
 	now := time.Now()
 	cache := func(index int, checked time.Time, status string) imageupdates.HostState {
 		return imageupdates.HostState{
-			Address: a.cfg.Hosts[index].URL, NodeID: a.fleet[index].NodeID,
+			Address: a.cfg.Hosts[index].URL, HostID: a.fleet[index].HostID, NodeID: a.fleet[index].NodeID,
 			SnapshotVersion: management.ImageSnapshotVersion, Checked: checked,
 			Results: []imageupdates.Result{{
 				ImageContainer: management.ImageContainer{ID: c.ID, Image: c.Image, ImageID: c.ImageID},
@@ -99,6 +99,11 @@ func TestFleetUsesLatestMatchingImageCheckAcrossAliases(t *testing.T) {
 	check(cache(1, now.Add(-2*time.Minute), "available"), 0)
 	wrong := cache(1, now, "available")
 	wrong.Results[0].ImageID = "replaced"
+	check(wrong, 0)
+	wrong = cache(1, now, "available")
+	wrong.HostID = "previous-daemon"
+	check(wrong, 0)
+	wrong.HostID = ""
 	check(wrong, 0)
 	wrong = cache(1, now, "available")
 	wrong.NodeID = "other"

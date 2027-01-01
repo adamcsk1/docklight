@@ -282,10 +282,51 @@ func TestImageUpdateLegacyCacheWaitsForStorageAwareSnapshot(t *testing.T) {
 	}
 }
 
+func TestImageUpdateLegacyCacheKeepsAcknowledgementsUntilFreshCheck(t *testing.T) {
+	a, calls := imageUpdateApp(t)
+	messages := 0
+	send := func(context.Context, imageupdates.Event) error { messages++; return nil }
+	a.imageMonitor.MQTT = send
+	if err := a.imageMonitor.Deliver(t.Context(), time.Now().UTC()); err != nil || messages != 1 {
+		t.Fatal("initial notification failed", err)
+	}
+	// Older databases have agent IDs and delivery history, but no Docker IDs.
+	if _, err := a.db.Exec(`UPDATE image_updates SET value=json_remove(value, '$.Hosts.nas.HostID') WHERE id=1`); err != nil {
+		t.Fatal(err)
+	}
+	resolve := a.imageMonitor.Resolve
+	if err := a.initImageUpdates(); err != nil {
+		t.Fatal(err)
+	}
+	a.imageMonitor.Resolve, a.imageMonitor.MQTT = resolve, send
+	check := func(want string) {
+		t.Helper()
+		var d PageData
+		if err := a.loadInventory(httptest.NewRequest("GET", "/", nil), &a.cfg.Hosts[0], &d); err != nil {
+			t.Fatal(err)
+		}
+		if got := d.ImageUpdates["one"].Status; got != want {
+			t.Fatalf("want %s, got %s", want, got)
+		}
+	}
+	check("unknown")
+	// The v2 fixture also omits HostID. Use the verified identity at scan time.
+	if err := a.imageMonitor.Check(t.Context(), time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	check("available")
+	if err := a.imageMonitor.Deliver(t.Context(), time.Now().UTC()); err != nil || messages != 1 || calls.Load() != 2 {
+		t.Fatal("upgrade repeated a notification or scan", err)
+	}
+}
+
 func TestImageUpdateUIStaleErrorAndEscaping(t *testing.T) {
 	a, _ := imageUpdateApp(t)
 	m := a.imageMonitor
-	state := imageupdates.State{Version: 1, Sent: map[string]imageupdates.Delivery{}, Hosts: map[string]imageupdates.HostState{"nas": {SnapshotVersion: management.ImageSnapshotVersion, Address: a.cfg.Hosts[0].URL, Checked: time.Now().Add(-3 * time.Hour), Results: []imageupdates.Result{{ImageContainer: management.ImageContainer{ID: "one", Image: "<script>bad</script>", ImageID: "old"}, Status: "available", Available: "new"}}}}}
+	host := m.Host("nas", a.cfg.Hosts[0].URL)
+	host.Checked = time.Now().Add(-3 * time.Hour)
+	host.Results = []imageupdates.Result{{ImageContainer: management.ImageContainer{ID: "one", Image: "<script>bad</script>", ImageID: "old"}, Status: "available", Available: "new"}}
+	state := imageupdates.State{Version: 1, Sent: map[string]imageupdates.Delivery{}, Hosts: map[string]imageupdates.HostState{"nas": host}}
 	if err := m.Restore(state); err != nil {
 		t.Fatal(err)
 	}

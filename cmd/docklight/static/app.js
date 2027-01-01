@@ -1,25 +1,62 @@
-function initGroups(root, states = new Map(), signal) {
-  for (const group of root.querySelectorAll("details.stack-group")) {
-    const key = "docklight:accordion:" + JSON.stringify([
-      group.dataset.base,
-      group.dataset.host,
-      group.dataset.project,
-    ]);
-    try {
-      group.open = localStorage.getItem(key) === "open";
-    } catch {
-      // Browser storage can be disabled; native accordions still work.
+function bindAccordions(signal) {
+  const key = "docklight:accordion:" + dashboardPath;
+  const scope = document.querySelector("[data-dashboard]").dataset.viewId + ":" + renderedHost;
+  let choices = {};
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(key));
+    if (saved?.scope === scope && saved.groups && typeof saved.groups === "object" && !Array.isArray(saved.groups)) {
+      choices = saved.groups;
+    } else {
+      sessionStorage.removeItem(key);
     }
-    if (states.has(group.dataset.project)) group.open = states.get(group.dataset.project);
-    if (location.hash.startsWith("#container-") && group.querySelector("strong:target")) group.open = true;
-    group.addEventListener("toggle", () => {
-      try {
-        localStorage.setItem(key, group.open ? "open" : "closed");
-      } catch {
-        // Keep the current page usable when persistence is unavailable.
-      }
-    }, { signal });
+  } catch {
+    // Native disclosures still work with unavailable or malformed storage.
   }
+  const save = () => {
+    try {
+      sessionStorage.setItem(key, JSON.stringify({ scope, groups: choices }));
+    } catch {
+      // Storage can also fail at write time.
+    }
+  };
+  if (document.querySelector(".fleet-filters")) {
+    const params = new URLSearchParams(location.search);
+    const filter = JSON.stringify(["node", "status", "q"].map(field => params.get(field) || ""));
+    if (choices.filter !== undefined && choices.filter !== filter) {
+      for (const name of Object.keys(choices)) if (name.startsWith("match:")) delete choices[name];
+      delete choices.filter;
+      save();
+    }
+    choices.filter = filter;
+  }
+  const groupName = group => {
+    const { project, fleetHost } = group.dataset;
+    if (project !== undefined) return "stack:" + project;
+    return (group.hasAttribute("data-filter-match") ? "match:" : "fleet:") + fleetHost;
+  };
+  // The native toggle event can arrive after a reload or navigation has started.
+  const observer = new MutationObserver(records => {
+    for (const { target } of records) choices[groupName(target)] = target.open;
+    save();
+  });
+  signal.addEventListener("abort", () => observer.disconnect(), { once: true });
+  return (root, states) => {
+    for (const group of root.querySelectorAll("details.stack-group, details[data-fleet-host]")) {
+      const id = group.dataset.fleetHost ?? group.dataset.project;
+      const name = groupName(group);
+      if (states?.has(id)) {
+        group.open = states.get(id);
+      } else if (states && group.hasAttribute("data-filter-match") && name in choices) {
+        // A host that starts matching again follows the filter's expanded default.
+        delete choices[name];
+        save();
+      } else if (typeof choices[name] === "boolean") {
+        group.open = choices[name];
+      }
+      if (location.hash.startsWith("#container-") && group.querySelector("strong:target")) group.open = true;
+      observer.observe(group, { attributeFilter: ["open"] });
+    }
+  };
 }
 const setText = (node, text) => {
   if (node.textContent !== text) node.textContent = text;
@@ -88,6 +125,15 @@ function checksFor(host, id, remaining = 0) {
 const readHeaders = { "X-Docklight-Fetch": "1", "X-Docklight-Operation-Bar": "1" };
 const dashboardPath = document.querySelector(".host-form")?.getAttribute("action");
 let renderedHost = document.querySelector(".host-form select")?.value;
+// Retire only this installation's pre-session accordion preferences.
+try {
+  const legacy = "docklight:accordion:[" + JSON.stringify(dashboardPath.slice(0, -1)) + ",";
+  for (const key of Object.keys(localStorage)) {
+    if (key.startsWith(legacy)) localStorage.removeItem(key);
+  }
+} catch {
+  // Persistent storage is optional.
+}
 // A POST can finish while the destination dashboard is still being fetched.
 const reportOutcome = show => {
   if (navigating) deferredOutcome = show;
@@ -191,6 +237,12 @@ const loginRedirect = response => {
   }
   if (response.redirected && new URL(response.url).pathname.endsWith("/login")) {
     window.location.replace(response.url);
+    return true;
+  }
+  // Another tab can log out and back in between polls without a 401 here.
+  const view = response.headers.get("X-Docklight-View");
+  if (view && view !== document.querySelector("[data-dashboard]").dataset.viewId) {
+    navigate(location.href, { replace: true });
     return true;
   }
   return false;
@@ -636,7 +688,8 @@ function initPage(states, accepted = false) {
     document.querySelector("[data-retry]").hidden = false;
     return dispose;
   }
-  initGroups(document, states, signal);
+  const initGroups = bindAccordions(signal);
+  initGroups(document, states);
   initLogs(signal);
   const uiStatus = document.querySelector("[data-ui-status]");
   const fleet = document.querySelector("[data-fleet-results]");
@@ -663,9 +716,7 @@ function initPage(states, accepted = false) {
           if (nextLink) document.querySelector(".nav").append(nextLink);
         }
         const expanded = new Map([...fleet.querySelectorAll("[data-fleet-host]")].map(host => [host.dataset.fleetHost, host.open]));
-        for (const host of next.querySelectorAll("[data-fleet-host]")) {
-          if (expanded.has(host.dataset.fleetHost)) host.open = expanded.get(host.dataset.fleetHost);
-        }
+        initGroups(next, expanded);
         fleet.replaceChildren(...next.childNodes);
         showStatus("");
       } catch {
@@ -718,7 +769,7 @@ function initPage(states, accepted = false) {
           const fresh = [...next.querySelectorAll("[data-maintenance-host-status]")].find(item => item.dataset.maintenanceHostStatus === status.dataset.maintenanceHostStatus);
           if (fresh && status.innerHTML !== fresh.innerHTML) status.replaceChildren(...fresh.childNodes);
         }
-        for (const selector of ['p[role="status"]', "[data-maintenance-verification]", "[data-maintenance-error]", "[data-image-check-status]"]) {
+        for (const selector of ['p[role="status"]', ".maintenance-features", "[data-maintenance-verification]", "[data-maintenance-error]", "[data-image-check-status]"]) {
           const status = current.querySelector(selector);
           const fresh = next.querySelector(selector);
           if (status && fresh && status.innerHTML !== fresh.innerHTML) status.replaceChildren(...fresh.childNodes);
@@ -732,10 +783,12 @@ function initPage(states, accepted = false) {
         if (signal.aborted) return;
         setBuildCommit("agent", "unavailable");
         for (const status of current.querySelectorAll("[data-maintenance-host-status]")) {
+          const transport = status.querySelector("[data-transport]");
           const dot = document.createElement("span");
           dot.className = "maintenance-dot pending";
           dot.setAttribute("aria-hidden", "true");
           status.replaceChildren(dot, " Status unavailable · refresh failed");
+          if (transport) status.append(transport);
         }
         showStatus("Reconnecting to maintenance coordinator. Do not resubmit updates.");
       }
@@ -852,7 +905,7 @@ function initPage(states, accepted = false) {
           return;
         }
         const states = new Map([...current.querySelectorAll("details.stack-group")].map(group => [group.dataset.project, group.open]));
-        initGroups(next, states, signal);
+        initGroups(next, states);
         const actionKey = item => {
           const fields = item.closest("form").elements;
           return JSON.stringify([fields.id.value, fields.rollback_selection?.value]);
@@ -997,7 +1050,7 @@ function initPage(states, accepted = false) {
   };
   dispose.ready = Promise.all([
     loadSection(document.querySelector("[data-inventory-loading]"), "[data-inventory]", inventory => {
-      initGroups(inventory, states, signal);
+      initGroups(inventory, states);
       setBuildCommit("agent", inventory.dataset.agentCommit);
       setBuildCommit("ui", inventory.dataset.uiCommit);
       document.querySelector(".metric-line").textContent = inventory.dataset.containers + " containers · " + inventory.dataset.resources + " resources";

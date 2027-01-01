@@ -572,7 +572,9 @@ async function checkContainerLogs(page, base, javaScriptEnabled) {
       const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
       if (storageBlocked) {
         await context.addInitScript(() => {
-          Object.defineProperty(window, "localStorage", { get() { throw new DOMException("Storage disabled for test", "SecurityError"); } });
+          for (const storage of ["localStorage", "sessionStorage"]) {
+            Object.defineProperty(window, storage, { get() { throw new DOMException("Storage disabled for test", "SecurityError"); } });
+          }
         });
       }
       const page = await context.newPage();
@@ -589,12 +591,22 @@ async function checkContainerLogs(page, base, javaScriptEnabled) {
       const agent = page.locator('details.stack-group[data-project="docklight"]');
       const standalone = page.locator('details.stack-group[data-project=""]');
       const prefix = new URL(base).pathname.replace(/\/$/, "");
-      const key = (host, project) => "docklight:accordion:" + JSON.stringify([prefix, host, project]);
-      const waitStored = (host, project, state) => page.waitForFunction(([key, state]) => localStorage.getItem(key) === state, [key(host, project), state]);
+      const key = `docklight:accordion:${prefix}/`;
+      const waitStored = (project, open) => page.waitForFunction(([key, project, open]) =>
+        JSON.parse(sessionStorage.getItem(key))?.groups["stack:" + project] === open, [key, project, open]);
+      let other;
       if (!storageBlocked) {
-        await page.evaluate(key => localStorage.setItem(key, "invalid-state"), key("local", "web"));
+        const legacy = "docklight:accordion:" + JSON.stringify([prefix, "local", "web"]);
+        await page.evaluate(([key, legacy]) => {
+          sessionStorage.setItem(key, "invalid-state");
+          sessionStorage.setItem("docklight:accordion:/other/", "preserve");
+          localStorage.setItem(legacy, "open");
+          localStorage.setItem('docklight:accordion:["/other","local","web"]', "open");
+        }, [key, legacy]);
         await page.reload();
         assert.equal(await web.evaluate(group => group.open), false, "invalid saved state must stay collapsed");
+        assert.equal(await page.evaluate(key => localStorage.getItem(key), legacy), null);
+        assert.equal(await page.evaluate(() => localStorage.getItem('docklight:accordion:["/other","local","web"]')), "open");
       }
       await web.locator(":scope > summary").click();
       assert.equal(await web.evaluate(group => group.open), true);
@@ -604,29 +616,42 @@ async function checkContainerLogs(page, base, javaScriptEnabled) {
         await web.locator(":scope > summary").press("Space");
         assert.equal(await web.evaluate(group => group.open), true, "blocked storage must not break native controls");
       } else {
-        await waitStored("local", "web", "open");
+        await waitStored("web", true);
+        other = await context.newPage();
+        await other.goto(`${base}/`);
+        await other.locator("[data-inventory]").waitFor();
+        assert.equal(await other.locator("details.stack-group[open]").count(), 0, "fresh tab inherited expanded groups");
+        await other.locator('details.stack-group[data-project="web"] > summary').click();
+        await other.waitForFunction(key => sessionStorage.getItem(key) !== null, key);
         await page.reload();
         assert.equal(await web.evaluate(group => group.open), true, "expanded state was not restored");
         assert.equal(await agent.evaluate(group => group.open), false, "another stack inherited the expanded state");
         await web.locator(":scope > summary").click();
-        await waitStored("local", "web", "closed");
+        await waitStored("web", false);
         await page.reload();
         assert.equal(await web.evaluate(group => group.open), false, "collapsed state was not restored");
         await web.locator(":scope > summary").click();
-        await waitStored("local", "web", "open");
+        await waitStored("web", true);
+        await page.getByRole("button", { name: "Reconnect", exact: true }).click();
+        await page.waitForURL(`${base}/?host=local`);
+        assert.equal(await web.evaluate(group => group.open), true, "same-host reconnect cleared the stack");
         await page.getByLabel("Docker host").selectOption("pi");
         await page.waitForURL(`${base}/?host=pi`);
         assert.equal(await page.locator("details.stack-group[open]").count(), 0, "another host inherited saved stack state");
         await agent.locator(":scope > summary").click();
-        await waitStored("pi", "docklight", "open");
+        await waitStored("docklight", true);
         await page.getByLabel("Docker host").selectOption("local");
         await page.waitForURL(`${base}/?host=local`);
-        assert.equal(await web.evaluate(group => group.open), true);
+        assert.equal(await web.evaluate(group => group.open), false, "returning to a host restored its old state");
         assert.equal(await agent.evaluate(group => group.open), false);
         assert.equal(await standalone.evaluate(group => group.open), false);
+        await web.locator(":scope > summary").click();
+        await waitStored("web", true);
         await standalone.locator(":scope > summary").click();
-        await waitStored("local", "", "open");
+        await waitStored("", true);
         const session = (await context.cookies()).find(cookie => cookie.name === "docklight_session").value;
+        const saved = await page.evaluate(key => sessionStorage.getItem(key), key);
+        assert(!saved.includes(session) && !saved.includes(await page.locator('.topbar [name="csrf_token"]').inputValue()), "stored a credential");
         for (const width of [390, 1440]) {
           await page.setViewportSize({ width, height: 1000 });
           await page.reload();
@@ -638,7 +663,24 @@ async function checkContainerLogs(page, base, javaScriptEnabled) {
       assert.deepEqual(errors, [], "accordion storage caused browser/CSP errors");
       await page.getByRole("button", { name: "Logout", exact: true }).click();
       await page.waitForURL(`${base}/login`);
-      console.log(`PASS ${base}: accordion persistence ${storageBlocked ? "storage-disabled fallback" : "open/closed, reload, host/stack isolation and resize"}`);
+      if (!storageBlocked) {
+        assert.equal(await page.evaluate(key => sessionStorage.getItem(key), key), null, "logout retained accordion state");
+        assert.equal(await page.evaluate(() => sessionStorage.getItem("docklight:accordion:/other/")), "preserve");
+        await page.getByLabel("Admin password").fill("pw");
+        await page.getByRole("button", { name: "Login", exact: true }).click();
+        await page.waitForURL(`${base}/`);
+        await other.reload();
+        await other.locator("[data-inventory]").waitFor();
+        assert.equal(await other.locator("details.stack-group[open]").count(), 0, "another tab restored a previous login's preferences");
+        await other.close();
+        await web.locator(":scope > summary").click();
+        await waitStored("web", true);
+        await context.clearCookies();
+        await page.getByRole("button", { name: "Reconnect", exact: true }).click();
+        await page.waitForURL(`${base}/login?expired=1`);
+        assert.equal(await page.evaluate(key => sessionStorage.getItem(key), key), null, "expired session retained accordion state");
+      }
+      console.log(`PASS ${base}: accordion persistence ${storageBlocked ? "storage-disabled fallback" : "same-tab reload, reconnect, host reset, logout and resize"}`);
       await context.close();
     }
     {
@@ -753,7 +795,7 @@ async function checkContainerLogs(page, base, javaScriptEnabled) {
         await route.continue();
       });
       if (terminal === "failed") await context.addInitScript(() => {
-        Object.defineProperty(window, "localStorage", { get() { throw new DOMException("Storage disabled for test", "SecurityError"); } });
+        Object.defineProperty(window, "sessionStorage", { get() { throw new DOMException("Storage disabled for test", "SecurityError"); } });
       });
       await page.goto(url);
       let navigations = 0;

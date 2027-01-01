@@ -366,7 +366,7 @@ func TestMonitorHostPermissionLossDoesNotStopOtherHosts(t *testing.T) {
 			other := *snapshot
 			other.NodeID = "other-node"
 			allowed := stage != "before-fetch"
-			m.HostAllowed = func(id, node string) bool { return id != "nas" || allowed }
+			m.VerifiedHost = func(id, node string) (string, bool) { return id, id != "nas" || allowed }
 			m.Sources[0].Fetch = func(context.Context) (management.ImageSnapshot, error) {
 				if stage == "after-fetch" {
 					allowed = false
@@ -400,7 +400,7 @@ func TestMonitorRechecksHostPermissionBeforeEachDeliveryChannel(t *testing.T) {
 		t.Fatal(err)
 	}
 	nas, otherAllowed := true, true
-	m.HostAllowed = func(id, node string) bool { return id == "nas" && nas || id == "other" && otherAllowed }
+	m.VerifiedHost = func(id, node string) (string, bool) { return "", id == "nas" && nas || id == "other" && otherAllowed }
 	// Global permission remains valid, but one host fails after events were collected.
 	m.Allowed = func() bool { nas = false; return true }
 	emails := 0
@@ -441,7 +441,7 @@ func TestMonitorDeliveryEligibilityDoesNotChangeAcknowledgementIdentity(t *testi
 	m.Email = func(context.Context, []Event) error { emails++; return nil }
 	m.Check(context.Background(), now)
 	m.Deliver(context.Background(), now)
-	m.HostAllowed = func(id, node string) bool { return id == "alias" }
+	m.VerifiedHost = func(id, node string) (string, bool) { return "", id == "alias" }
 	state := m.copyState()
 	active, eligible := m.events(state, now, false), m.events(state, now, true)
 	if len(active) != 1 || len(eligible) != 1 || active[0].Host.ID != "nas" || eligible[0].Host.ID != "alias" || active[0].ID != eligible[0].ID {
